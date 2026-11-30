@@ -1,3 +1,9 @@
+## [2.6.6](https://github.com/yorickshan/html2canvas-pro/compare/v2.6.5...v2.6.6) (2026-11-30)
+
+### Bug Fixes
+
+* **render:** apply input/textarea text-align exactly once ([#253](https://github.com/yorickshan/html2canvas-pro/issues/253)) ([50d985a](https://github.com/yorickshan/html2canvas-pro/commit/50d985a49460c05bf1e5bd693edd38547c421d31)), references [#228](https://github.com/yorickshan/html2canvas-pro/issues/228)
+
 ## [2.6.5](https://github.com/yorickshan/html2canvas-pro/compare/v2.6.4...v2.6.5) (2026-11-26)
 
 ### Bug Fixes
