@@ -170,29 +170,20 @@ export function renderFormElements(
         const isPlaceholder = container instanceof InputElementContainer && container.isPlaceholder;
         ctx.fillStyle = isPlaceholder ? asString(PLACEHOLDER_COLOR) : asString(styles.color);
         ctx.textBaseline = 'alphabetic';
-        ctx.textAlign = canvasTextAlign(container.styles.textAlign);
+        ctx.textAlign = 'left';
 
         const bounds = contentBox(container);
         const clipBounds =
             container instanceof InputElementContainer
                 ? inputTextClipBounds(bounds, paddingBox(container), fontHeight)
                 : bounds;
-        let x = 0;
-        switch (container.styles.textAlign) {
-            case TEXT_ALIGN.CENTER:
-                x += bounds.width / 2;
-                break;
-            case TEXT_ALIGN.RIGHT:
-                x += bounds.width;
-                break;
-        }
 
         let verticalOffset = 0;
         if (container instanceof InputElementContainer) {
             verticalOffset = (bounds.height - fontHeight) / 2;
         }
 
-        const textBounds = bounds.add(x, verticalOffset, 0, 0);
+        const textBounds = bounds.add(0, verticalOffset, 0, 0);
 
         ctx.save();
         pathFn([
@@ -406,19 +397,4 @@ const isTextInputElement = (
         return true;
     }
     return false;
-};
-
-/**
- * Map CSS text-align to Canvas textAlign.
- */
-const canvasTextAlign = (textAlign: TEXT_ALIGN): CanvasTextAlign => {
-    switch (textAlign) {
-        case TEXT_ALIGN.CENTER:
-            return 'center';
-        case TEXT_ALIGN.RIGHT:
-            return 'right';
-        case TEXT_ALIGN.LEFT:
-        default:
-            return 'left';
-    }
 };
