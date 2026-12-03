@@ -110,7 +110,9 @@ describe('parseTree normalizeDom option', () => {
         const el = makeTransformed();
         try {
             const container = parseTree(context, el);
-            expect(el.style.transform).toBe('translate(0, 0)');
+            // jsdom 31 serializes the identity translate the same way Chrome
+            // does (single-value form); jsdom 30 kept 'translate(0, 0)'.
+            expect(el.style.transform).toBe('translate(0px)');
             container.restoreTree();
             expect(el.style.transform).toBe('matrix(2, 0, 0, 2, 0, 0)');
         } finally {

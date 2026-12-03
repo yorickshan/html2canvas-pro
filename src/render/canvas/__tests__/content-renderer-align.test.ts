@@ -71,8 +71,12 @@ const createInput = (textAlign: string): InputElementContainer => {
     input.style.border = '0';
     input.style.font = '20px Arial, sans-serif';
     input.style.textAlign = textAlign;
+    // jsdom 31 returns an empty computed style for detached elements, which
+    // would parse every property as its fallback; attach before parsing.
+    document.body.appendChild(input);
     const container = new InputElementContainer(context, input);
     container.bounds = new Bounds(0, 0, 120, 30);
+    input.remove();
     return container;
 };
 

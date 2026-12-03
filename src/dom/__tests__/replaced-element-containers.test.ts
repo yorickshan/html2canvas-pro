@@ -86,9 +86,13 @@ describe('InputElementContainer', () => {
     it('leaves non-checkable inputs untouched', () => {
         const input = document.createElement('input');
         input.type = 'text';
+        // jsdom 31 returns an empty computed style for detached elements;
+        // attach so border-style resolution sees the UA stylesheet.
+        document.body.appendChild(input);
 
         const container = new InputElementContainer(context, input);
         expect(container.styles.borderTopStyle).not.toBe(BORDER_STYLE.SOLID);
+        input.remove();
     });
 });
 

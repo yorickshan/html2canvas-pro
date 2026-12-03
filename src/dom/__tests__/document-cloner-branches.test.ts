@@ -80,10 +80,15 @@ describe('DocumentCloner special clones', () => {
         const source = document.createElement('div');
         source.style.color = 'red';
         source.style.fontSize = '20px';
+        // jsdom 31 returns an empty computed style for detached elements
+        // (jsdom 30 fell back to the inline serialization), so the element
+        // must be attached for copyCSSStyles to see any computed properties.
+        document.body.appendChild(source);
 
         const cloner = createCloner(source, context);
         const clone = cloner.cloneNode(source, false) as HTMLElement;
         expect(clone.style.color).toBe('rgb(255, 0, 0)');
         expect(clone.style.fontSize).toBe('20px');
+        source.remove();
     });
 });
