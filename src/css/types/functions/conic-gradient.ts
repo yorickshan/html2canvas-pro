@@ -1,7 +1,8 @@
 import { CSSValue, isIdentToken, parseFunctionArgs } from '../../syntax/parser';
+import { FLAG_INTEGER, TokenType } from '../../syntax/tokenizer';
 import { CSSConicGradientImage, CSSImageType, UnprocessedGradientColorStop } from '../image';
 import { parseColorStop } from './gradient';
-import { angle } from '../angle';
+import { angle, isAngle } from '../angle';
 import {
     FIFTY_PERCENT,
     HUNDRED_PERCENT,
@@ -10,6 +11,20 @@ import {
     ZERO_LENGTH
 } from '../length-percentage';
 import { Context } from '../../../core/context';
+
+/**
+ * Conic stops are positioned by <angle-percentage>. Angles become the matching
+ * percentage of the full turn, which is how the renderers resolve stops.
+ */
+const parseConicColorStop = (context: Context, args: CSSValue[]): UnprocessedGradientColorStop => {
+    const colorStop = parseColorStop(context, args);
+    const position = args[1];
+    if (!position || !isAngle(position)) {
+        return colorStop;
+    }
+    const turns = angle.parse(context, position) / (Math.PI * 2);
+    return { ...colorStop, stop: { type: TokenType.PERCENTAGE_TOKEN, number: turns * 100, flags: FLAG_INTEGER } };
+};
 
 /**
  * conic-gradient( [ from <angle> ]? [ at <position> ]?, <color-stop-list> )
@@ -68,7 +83,7 @@ export const conicGradient = (context: Context, tokens: CSSValue[]): CSSConicGra
             }, true);
         }
         if (isColorStop && arg.length > 0) {
-            stops.push(parseColorStop(context, arg));
+            stops.push(parseConicColorStop(context, arg));
         }
     });
 
