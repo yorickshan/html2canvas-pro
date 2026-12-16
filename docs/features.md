@@ -132,6 +132,10 @@ Below is a list of all the supported CSS properties and values.
  - z-index
  - zoom
 
+## Recent rendering changes
+
+The renderer uses the laid-out iframe content box, preserves full-resolution bitmaps at high scale, and supports direct captures of open shadow hosts. Flex and grid items respect CSS `order` and stacking levels. Descendants can override inherited `visibility: hidden`. See [configuration](./configuration) for cancellation and error handling.
+
 ## What's new in v2.5
 
 - **`will-change` / `contain` stacking** — paint-isolating values of both properties now create stacking contexts, so elements ordered only by `will-change: transform` or `contain: paint` capture in the browser's z-order
@@ -156,7 +160,7 @@ Below is a list of all the supported CSS properties and values.
 - **Cross-origin images** — the resource cache can load cross-origin images with CORS enabled
 - **Shadow DOM** — shadow roots and attributes of custom elements are preserved in clones; fieldset legends are positioned like the browser does
 
-## CSS properties supported as of v2.1.1+
+## Supported CSS properties
 
 All previously listed unsupported properties are now implemented:
 

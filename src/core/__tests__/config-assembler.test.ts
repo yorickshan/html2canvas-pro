@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
     coerceNumberOptions,
+    assembleContextOptions,
     assembleResourceOptions,
     assembleWindowOptions,
     assembleCloneOptions,
@@ -26,6 +27,14 @@ const createMockWindow = (): Window =>
         pageXOffset: 50,
         pageYOffset: 100
     }) as unknown as Window;
+
+describe('assembleContextOptions', () => {
+    it('passes the user error hook through to resource loading', () => {
+        const onError = () => undefined;
+        const result = assembleContextOptions({ onError }, createMockConfig(), assembleResourceOptions({}));
+        expect(result.onError).toBe(onError);
+    });
+});
 
 describe('coerceNumberOptions', () => {
     it('coerces string numeric values to numbers', () => {

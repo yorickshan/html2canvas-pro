@@ -2,6 +2,7 @@ import { Bounds } from '../../css/layout/bounds';
 import { BoxShadow } from '../../css/property-descriptors/box-shadow';
 import { asString, isTransparent } from '../../css/types/color-utilities';
 import { SHADOW_MASK_OFFSET } from '../../core/constants';
+import { FEATURES } from '../../core/features';
 import { ElementPaint } from '../stacking-context';
 import { calculateBorderBoxPath, calculatePaddingBoxPath } from '../bound-curves';
 import { paddingBox } from '../box-sizing';
@@ -214,8 +215,16 @@ export const paintBoxShadow = async (
         else createCanvasPath(ctx, spreadShadowPath(calculateBorderBoxPath(paint.curves), spread));
         if (knownTransform) ctx.setTransform(a, b, c, d, e, f);
         else ctx.translate(displacement / a, 0);
-        ctx.shadowOffsetX = displacement + a * shadow.offsetX.number + c * shadow.offsetY.number;
-        ctx.shadowOffsetY = b * shadow.offsetX.number + d * shadow.offsetY.number;
+        const offsetX = displacement + a * shadow.offsetX.number + c * shadow.offsetY.number;
+        const offsetY = b * shadow.offsetX.number + d * shadow.offsetY.number;
+        // Snap only after mapping into output pixels. Keep fractional coverage
+        // on engines that support subpixel shadow offsets.
+        const snap =
+            shadow.blur.number === 0 &&
+            (!Number.isInteger(offsetX) || !Number.isInteger(offsetY)) &&
+            FEATURES.SNAPS_SHADOW_OFFSETS;
+        ctx.shadowOffsetX = snap ? Math.round(offsetX) : offsetX;
+        ctx.shadowOffsetY = snap ? Math.round(offsetY) : offsetY;
         // Allocation/filter-failure fallback remains bounded-memory. Its blur is
         // isotropic under nonuniform transforms, but positioning stays correct.
         ctx.shadowBlur = shadow.blur.number * space.scale;

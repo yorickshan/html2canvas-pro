@@ -38,17 +38,41 @@ import { TextBounds } from '../css/layout/text';
 
 const LIST_OWNERS = ['OL', 'UL', 'MENU'];
 
+// A client rect includes every ancestor's CSS zoom. The renderer applies
+// those transforms again, each around its own layout-space top-left corner.
+// Keep the inverse mapping for the whole branch, including text and slots.
+type Zoom = { scale: number; x: number; y: number };
+
+const layoutBounds = (rect: Bounds, zoom: Zoom): Bounds =>
+    new Bounds(
+        (rect.left - zoom.x) / zoom.scale,
+        (rect.top - zoom.y) / zoom.scale,
+        rect.width / zoom.scale,
+        rect.height / zoom.scale
+    );
+
+const applyZoom = (container: ElementContainer, parent?: Zoom): Zoom | undefined => {
+    const own = container.styles.zoom || 1;
+    const rect = container.bounds;
+    if (parent) container.bounds = layoutBounds(rect, parent);
+    if (own === 1) return parent;
+    const { left, top, width, height } = container.bounds;
+    container.bounds = new Bounds(left, top, width / own, height / own);
+    const scale = (parent?.scale ?? 1) * own;
+    return { scale, x: rect.left - left * scale, y: rect.top - top * scale };
+};
+
 const parseNodeTree = (
     context: Context,
     node: Node,
     parent: ElementContainer,
     root: ElementContainer,
-    zoomScale = 1,
+    zoom: Zoom | undefined,
     options: ElementContainerOptions = {}
 ) => {
     for (let childNode = node.firstChild, nextNode; childNode; childNode = nextNode) {
         nextNode = childNode.nextSibling;
-        parseChildNode(context, childNode, parent, root, zoomScale, options);
+        parseChildNode(context, childNode, parent, root, zoom, options);
     }
 };
 
@@ -65,31 +89,15 @@ const parseChildNode = (
     childNode: Node,
     parent: ElementContainer,
     root: ElementContainer,
-    zoomScale = 1,
+    zoom: Zoom | undefined,
     options: ElementContainerOptions = {}
 ) => {
     // Fixes #2238 #1624 - Fix the issue of TextNode content being overlooked in rendering due to being perceived as blank by trim().
     if (isTextNode(childNode) && childNode.data.length > 0) {
         const textContainer = new TextContainer(context, childNode, parent.styles);
-        if (zoomScale !== 1) {
-            // Inside a zoomed ancestor, getClientRects returns zoomed (visual)
-            // coordinates. The renderer paints this subtree in unzoomed layout
-            // coordinates (relative to the zoomed element's visual top-left,
-            // which the zoom TransformEffect keeps fixed), so convert text
-            // bounds into that space.
-            const originLeft = parent.bounds.left;
-            const originTop = parent.bounds.top;
+        if (zoom) {
             textContainer.textBounds = textContainer.textBounds.map(
-                (tb) =>
-                    new TextBounds(
-                        tb.text,
-                        new Bounds(
-                            originLeft + (tb.bounds.left - originLeft) / zoomScale,
-                            originTop + (tb.bounds.top - originTop) / zoomScale,
-                            tb.bounds.width / zoomScale,
-                            tb.bounds.height / zoomScale
-                        )
-                    )
+                (tb) => new TextBounds(tb.text, layoutBounds(tb.bounds, zoom))
             );
         }
         parent.textNodes.push(textContainer);
@@ -98,33 +106,18 @@ const parseChildNode = (
             // Slotted content is laid out at the slot's position: parse each
             // assigned node (text or element) as a direct child of the slot's
             // parent container.
-            childNode
-                .assignedNodes()
-                .forEach((assignedNode: Node) =>
-                    parseChildNode(context, assignedNode, parent, root, zoomScale, options)
-                );
+            const assigned = childNode.assignedNodes({ flatten: true });
+            if (assigned.length) {
+                assigned.forEach((node) => parseChildNode(context, node, parent, root, zoom, options));
+            } else {
+                parseNodeTree(context, childNode, parent, root, zoom, options);
+            }
         } else {
             const container = createContainer(context, childNode, options);
-            // A zoomed element lays itself out in unzoomed coordinates and is
-            // visually scaled by its own TransformEffect from the element's
-            // visual top-left corner. Its bounds therefore keep the visual
-            // left/top (position in the parent flow) but the width/height
-            // must be converted back to the unzoomed layout size — the
-            // TransformEffect scales them back up during painting.
-            // Descendants are laid out in unzoomed coordinates relative to
-            // that corner: parseChildNode converts their bounds into that
-            // space as the subtree is parsed.
-            const ownZoom = container.styles.zoom || 1;
-            if (ownZoom !== 1) {
-                container.bounds = new Bounds(
-                    container.bounds.left,
-                    container.bounds.top,
-                    container.bounds.width / ownZoom,
-                    container.bounds.height / ownZoom
-                );
-            }
-            if (container.styles.isVisible()) {
-                if (createsRealStackingContext(childNode, container, root)) {
+            if (container.styles.isSubtreeVisible()) {
+                const childZoom = applyZoom(container, zoom);
+                const indexedItem = !container.styles.zIndex.auto && parent.styles.isFlexOrGrid();
+                if (indexedItem || createsRealStackingContext(childNode, container, root)) {
                     container.createsRealStackingContext = true;
                 } else if (createsStackingContext(container.styles)) {
                     container.createsStackingContext = true;
@@ -135,7 +128,6 @@ const parseChildNode = (
                 }
 
                 parent.elements.push(container);
-                const childZoom = zoomScale * (container.styles.zoom || 1);
                 if (childNode.shadowRoot) {
                     parseNodeTree(context, childNode.shadowRoot, container, root, childZoom, options);
                 } else if (!isTextareaElement(childNode) && !isSVGElement(childNode) && !isSelectElement(childNode)) {
@@ -197,7 +189,9 @@ export const parseTree = (
 ): ElementContainer => {
     const container = createContainer(context, element, options);
     container.createsRealStackingContext = true;
-    parseNodeTree(context, element, container, container, 1, options);
+    if (container.styles.isSubtreeVisible()) {
+        parseNodeTree(context, element.shadowRoot ?? element, container, container, applyZoom(container), options);
+    }
     return container;
 };
 

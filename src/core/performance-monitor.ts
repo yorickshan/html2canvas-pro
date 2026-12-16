@@ -181,9 +181,15 @@ export class PerformanceMonitor {
      * @returns Aggregated performance data
      */
     getSummary(): PerformanceSummary {
-        const totalDuration = this.completedMetrics.reduce((sum, metric) => sum + (metric.duration || 0), 0);
+        // The outer timer already includes the phase durations.
+        const totals = this.completedMetrics.filter(({ name }) => name === 'total');
+        const phases = this.completedMetrics.filter(({ name }) => name !== 'total');
+        const totalDuration = (totals.length ? totals : phases).reduce(
+            (sum, metric) => sum + (metric.duration ?? 0),
+            0
+        );
 
-        const breakdown = this.completedMetrics.map((metric) => ({
+        const breakdown = phases.map((metric) => ({
             name: metric.name,
             duration: metric.duration || 0,
             percentage: totalDuration > 0 ? (((metric.duration || 0) / totalDuration) * 100).toFixed(1) + '%' : '0%'

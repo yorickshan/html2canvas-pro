@@ -1,6 +1,7 @@
 name: CI
 
 on:
+    workflow_dispatch:
     push:
         branches: [main]
         tags:
@@ -8,14 +9,17 @@ on:
     pull_request:
         branches: [main]
 
+permissions:
+    contents: read
+
 jobs:
     build:
         runs-on: ubuntu-latest
         name: Build
         steps:
-            - uses: actions/checkout@v5
+            - uses: actions/checkout@v7
             - uses: pnpm/action-setup@v6
-            - uses: actions/setup-node@v5
+            - uses: actions/setup-node@v7
               with:
                   node-version: 24
                   cache: 'pnpm'
@@ -25,70 +29,59 @@ jobs:
               run: pnpm build
             - name: Check bundle size
               run: |
-                  echo "## Bundle Size Report" >> $GITHUB_STEP_SUMMARY
+                  echo "## Bundle Size Report" >> "$GITHUB_STEP_SUMMARY"
                   for file in dist/html2canvas-pro.cjs dist/html2canvas-pro.js dist/html2canvas-pro.min.js dist/html2canvas-pro.esm.js; do
-                    if [ -f "$file" ]; then
-                      size=$(stat -c%s "$file" 2>/dev/null || stat -f%z "$file")
-                      size_kb=$(echo "scale=1; $size / 1024" | bc)
-                      echo "- \`$file\`: **${size_kb} KB** ($size bytes)" >> $GITHUB_STEP_SUMMARY
-                      # Alert if CJS bundle exceeds 560 KB
-                      if [ "$file" = "dist/html2canvas-pro.cjs" ] && [ "$size" -gt 573440 ]; then
-                        echo "::warning file=$file,title=Bundle size warning::CJS bundle exceeds 560 KB (${size_kb} KB)"
-                      fi
-                      # Alert if UMD bundle exceeds 600 KB
-                      if [ "$file" = "dist/html2canvas-pro.js" ] && [ "$size" -gt 614400 ]; then
-                        echo "::warning file=$file,title=Bundle size warning::UMD bundle exceeds 600 KB (${size_kb} KB)"
-                      fi
-                      # Alert if minified bundle exceeds 300 KB (raised from
-                      # 250 KB in v2.5.0 when background-clip: text, masking,
-                      # backdrop-filter and box-reflect landed; current size
-                      # is ~275 KiB)
-                      if [ "$file" = "dist/html2canvas-pro.min.js" ] && [ "$size" -gt 307200 ]; then
-                        echo "::warning file=$file,title=Bundle size warning::Minified bundle exceeds 300 KB (${size_kb} KB)"
-                      fi
-                      # Alert if ESM bundle exceeds 550 KB
-                      if [ "$file" = "dist/html2canvas-pro.esm.js" ] && [ "$size" -gt 563200 ]; then
-                        echo "::warning file=$file,title=Bundle size warning::ESM bundle exceeds 550 KB (${size_kb} KB)"
-                      fi
+                    if [ ! -s "$file" ]; then
+                      echo "::error file=$file::Missing or empty bundle"
+                      exit 1
+                    fi
+                    size=$(stat -c%s "$file")
+                    size_kb=$(echo "scale=1; $size / 1024" | bc)
+                    echo "- \`$file\`: **${size_kb} KB** ($size bytes)" >> "$GITHUB_STEP_SUMMARY"
+                    # Alert if CJS bundle exceeds 560 KB
+                    if [ "$file" = "dist/html2canvas-pro.cjs" ] && [ "$size" -gt 573440 ]; then
+                      echo "::warning file=$file,title=Bundle size warning::CJS bundle exceeds 560 KB (${size_kb} KB)"
+                    fi
+                    # Alert if UMD bundle exceeds 600 KB
+                    if [ "$file" = "dist/html2canvas-pro.js" ] && [ "$size" -gt 614400 ]; then
+                      echo "::warning file=$file,title=Bundle size warning::UMD bundle exceeds 600 KB (${size_kb} KB)"
+                    fi
+                    # Alert if minified bundle exceeds 300 KB (raised from
+                    # 250 KB in v2.5.0 when background-clip: text, masking,
+                    # backdrop-filter and box-reflect landed; current size
+                    # is ~275 KiB)
+                    if [ "$file" = "dist/html2canvas-pro.min.js" ] && [ "$size" -gt 307200 ]; then
+                      echo "::warning file=$file,title=Bundle size warning::Minified bundle exceeds 300 KB (${size_kb} KB)"
+                    fi
+                    # Alert if ESM bundle exceeds 550 KB
+                    if [ "$file" = "dist/html2canvas-pro.esm.js" ] && [ "$size" -gt 563200 ]; then
+                      echo "::warning file=$file,title=Bundle size warning::ESM bundle exceeds 550 KB (${size_kb} KB)"
                     fi
                   done
-            - name: Report bundle sizes
-              if: always()
-              run: |
-                echo "### 📦 Bundle Sizes" >> $GITHUB_STEP_SUMMARY
-                echo "| Format | Size |" >> $GITHUB_STEP_SUMMARY
-                echo "|--------|------|" >> $GITHUB_STEP_SUMMARY
-                CJS_SIZE=$(stat -f%z dist/html2canvas-pro.cjs 2>/dev/null || stat -c%s dist/html2canvas-pro.cjs 2>/dev/null)
-                UMD_SIZE=$(stat -f%z dist/html2canvas-pro.js 2>/dev/null || stat -c%s dist/html2canvas-pro.js 2>/dev/null)
-                MIN_SIZE=$(stat -f%z dist/html2canvas-pro.min.js 2>/dev/null || stat -c%s dist/html2canvas-pro.min.js 2>/dev/null)
-                ESM_SIZE=$(stat -f%z dist/html2canvas-pro.esm.js 2>/dev/null || stat -c%s dist/html2canvas-pro.esm.js 2>/dev/null)
-                echo "| CJS | $CJS_SIZE bytes |" >> $GITHUB_STEP_SUMMARY
-                echo "| UMD | $UMD_SIZE bytes |" >> $GITHUB_STEP_SUMMARY
-                echo "| UMD (minified) | $MIN_SIZE bytes |" >> $GITHUB_STEP_SUMMARY
-                echo "| ESM | $ESM_SIZE bytes |" >> $GITHUB_STEP_SUMMARY
             # Examples import the published package name; tsconfig.examples.json
             # maps it to dist/types, so this must run after the build above.
             - name: Typecheck examples
               run: pnpm typecheck:examples
+            - name: Build API documentation
+              run: pnpm docs:api
             - name: Pack
               run: |
-                  pnpm pack
-                  mv html2canvas-*.tgz html2canvas-pro.tgz
-                  tar --list --verbose --file=html2canvas-pro.tgz
+                  pnpm pack --out html2canvas-pro.tgz
+                  node scripts/check-package.mjs html2canvas-pro.tgz
             - name: Upload npm pack
-              uses: actions/upload-artifact@v6
+              uses: actions/upload-artifact@v7
               with:
                   name: pnpm-package
                   path: html2canvas-pro.tgz
                   if-no-files-found: error
             - name: Upload dist
-              uses: actions/upload-artifact@v6
+              uses: actions/upload-artifact@v7
               with:
                   name: dist
                   path: dist
                   if-no-files-found: error
             - name: Upload build
-              uses: actions/upload-artifact@v6
+              uses: actions/upload-artifact@v7
               with:
                   name: build
                   path: build
@@ -98,9 +91,9 @@ jobs:
         runs-on: ubuntu-latest
         name: Test
         steps:
-            - uses: actions/checkout@v5
+            - uses: actions/checkout@v7
             - uses: pnpm/action-setup@v6
-            - uses: actions/setup-node@v5
+            - uses: actions/setup-node@v7
               with:
                   node-version: 24
                   cache: 'pnpm'
@@ -108,6 +101,10 @@ jobs:
               run: pnpm install --frozen-lockfile
             - name: Lint
               run: pnpm lint
+            - name: Check test and source types
+              run: pnpm typecheck
+            - name: Exercise local release versioning
+              run: sh scripts/check-release.sh
             - name: Unit tests
               run: pnpm unittest:coverage
     browser-test:
@@ -115,46 +112,47 @@ jobs:
             fail-fast: false
             matrix:
                 config:
-                    - os: ubuntu-latest
-                      name: Linux Firefox Stable
+                    - os: ubuntu-24.04
+                      name: Linux Firefox
                       targetBrowser: Firefox_Stable
                       playwrightBrowser: firefox
-                    - os: ubuntu-latest
-                      name: Linux Chrome Stable
+                    - os: ubuntu-24.04
+                      name: Linux Chromium
                       targetBrowser: Chrome_Stable
                       playwrightBrowser: chromium
                     - os: macos-latest
-                      name: OSX Safari Stable
+                      name: macOS WebKit
                       targetBrowser: Safari_Stable
                       playwrightBrowser: webkit
         runs-on: ${{ matrix.config.os }}
         name: ${{ matrix.config.name }}
+        timeout-minutes: 20
         env:
             TARGET_BROWSER: ${{ matrix.config.targetBrowser }}
         needs: build
         steps:
-            - uses: actions/checkout@v5
+            - uses: actions/checkout@v7
             - uses: pnpm/action-setup@v6
-            - uses: actions/setup-node@v5
+            - uses: actions/setup-node@v7
               with:
                   node-version: 24
                   cache: 'pnpm'
             - name: Install dependencies
               run: pnpm install --frozen-lockfile
             - name: Download library
-              uses: actions/download-artifact@v7
+              uses: actions/download-artifact@v8
               with:
                   name: dist
                   path: dist
             - name: Download test-runner
-              uses: actions/download-artifact@v7
+              uses: actions/download-artifact@v8
               with:
                   name: build
                   path: build
             - name: Ensure browser test prerequisites
               run: pnpm prebrowser
             - name: Cache Playwright browser
-              uses: actions/cache@v4
+              uses: actions/cache@v5
               with:
                   path: |
                       ~/.cache/ms-playwright
@@ -163,28 +161,28 @@ jobs:
                   restore-keys: ${{ runner.os }}-playwright-${{ matrix.config.playwrightBrowser }}-
             - name: Install Playwright browser
               run: pnpm exec playwright install --with-deps ${{ matrix.config.playwrightBrowser }}
+            - name: Compare browser rendering against the public API
+              run: node scripts/render-regressions.mjs ${{ matrix.config.playwrightBrowser }}
             - name: Run browser tests
               run: pnpm reftests:pw -- --browser=${{ matrix.config.playwrightBrowser }}
-            # Visual regression against the committed baselines in
-            # tests/results/. Captures without a matching baseline are
-            # skipped by tests/reftest-diff.ts, so this only gates the
-            # engine/baseline pairs actually committed (currently Chrome).
+            # Each committed Chromium baseline must have a fresh capture.
             - name: Visual regression diff
               if: matrix.config.playwrightBrowser == 'chromium'
               run: pnpm reftests-diff
             - name: Upload diffs
-              if: failure() && matrix.config.playwrightBrowser == 'chromium'
-              uses: actions/upload-artifact@v6
+              if: failure()
+              uses: actions/upload-artifact@v7
               with:
-                  name: reftest-snapshot-diffs
+                  name: reftest-snapshot-diffs-${{ matrix.config.playwrightBrowser }}
                   path: tmp/snapshot-diffs
                   if-no-files-found: warn
             - name: Upload screenshots
-              uses: actions/upload-artifact@v6
+              if: always()
+              uses: actions/upload-artifact@v7
               with:
                   name: reftest-results-${{ matrix.config.targetBrowser }}
                   path: tmp/reftests
-                  if-no-files-found: error
+                  if-no-files-found: warn
                   compression-level: 6
                   overwrite: false
     filter-pixels:
@@ -196,23 +194,23 @@ jobs:
         timeout-minutes: 20
         needs: build
         steps:
-            - uses: actions/checkout@v5
+            - uses: actions/checkout@v7
             - uses: pnpm/action-setup@v6
-            - uses: actions/setup-node@v5
+            - uses: actions/setup-node@v7
               with:
                   node-version: 24
                   cache: 'pnpm'
             - run: pnpm install --frozen-lockfile
-            - uses: actions/download-artifact@v7
+            - uses: actions/download-artifact@v8
               with:
                   name: dist
                   path: dist
-            - uses: actions/download-artifact@v7
+            - uses: actions/download-artifact@v8
               with:
                   name: build
                   path: build
             - name: Cache Playwright browser
-              uses: actions/cache@v4
+              uses: actions/cache@v5
               with:
                   path: |
                       ~/.cache/ms-playwright
@@ -223,7 +221,7 @@ jobs:
             - run: node scripts/filter-descriptor-regressions.mjs
             - run: node scripts/filter-reference-regressions.mjs
             - run: node scripts/filter-surface-benchmark.mjs
-            - uses: actions/upload-artifact@v6
+            - uses: actions/upload-artifact@v7
               if: always()
               with:
                   name: filter-pixels-and-memory
@@ -237,46 +235,48 @@ jobs:
         runs-on: ubuntu-latest
         name: Publish NPM
         if: startsWith(github.ref, 'refs/tags/v')
-        needs: [browser-test, filter-pixels]
+        needs: [test, browser-test, filter-pixels]
         permissions:
             contents: write
             # Required for OIDC trusted publishing to npm
             id-token: write
         steps:
-            - uses: actions/checkout@v5
+            - uses: actions/checkout@v7
             - name: Download NPM package
-              uses: actions/download-artifact@v7
+              uses: actions/download-artifact@v8
               with:
                   name: pnpm-package
                   path: npm
             - name: Download library
-              uses: actions/download-artifact@v7
+              uses: actions/download-artifact@v8
               with:
                   name: dist
                   path: dist
-            - name: Create Github Release
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+                  registry-url: 'https://registry.npmjs.org'
+            - name: Verify tag and publish the tested tarball via OIDC
+              id: package
+              run: |
+                  version=$(tar -xOf npm/html2canvas-pro.tgz package/package.json | node -p "JSON.parse(require('fs').readFileSync(0)).version")
+                  test "$GITHUB_REF_NAME" = "v$version"
+                  test "$version" = "$(node -p "require('./package.json').version")"
+                  case "$version" in
+                    *-*) channel=next ;;
+                    *)   channel=latest ;;
+                  esac
+                  npm publish ./npm/html2canvas-pro.tgz --access public --tag "$channel"
+                  echo "channel=$channel" >> "$GITHUB_OUTPUT"
+            - name: Create GitHub Release
               uses: softprops/action-gh-release@v3
               with:
-                  tag_name: ${{ github.ref }}
+                  tag_name: ${{ github.ref_name }}
                   body: |
-                    Please refer to [CHANGELOG.md](https://github.com/yorickshan/html2canvas-pro/blob/main/CHANGELOG.md) for details.
-                  draft: false
-                  prerelease: ${{ contains(github.ref, '-rc.') || contains(github.ref, '-alpha.') }}
+                    See [CHANGELOG.md](https://github.com/yorickshan/html2canvas-pro/blob/${{ github.ref_name }}/CHANGELOG.md) for details.
+                  prerelease: ${{ steps.package.outputs.channel == 'next' }}
                   files: |
                     dist/html2canvas-pro.cjs
                     dist/html2canvas-pro.js
                     dist/html2canvas-pro.min.js
                     dist/html2canvas-pro.esm.js
-            - name: Unpack pnpm package
-              run: cd npm && tar -xvzf "html2canvas-pro.tgz"
-            - uses: pnpm/action-setup@v6
-            - uses: actions/setup-node@v5
-              with:
-                  node-version: 24
-                  registry-url: 'https://registry.npmjs.org'
-            # NPM Publish using OIDC trusted publishing (recommended approach)
-            # To enable: Configure trusted publishing at https://www.npmjs.com/settings/html2canvas-pro/publishing
-            - name: NPM Publish (OIDC)
-              run: |
-                  cd npm/package
-                  pnpm publish --access public --no-git-checks

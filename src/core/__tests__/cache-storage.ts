@@ -365,28 +365,37 @@ describe('cache-storage', () => {
             deepStrictEqual(images.length, 0);
         });
 
-        it('keeps eviction suspended while another shared-cache defer window is open', async () => {
+        it('keeps every image until the last concurrent render finishes painting', async () => {
             const { cache } = createMockContext('http://example.com', { proxy: null, maxCacheSize: 1 });
-            // Two overlapping render windows sharing one cache (config.cache):
-            // the first preloadAll must not resume eviction for the second.
+            const second = createMockContext('http://example.com', { cache }).cache;
+            const finishFirst = cache.retainForRender();
+            const finishSecond = second.retainForRender();
             cache.startDefer();
+            second.startDefer();
             await cache.addImage('http://example.com/a.jpg');
-            cache.startDefer();
-            await cache.addImage('http://example.com/b.jpg');
-
-            await cache.preloadAll(); // first window finishes
-            deepStrictEqual(cache.size(), 2);
-
-            // Eviction is still suspended: normal-mode adds must not evict.
-            await cache.addImage('http://example.com/c.jpg');
-            deepStrictEqual(cache.size(), 3);
-
-            // Once the last window closes, the LRU bound applies again:
-            // one entry is evicted per add over the cap.
+            await second.addImage('http://example.com/b.jpg');
             await cache.preloadAll();
-            await cache.addImage('http://example.com/d.jpg');
-            deepStrictEqual(cache.size(), 3);
-            expect(cache.match('http://example.com/a.jpg')).toBeUndefined();
+            expect(cache.size()).toBe(1);
+            await second.preloadAll();
+            finishFirst();
+            expect(cache.size()).toBe(2);
+            expect(second.match('http://example.com/a.jpg')).toBeDefined();
+            finishSecond();
+            expect(cache.size()).toBe(1);
+            expect(cache.match('http://example.com/b.jpg')).toBeUndefined();
+        });
+
+        it('drops unfinished parse state and restores eviction on failure', async () => {
+            const { cache } = createMockContext('http://example.com', { proxy: null, maxCacheSize: 1 });
+            const release = cache.retainForRender();
+            cache.startDefer();
+            await cache.addImage('http://example.com/unused.jpg');
+            release();
+            await cache.addImage('http://example.com/a.jpg');
+            await cache.addImage('http://example.com/b.jpg');
+            await cache.preloadAll();
+            expect(images.map((img) => img.src)).toEqual(['http://example.com/a.jpg', 'http://example.com/b.jpg']);
+            expect(cache.size()).toBe(1);
         });
 
         it('should cap the concurrency between 1 and 100', async () => {

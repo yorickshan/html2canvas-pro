@@ -1,31 +1,38 @@
-#!/bin/bash
-set -e
+#!/bin/sh
+set -eu
 
-git pull -r
-
-if [ $# -ne 1 ]; then
-  echo "Usage: pnpm release <version>"
-  echo "  version: major | minor | patch | premajor | preminor | prepatch | prerelease"
+if [ "$#" -ne 1 ] || ! node -e '
+  const valid = /^(major|minor|patch|premajor|preminor|prepatch|prerelease|v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?)$/;
+  process.exit(valid.test(process.argv[1]) ? 0 : 1);
+' -- "$1"; then
+  echo 'Usage: pnpm release <major|minor|patch|premajor|preminor|prepatch|prerelease|version>' >&2
   exit 1
 fi
 
-VERSION=$1
-
-if git rev-parse "v$VERSION" >/dev/null 2>&1; then
-  echo "Tag v$VERSION already exists."
+if ! git diff --quiet || ! git diff --cached --quiet; then
+  echo 'Commit or stash tracked changes before creating a release.' >&2
   exit 1
 fi
 
-# Bump version in package.json (no git commit/tag)
-npm version "$VERSION" --no-git-tag-version
+# Resolve the requested bump before touching the checkout. npm also validates
+# explicit versions and handles prerelease increments.
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+cp package.json "$scratch/"
+(
+  cd "$scratch"
+  npm version --no-git-tag-version --ignore-scripts "$1"
+)
+version=$(node -p "require(process.argv[1]).version" "$scratch/package.json")
+tag="v$version"
+if git show-ref --verify --quiet "refs/tags/$tag"; then
+  echo "Tag $tag already exists." >&2
+  exit 1
+fi
 
-# Generate changelog. Uses the repo script instead of the bare
-# conventional-changelog CLI: the CLI links prose hex colours in commit
-# bodies as if they were issue numbers (see scripts/generate-changelog.mjs).
+cp "$scratch/package.json" package.json
 node scripts/generate-changelog.mjs CHANGELOG.md 1
-
-# Commit and tag
 git add package.json CHANGELOG.md
-git commit -m "chore(release): v$VERSION"
-git tag -a "v$VERSION" -m "v$VERSION"
-git push --follow-tags origin main
+git commit -m "chore(release): $tag"
+git tag -a "$tag" -m "$tag"
+echo "Created $tag locally. Push the release commit and tag together after review."

@@ -1,6 +1,6 @@
 import { FEATURES } from './features';
 import { Context } from './context';
-import { throwIfAborted } from './abort-helper';
+import { throwIfAborted, waitWithAbort } from './abort-helper';
 import {
     DEFAULT_IMAGE_CACHE_SIZE,
     DEFAULT_IMAGE_TIMEOUT_MS,
@@ -16,9 +16,8 @@ export interface ResourceOptions {
     proxy?: string;
     customIsSameOrigin?: (this: void, src: string, oldFn: (src: string) => boolean) => boolean | Promise<boolean>;
     /**
-     * LRU cap for normal-mode (immediate) loads. Default: 100.
-     * Suspended between startDefer() and preloadAll() so every image collected
-     * during a render stays available to the renderer, which never reloads.
+     * Maximum number of images retained between renders. Defaults to 100.
+     * Active renders may temporarily retain more until painting completes.
      */
     maxCacheSize?: number;
 }
@@ -28,7 +27,9 @@ interface CacheEntry {
 }
 
 export class Cache {
-    private readonly _cache: Map<string, CacheEntry> = new Map();
+    private get _cache(): Map<string, CacheEntry> {
+        return this.store.entries;
+    }
     private readonly maxSize: number;
     private readonly _pendingOperations: Map<string, Promise<void>> = new Map();
 
@@ -36,31 +37,32 @@ export class Cache {
     private _deferMode = false;
     /** URLs collected during defer mode, pending batch preload. */
     private _collectedUrls: Set<string> = new Set();
-    /**
-     * Eviction is suspended between startDefer() and the end of preloadAll():
-     * the render pipeline loads every image it is going to paint inside that
-     * window, and match() never reloads, so an LRU eviction there would
-     * silently drop images from the output on pages with more unique images
-     * than maxSize.
-     *
-     * A counter (not a flag) keeps nested/overlapping defer windows — e.g.
-     * two renders sharing one cache via `config.cache` — suspended until the
-     * last one finishes preloading.
-     */
-    private _evictionSuspendCount = 0;
+    // Concurrent renders share entries and eviction protection. Each render
+    // keeps its own deferred URLs, progress, logger and error callback.
+    forContext(context: Context): Cache {
+        return new Cache(context, this._options, this.store);
+    }
 
-    private get _evictionEnabled(): boolean {
-        return this._evictionSuspendCount === 0;
+    retainForRender(): () => void {
+        this.store.renders++;
+        return () => {
+            // A parse failure can skip preloadAll entirely.
+            this._deferMode = false;
+            this._collectedUrls.clear();
+            this.store.renders--;
+            this.trim();
+        };
     }
 
     constructor(
         private readonly context: Context,
-        private readonly _options: ResourceOptions
+        private readonly _options: ResourceOptions,
+        private readonly store = { entries: new Map<string, CacheEntry>(), renders: 0 }
     ) {
         // Default cache size: 100 items
         this.maxSize = _options.maxCacheSize ?? DEFAULT_IMAGE_CACHE_SIZE;
 
-        if (this.maxSize < 1) {
+        if (!Number.isInteger(this.maxSize) || this.maxSize < 1) {
             throw new Error('Cache maxSize must be at least 1');
         }
 
@@ -78,7 +80,6 @@ export class Cache {
      */
     startDefer(): void {
         this._deferMode = true;
-        this._evictionSuspendCount++;
     }
 
     /**
@@ -105,13 +106,16 @@ export class Cache {
         this._deferMode = false;
         const urls = Array.from(this._collectedUrls);
         this._collectedUrls.clear();
-
+        // Standalone preload calls also need eviction protection until
+        // all batches have settled.
+        this.store.renders++;
         try {
+            throwIfAborted(signal);
             if (urls.length === 0) {
                 return;
             }
 
-            const limit = Math.max(1, Math.min(concurrency, 100));
+            const limit = Math.max(1, Math.min(Math.floor(concurrency) || 1, 100));
             this.context.logger.debug(`Preloading ${urls.length} image(s) with concurrency ${limit}`);
 
             // Load in batches to respect the concurrency cap while maximising
@@ -120,25 +124,13 @@ export class Cache {
             // current batch's slowest image settles; in-flight loads keep
             // running but are already reported through the normal error path.
             let settled = 0;
-            const abortPromise = signal
-                ? new Promise<never>((_, reject) => {
-                      const onAbort = (): void => reject(new DOMException('The operation was aborted.', 'AbortError'));
-                      if (signal.aborted) {
-                          onAbort();
-                      } else {
-                          signal.addEventListener('abort', onAbort, { once: true });
-                      }
-                  })
-                : null;
-            // An already-aborted signal exits via throwIfAborted before the
-            // first loop race subscribes to abortPromise; keep a no-op
-            // handler so that rejection is never unhandled.
-            abortPromise?.catch(() => undefined);
             onProgress?.(0, urls.length);
             for (let i = 0; i < urls.length; i += limit) {
                 throwIfAborted(signal);
                 const batch = urls.slice(i, i + limit);
-                batch.map((url) => this._addImageWithPending(url));
+                batch.forEach((url) => {
+                    if (!this.has(url)) this._addImageWithPending(url);
+                });
                 // _addImageWithPending stores the real load promise in the
                 // cache synchronously before its queued-start promise
                 // resolves, so awaiting the entries here waits for actual
@@ -152,21 +144,20 @@ export class Cache {
                 // current batch's slowest image settles; in-flight loads keep
                 // running but are already reported through the normal error
                 // path.
-                await (abortPromise ? Promise.race([batchSettled, abortPromise]) : batchSettled);
+                await waitWithAbort(batchSettled, signal);
                 settled += batch.length;
                 onProgress?.(settled, urls.length);
             }
         } finally {
-            // Nested defer windows keep eviction suspended until the last one
-            // completes; never let a stray resume push the counter negative.
-            this._evictionSuspendCount = Math.max(0, this._evictionSuspendCount - 1);
+            this.store.renders--;
+            this.trim();
         }
     }
 
     addImage(src: string): Promise<void> {
         // ── Defer mode: collect only ──────────────────────────────
         if (this._deferMode) {
-            if (!this.has(src) && (isBlobImage(src) || isRenderable(src))) {
+            if (this.has(src) || isBlobImage(src) || isRenderable(src)) {
                 this._collectedUrls.add(src);
             }
             return Promise.resolve();
@@ -271,19 +262,18 @@ export class Cache {
      * The first key in Map.keys() is always the least recently used.
      */
     private set(key: string, value: Promise<HTMLImageElement | HTMLCanvasElement | undefined>): void {
-        if (this._cache.has(key)) {
-            // Update existing entry: move to end of Map
-            this._cache.delete(key);
-        } else if (this._evictionEnabled && this._cache.size >= this.maxSize) {
-            // Evict LRU (first key = least recently used) — O(1)
-            const lruKey = this._cache.keys().next().value;
-            if (lruKey !== undefined) {
-                this._cache.delete(lruKey);
-                this.context.logger.debug(`Cache: Evicted LRU entry: ${lruKey}`);
-            }
-        }
-
+        this._cache.delete(key);
         this._cache.set(key, { value });
+        this.trim();
+    }
+
+    private trim(): void {
+        if (this.store.renders) return;
+        while (this._cache.size > this.maxSize) {
+            const oldest = this._cache.keys().next();
+            if (oldest.done) break;
+            this._cache.delete(oldest.value);
+        }
     }
 
     /**

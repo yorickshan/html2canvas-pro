@@ -10,7 +10,8 @@
     "excludeExternals": true,
     "excludePrivate": true,
     "excludeProtected": false,
-    "skipErrorChecking": true,
+    "intentionallyNotExported": ["Cache", "Logger"],
+    "treatWarningsAsErrors": true,
     "readme": "none",
     "navigation": {
         "includeCategories": true,

@@ -1,9 +1,27 @@
 /**
  * Input Validator
  *
- * Provides validation and sanitization for user inputs to prevent security vulnerabilities
- * including SSRF, XSS, and injection attacks.
+ * Check capture inputs and proxy URLs. Applications are responsible for
+ * trusted DOM content and server-side image destination checks.
  */
+
+const MAX_DIMENSION = 32767;
+const MAX_CANVAS_PIXELS = 268435456;
+
+/** Guard the actual backing store, including default DPR and measured bounds. */
+export const canvasSizeError = (width: number, height: number, scale: number): string | undefined => {
+    const w = Math.floor(width * scale);
+    const h = Math.floor(height * scale);
+    if (
+        !Number.isFinite(w) ||
+        !Number.isFinite(h) ||
+        w > MAX_DIMENSION ||
+        h > MAX_DIMENSION ||
+        w * h > MAX_CANVAS_PIXELS
+    ) {
+        return `Canvas size ${w}x${h} exceeds the limit of ${MAX_DIMENSION}px per side or ${MAX_CANVAS_PIXELS} pixels. Reduce scale or capture smaller regions.`;
+    }
+};
 
 /**
  * Validation result
@@ -19,7 +37,7 @@ export interface ValidationResult {
  */
 export interface ValidatorConfig {
     /**
-     * Allowed proxy domains for SSRF prevention
+     * Allowed domains for the proxy endpoint
      * If empty, no domain restrictions
      */
     allowedProxyDomains?: string[];
@@ -431,7 +449,6 @@ export class Validator {
         }
 
         // Reasonable maximum to prevent memory issues
-        const MAX_DIMENSION = 32767; // Common canvas limit
         if (width > MAX_DIMENSION || height > MAX_DIMENSION) {
             return {
                 valid: false,
@@ -547,7 +564,9 @@ export class Validator {
             if (!timeoutResult.valid) {
                 errors.push(`Image timeout: ${timeoutResult.error}`);
             }
-        } // Validate dimensions
+        }
+
+        // Validate dimensions
         if (options.width !== undefined || options.height !== undefined) {
             const width = (options.width as number) ?? 800;
             const height = (options.height as number) ?? 600;
@@ -563,6 +582,15 @@ export class Validator {
             if (!scaleResult.valid) {
                 errors.push(`Scale: ${scaleResult.error}`);
             }
+        }
+
+        if (
+            typeof options.width === 'number' &&
+            typeof options.height === 'number' &&
+            typeof options.scale === 'number'
+        ) {
+            const sizeError = canvasSizeError(options.width, options.height, options.scale);
+            if (sizeError) errors.push(sizeError);
         }
 
         // Validate CSP nonce

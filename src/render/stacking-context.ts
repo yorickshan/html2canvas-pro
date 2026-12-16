@@ -1,4 +1,5 @@
 import { ElementContainer } from '../dom/element-container';
+import { FEATURES } from '../core/features';
 import { at } from '../core/util';
 import { contains } from '../core/bitwise';
 import { BoundCurves, calculateBorderBoxPath, calculatePaddingBoxPath } from './bound-curves';
@@ -377,13 +378,29 @@ export const buildClipPathEffect = (clipPath: ClipPathValue, bounds: Bounds): Cl
     }
 };
 
+const paintOrder = (child: ElementContainer): number => {
+    if (!child.styles.order) return 0;
+    if ((child.createsRealStackingContext || child.styles.isPositioned()) && !FEATURES.SUPPORT_LAYER_ORDER) return 0;
+    return child.styles.order;
+};
+
+const byZIndex = (a: StackingContext, b: StackingContext): number =>
+    a.element.container.styles.zIndex.order - b.element.container.styles.zIndex.order;
+
 const parseStackTree = (
     parent: ElementPaint,
     stackingContext: StackingContext,
     realStackingContext: StackingContext,
     listItems: ElementPaint[]
 ) => {
-    parent.container.elements.forEach((child) => {
+    const children = parent.container.elements;
+    // Flex and grid items paint in order-modified document order. Leave the
+    // parsed tree intact for restoration and preserve DOM order for ties.
+    const ordered =
+        children.length > 1 && parent.container.styles.isFlexOrGrid() && children.some((child) => child.styles.order)
+            ? children.slice().sort((a, b) => paintOrder(a) - paintOrder(b))
+            : children;
+    ordered.forEach((child) => {
         const treatAsRealStackingContext = child.createsRealStackingContext;
         const createsStackingContext = child.createsStackingContext;
         const paintContainer = new ElementPaint(child, parent);
@@ -409,32 +426,9 @@ const parseStackTree = (
             ) {
                 const order = child.styles.zIndex.order;
                 if (order < 0) {
-                    let index = 0;
-
-                    parentStack.negativeZIndex.some((current, i) => {
-                        if (order >= current.element.container.styles.zIndex.order) {
-                            index = i + 1;
-                            return false;
-                        } else if (index > 0) {
-                            return true;
-                        }
-
-                        return false;
-                    });
-                    parentStack.negativeZIndex.splice(index, 0, stack);
+                    parentStack.negativeZIndex.push(stack);
                 } else if (order > 0) {
-                    let index = 0;
-                    parentStack.positiveZIndex.some((current, i) => {
-                        if (order >= current.element.container.styles.zIndex.order) {
-                            index = i + 1;
-                            return false;
-                        } else if (index > 0) {
-                            return true;
-                        }
-
-                        return false;
-                    });
-                    parentStack.positiveZIndex.splice(index, 0, stack);
+                    parentStack.positiveZIndex.push(stack);
                 } else {
                     parentStack.zeroOrAutoZIndexOrTransformedOrOpacity.push(stack);
                 }
@@ -466,6 +460,11 @@ const parseStackTree = (
             processListItems(child, listOwnerItems);
         }
     });
+    // Only sort once all descendants contributing to this context are known.
+    if (stackingContext.element === parent) {
+        if (stackingContext.negativeZIndex.length > 1) stackingContext.negativeZIndex.sort(byZIndex);
+        if (stackingContext.positiveZIndex.length > 1) stackingContext.positiveZIndex.sort(byZIndex);
+    }
 };
 
 const processListItems = (owner: ElementContainer, elements: ElementPaint[]) => {

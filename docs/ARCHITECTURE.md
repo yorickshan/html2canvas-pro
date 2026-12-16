@@ -87,6 +87,8 @@ The flat API remains fully supported for backward compatibility.
 `Bounds` class computes element dimensions and positions. Text layout (`text.ts`)
 handles line breaking, word breaking, and text measurement using `FontMetrics`.
 
+The parser converts visual rectangles back to layout coordinates under CSS `zoom`. Each child inherits the accumulated scale and origin. Paint-time transforms then apply each zoom once. A hidden ancestor may contain a visible child, so traversal only prunes subtrees excluded by display or opacity.
+
 ### Phase 4: Stacking Context (`src/render/stacking-context.ts`)
 
 `parseStackingContexts(element)` traverses the parsed DOM tree and builds a
@@ -100,6 +102,8 @@ painting order:
 5. In-flow, inline-level, non-positioned descendants
 6. z-index: auto/0, opacity<1, and transform descendants
 7. Positive z-index children
+
+Flex and grid children paint in CSS `order` with stable ties. A feature check detects how the browser handles overlapping items with equal stacking levels. The renderer collects negative and positive stacking levels during traversal and sorts each completed group once.
 
 Each `ElementPaint` in the tree holds an array of `IElementEffect` objects:
 - **TransformEffect** — matrix transforms with origin offset (incl. the individual `rotate` property)
@@ -203,6 +207,10 @@ at compile time.
 Both the CSS parse cache and background pattern cache use `Map` insertion-order for
 LRU: on cache hit, delete+re-set to move the entry to the end; on overflow, delete
 the first key (oldest entry).
+
+### Image cache lifetime
+
+A shared cache stores image promises and counts active renders. Each render collects its own URLs and keeps its own callbacks. Eviction pauses from parsing through painting. Cleanup after success, cancellation or failure releases that render’s claim. When the last render finishes, the cache drops the least recently used entries until it fits `maxCacheSize`.
 
 ## File Size Reference
 

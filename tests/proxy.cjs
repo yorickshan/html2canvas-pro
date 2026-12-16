@@ -1,56 +1,23 @@
 const express = require('express');
-const url = require('url');
 const cors = require('cors');
-const http = require('http');
+const { readFile } = require('node:fs/promises');
+const path = require('node:path');
 
-function validUrl(req, res, next) {
-    if (!req.query.url) {
-        next(new Error('No url specified'));
-    } else if (typeof req.query.url !== 'string' || url.parse(req.query.url).host === null) {
-        next(new Error(`Invalid url specified: ${req.query.url}`));
-    } else {
-        next();
-    }
-}
-
+// Exercise the library's proxy protocol using only repository image fixtures.
+// Never forward an arbitrary URL supplied by a page.
 module.exports = () => {
     const app = express.Router();
-    app.get('/', cors(), validUrl, (req, res, next) => {
-        const options = {
-            hostname: url.parse(req.query.url).hostname,
-            port: url.parse(req.query.url).port || 80,
-            path: url.parse(req.query.url).path,
-            method: 'GET',
-        };
+    app.get('/', cors(), async (req, res) => {
+        if (typeof req.query.url !== 'string' || !URL.canParse(req.query.url)) return res.sendStatus(400);
+        const target = new URL(req.query.url);
+        const image = /^\/(?:cors\/tests\/)?assets\/([\w-]+\.(?:jpg|png|svg))$/.exec(target.pathname);
+        if (target.origin !== 'http://localhost:8081' || !image) return res.sendStatus(403);
 
-        const request = http.get(options, (response) => {
-            if (!response.statusCode || response.statusCode >= 400) {
-                return next(new Error(`Error fetching url: ${response.statusCode}`));
-            }
-
-            switch (req.query.responseType) {
-                case 'blob':
-                    response.pipe(res);
-                    break;
-                case 'text':
-                default:
-                    let body = '';
-                    response.on('data', (chunk) => {
-                        body += chunk.toString();
-                    });
-                    response.on('end', () => {
-                        const contentType = response.headers['content-type'];
-                        res.send(
-                            `data:${contentType};base64,${Buffer.from(body, 'binary').toString('base64')}`
-                        );
-                    });
-            }
-        });
-
-        request.on('error', (error) => {
-            next(error);
-        });
+        const file = path.join(__dirname, 'assets', image[1]);
+        if (req.query.responseType === 'blob') return res.sendFile(file);
+        const bytes = await readFile(file);
+        const type = { '.jpg': 'image/jpeg', '.png': 'image/png', '.svg': 'image/svg+xml' }[path.extname(file)];
+        res.type('text/plain').send(`data:${type};base64,${bytes.toString('base64')}`);
     });
-
     return app;
 };

@@ -8,7 +8,7 @@ import { CanvasRenderer, RenderConfigurations } from '../render/canvas/canvas-re
 import { ForeignObjectRenderer } from '../render/canvas/foreignobject-renderer';
 import { Context } from './context';
 import { Html2CanvasConfig } from '../config';
-import { createDefaultValidator } from './validator';
+import { canvasSizeError, createDefaultValidator } from './validator';
 import { PerformanceMonitor } from './performance-monitor';
 import type { Options } from '../options';
 import { throwIfAborted } from './abort-helper';
@@ -43,19 +43,20 @@ const emitProgress = (
     if (!onProgress) {
         return;
     }
+    const failed = (error: unknown): void => context.logger.error(`onProgress callback failed: ${String(error)}`);
     try {
-        onProgress(phase, progress);
+        Promise.resolve(onProgress(phase, progress)).catch(failed);
     } catch (error) {
-        // A broken consumer callback must never break the render itself.
-        context.logger.error(`onProgress callback failed: ${error instanceof Error ? error.message : String(error)}`);
+        failed(error);
     }
 };
 
 export const renderElement = async (
     element: HTMLElement,
-    opts: Partial<Options>,
+    options: Partial<Options>,
     config: Html2CanvasConfig
 ): Promise<HTMLCanvasElement> => {
+    const opts = { ...options };
     coerceNumberOptions(opts);
 
     // Input validation (unless explicitly skipped)
@@ -138,6 +139,7 @@ export const renderElement = async (
     let container: HTMLIFrameElement | undefined;
     let canvas: HTMLCanvasElement;
     let root: ElementContainer | undefined;
+    let releaseCache: (() => void) | undefined;
 
     try {
         container = await documentCloner.toIFrame(ownerDocument, windowBounds);
@@ -164,10 +166,15 @@ export const renderElement = async (
             defaultView.devicePixelRatio ?? 1
         );
 
+        if (!opts.skipValidation) {
+            const error = canvasSizeError(renderOptions.width, renderOptions.height, renderOptions.scale);
+            if (error) throw new Error(error);
+        }
+
         if (foreignObjectRendering) {
             context.logger.debug(`Document cloned, using foreign object rendering`);
             perfMonitor.start('render-foreignobject');
-            const renderer = new ForeignObjectRenderer(context, renderOptions);
+            const renderer = new ForeignObjectRenderer(context, { ...renderOptions, x: opts.x ?? 0, y: opts.y ?? 0 });
             canvas = await renderer.render(clonedElement);
             perfMonitor.end('render-foreignobject');
         } else {
@@ -181,6 +188,7 @@ export const renderElement = async (
             // Enter defer mode: collect all image URLs during parse without
             // starting individual loads. This avoids serialised loading in
             // DOM-traversal order.
+            releaseCache = context.cache.retainForRender?.();
             context.cache.startDefer();
             root = parseTree(context, clonedElement, { normalizeDom: opts.normalizeDom });
             perfMonitor.end('parse');
@@ -231,6 +239,7 @@ export const renderElement = async (
         try {
             if (root) root.restoreTree();
         } finally {
+            releaseCache?.();
             if (container && (opts.removeContainer ?? true)) DocumentCloner.destroy(container);
             perfMonitor.end('cleanup');
         }

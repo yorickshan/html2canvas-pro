@@ -31,9 +31,6 @@
     "html2canvas",
     "screenshot"
   ],
-  "engines": {
-    "node": ">=24.0.0"
-  },
   "homepage": "https://yorickshan.github.io/html2canvas-pro/",
   "repository": {
     "type": "git",
@@ -43,46 +40,44 @@
     "@commitlint/cli": "^21.3.0",
     "@commitlint/config-conventional": "^21.3.0",
     "@types/express": "^5.0.6",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@types/pngjs": "^6.0.5",
     "@types/serve-index": "^1.9.4",
-    "@typescript-eslint/eslint-plugin": "^8.74.0",
-    "@typescript-eslint/parser": "^8.74.0",
-    "@typescript/native": "npm:typescript@^7.0.2",
+    "@typescript-eslint/eslint-plugin": "^8.76.0",
+    "@typescript-eslint/parser": "^8.76.0",
     "@vitest/coverage-v8": "^5.1.2",
-    "axios": "^1.22.0",
-    "body-parser": "^2.4.0",
     "conventional-changelog": "^8.1.3",
     "conventional-changelog-conventionalcommits": "^10.4.1",
     "cors": "^2.8.6",
-    "eslint": "^10.16.0",
-    "eslint-config-prettier": "^10.1.9",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
     "eslint-plugin-prettier": "^5.5.7",
     "express": "^5.3.0",
-    "express-rate-limit": "^8.7.5",
-    "glob": "^15.0.0",
+    "glob": "^15.0.5",
+    "html2canvas": "1.4.1",
     "husky": "^9.1.7",
-    "jsdom": "^31.0.1",
-    "lint-staged": "^17.6.3",
+    "jsdom": "^31.3.0",
+    "lint-staged": "^17.7.0",
     "pixelmatch": "^8.0.0",
-    "playwright": "1.65.2",
+    "playwright": "1.66.0",
     "pngjs": "^7.0.0",
-    "prettier": "^3.10.2",
-    "rimraf": "^6.1.4",
-    "rolldown": "^1.4.0",
+    "prettier": "^3.10.3",
+    "rimraf": "^6.1.5",
+    "rolldown": "^1.5.0",
     "serve-index": "^1.9.2",
     "slash": "5.1.0",
-    "tsx": "^4.23.15",
-    "typedoc": "^0.28.20",
+    "tsx": "^4.23.16",
+    "typedoc": "0.28.20",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
-    "vite": "^8.4.1",
+    "typescript7": "npm:typescript@^7.0.2",
+    "vite": "^8.4.4",
     "vitepress": "2.0.0-alpha.21",
     "vitest": "^5.1.2",
-    "yargs": "^18.2.0"
+    "yargs": "^18.2.1"
   },
   "scripts": {
     "prebuild": "rimraf dist/ && rimraf build/ && mkdir -p dist && mkdir -p build",
-    "build": "tsc -p tsconfig.build.json && rolldown -c rolldown.config.ts && pnpm build:create-reftest-list && node scripts/bundle-filter-surface.mjs",
+    "build": "tsc -p tsconfig.build.json && node scripts/prepare-types.mjs && rolldown -c rolldown.config.ts && pnpm build:create-reftest-list && node scripts/bundle-filter-surface.mjs",
     "prepublishOnly": "pnpm build",
     "build:reftest-result-list": "tsx scripts/create-reftest-result-list.ts",
     "build:create-reftest-list": "tsx scripts/create-reftest-list.ts tests/reftests/ignore.txt build/reftests.js",
@@ -90,7 +85,7 @@
     "format": "prettier --write \"{src,tests,scripts,examples}/**/*.ts\"",
     "lint": "eslint \"src/**/*.ts\" \"tests/**/*.ts\" \"scripts/**/*.ts\" \"scripts/**/*.mjs\" \"examples/**/*.ts\" --max-warnings 0",
     "typecheck:examples": "tsc -p tsconfig.examples.json",
-    "test": "pnpm lint && pnpm unittest && pnpm reftests:pw",
+    "test": "pnpm lint && pnpm typecheck && pnpm unittest && pnpm build && pnpm typecheck:examples && node scripts/render-regressions.mjs chromium && pnpm reftests:pw",
     "unittest": "vitest run",
     "unittest:coverage": "vitest run --coverage",
     "bench:css-parse": "tsx scripts/benchmarks/css-parse.bench.ts",
@@ -106,9 +101,11 @@
     "docs:preview": "vitepress preview docs",
     "docs:api": "typedoc",
     "docs:api:watch": "typedoc --watch",
-    "reftests:pw": "tsx tests/reftests-playwright.ts",
-    "reftests": "pnpm reftests:pw",
-    "prebrowser": "node scripts/ensure-browser-prereqs.mjs"
+    "reftests:pw": "node scripts/ensure-browser-prereqs.mjs --build-if-missing && tsx tests/reftests-playwright.ts",
+    "reftests": "pnpm build && pnpm reftests:pw",
+    "prebrowser": "node scripts/ensure-browser-prereqs.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tests/tsconfig.json",
+    "test:render": "node scripts/render-regressions.mjs"
   },
   "lint-staged": {
     "{src,tests}/**/*.ts": [
@@ -120,7 +117,10 @@
     "overrides": {
       "qs@<6.17": "^6.17.1",
       "fast-uri@<3.1.9": "^3.1.9",
-      "minimatch@>=7.0.0 <11.0.1": ">=11.0.1"
+      "minimatch@>=7.0.0 <11.0.10": "^11.0.10"
+    },
+    "patchedDependencies": {
+      "typedoc@0.28.20": "patches/typedoc@0.28.20.patch"
     }
   }
 }

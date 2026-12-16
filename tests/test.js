@@ -46,10 +46,6 @@ var REFTEST = window.location.search.indexOf('reftest') !== -1;
                 timer = date.getTime();
             options = options || {};
             var promise = html2canvas(this, options);
-            var self = this;
-            promise['catch'](function(err) {
-                console.log('html2canvas threw an error', err);
-            });
 
             promise.then(function(canvas) {
                 var finishTime = new Date();
@@ -96,6 +92,8 @@ var REFTEST = window.location.search.indexOf('reftest') !== -1;
                         window.alert('Canvas is tainted, unable to read data');
                     }
                 }
+            }).catch(function(err) {
+                console.error('html2canvas threw an error', err);
             });
 
             function throwMessage(msg, duration) {
@@ -144,6 +142,7 @@ var REFTEST = window.location.search.indexOf('reftest') !== -1;
                     {
                         logging: true,
                         proxy: 'http://localhost:8081/proxy',
+                        validator: window.html2canvasExports.createDefaultValidator({allowLocalhostProxy: true}),
                         useCORS: false,
                         removeContainer: true
                     },

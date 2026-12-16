@@ -7,7 +7,8 @@
  */
 import { globSync } from 'glob';
 import { resolve, basename } from 'path';
-import { existsSync, promises } from 'fs';
+import { readFileSync, promises } from 'fs';
+import { describe, it } from 'vitest';
 import { PNG } from 'pngjs';
 import pixelmatch from 'pixelmatch';
 
@@ -35,13 +36,12 @@ async function compareImages(updated: Buffer, previous: Buffer, diffOutputPath: 
 }
 
 describe('Image diff', () => {
-    const captures: string[] = globSync('tmp/reftests/**/*.png', { cwd: resolve(__dirname, '..') }).filter((path) =>
-        existsSync(resolve(resultsDir, basename(path)))
-    );
-
-    for (const file of captures) {
-        const filename: string = basename(file);
+    const captures: string[] = JSON.parse(readFileSync(resolve(__dirname, '../tmp/reftests/Chrome.json'), 'utf8'));
+    const baselines = globSync('*!Chrome.png', { cwd: resultsDir });
+    for (const file of baselines) {
+        const filename = basename(file);
         it(filename, async () => {
+            if (!captures.includes(filename)) throw new Error('Missing fresh capture for ' + filename);
             const previous = resolve(resultsDir, filename);
             const updated = resolve(__dirname, '../tmp/reftests/', filename);
             const diffOutput = resolve(customDiffDir, `${filename}-diff.png`);

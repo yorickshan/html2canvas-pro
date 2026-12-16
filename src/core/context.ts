@@ -29,8 +29,19 @@ export class Context {
         this.config = config;
         this.logger = new Logger({ id: this.instanceName, enabled: options.logging });
         this.originChecker = new OriginChecker(config.window);
-        this.cache = options.cache ?? config.cache ?? new Cache(this, options);
-        this.onError = options.onError;
+        const shared = options.cache ?? config.cache;
+        this.cache = shared?.forContext?.(this) ?? shared ?? new Cache(this, options);
+        const { onError } = options;
+        if (onError) {
+            const logFailure = (error: unknown): void => this.logger.error(`onError callback failed: ${String(error)}`);
+            this.onError = (error) => {
+                try {
+                    Promise.resolve(onError(error)).catch(logFailure);
+                } catch (cause) {
+                    logFailure(cause);
+                }
+            };
+        }
         this._windowBounds = windowBounds;
     }
 

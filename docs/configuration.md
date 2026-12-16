@@ -67,13 +67,15 @@ Options that control how images are processed and loaded.
 | imageSmoothing | `true` | Whether to apply smoothing to images. Set to `false` for pixel-perfect rendering of pixel art, sprites, and low-res images. Also respects CSS `image-rendering` property | `false` |
 | imageSmoothingQuality | browser default | Quality level for image smoothing when `imageSmoothing` is enabled: `'low'`, `'medium'`, or `'high'`. Higher quality may be slower for large images | `'high'` |
 | imageTimeout | `15000` | Timeout for loading an image (in milliseconds). Set to `0` to disable timeout | `30000` |
-| maxCacheSize | `100` | Maximum number of image resources kept in the internal LRU cache (max `10000`). Eviction is suspended while a render preloads its own images, so pages with more unique images than the cap still capture every picture | `500` |
-| proxy | `null` | Url to the [proxy](./proxy) which is to be used for loading cross-origin images. If left empty, cross-origin images won't be loaded | `"https://proxy.example.com/"` |
-| useCORS | `false` | Whether to attempt to load images from a server using CORS | `true` |
+| maxCacheSize | `100` | Positive integer limiting retained images. Active renders can exceed this until the last one finishes painting. Values above `10000` trigger a warning | `500` |
+| proxy | `null` | Optional [proxy](./proxy) for cross-origin images. With the default `allowTaint: false`, the library tries CORS when no proxy is configured | `"https://proxy.example.com/"` |
+| useCORS | `false` | Prefer CORS over a configured proxy when supported | `true` |
 
 ## Rendering Control
 
-Options that control how the content is rendered to the canvas.
+The default validator checks the output size after measuring the element and applying `scale` (the device pixel ratio by default). It rejects results above 32,767 pixels per side or 268,435,456 pixels in total. Devices can impose lower limits. Reduce the scale or capture smaller regions if a bitmap is too large.
+
+When supplying `canvas`, allocate its backing dimensions before capture. Both renderers restore the caller’s drawing state. They preserve pixels outside the area they paint.
 
 | Option Name | Default | Description | Example |
 | ----------- | :-----: | ----------- | ------- |
@@ -103,12 +105,14 @@ If you wish to exclude certain `Element`s from getting rendered, you can add a `
 
 | Option Name | Default | Description | Example |
 | ----------- | :-----: | ----------- | ------- |
-| cspNonce | `null` | Content-Security-Policy nonce for inline styles | `"abc123"` |
+| cspNonce | `null` | Content-Security-Policy nonce for inline styles | `document.querySelector("script[nonce]").nonce` |
 | normalizeDom | `true` | Normalize the cloned DOM before capture (disable animations, replace active transforms with identity values while measuring). Set to `false` to preserve the original DOM state | `false` |
 | skipValidation | `false` | Skip the built-in input validation (not recommended) | `true` |
 | enablePerformanceMonitoring | `false` | Enable performance metrics collection and log a timing summary. Defaults to the `logging` option value when not specified | `true` |
 | signal | `null` | `AbortSignal` to cancel an in-progress render | `new AbortController().signal` |
 | validator | `default` | Custom `Validator` instance for input validation | `createStrictValidator(['proxy.example.com'])` |
+
+Use the nonce issued by your server for the current page. The validator expects at least 16 characters. Import `createStrictValidator` from `html2canvas-pro` to restrict proxy endpoints. The proxy server must separately validate each image destination.
 
 ### Error Handling & Cancellation
 
@@ -117,24 +121,21 @@ Use `onError` to observe failed resources and `signal` to cancel an in-progress 
 ```javascript
 const controller = new AbortController();
 
-html2canvas(element, {
-    onError: (error) => {
-        // A resource (image, font, …) failed to load. Image and proxy
-        // failures are reported exactly once, by the resource cache at
-        // load time. The render continues — this is a notification hook,
-        // not an abort.
-        console.warn('Resource failed:', error);
-    },
-    signal: controller.signal
-}).then(canvas => {
-    document.body.appendChild(canvas);
+const capture = html2canvas(element, {
+    useCORS: true,
+    signal: controller.signal,
+    onError: (error) => console.warn('Resource failed', error)
 });
 
-// Cancel the in-progress capture; the promise rejects with an `AbortError`.
-// Aborting is honoured while cloning (iframe readiness) and while preloading
-// images, not only between pipeline phases.
-controller.abort();
+// Call controller.abort() from your cancel button.
+try {
+    document.body.appendChild(await capture);
+} catch (error) {
+    if (error.name !== 'AbortError') throw error;
+}
 ```
+
+Image and proxy loads report a failure once per resource. Unreadable iframe content also triggers `onError`. Rendering continues after these notifications. Font loading is awaited separately and individual font failures do not trigger the callback. Aborting stops the wait for clone readiness, images, fonts or an asynchronous `onclone` callback. Pass the same signal to your own asynchronous work to stop it too.
 
 ### Progress Callback
 

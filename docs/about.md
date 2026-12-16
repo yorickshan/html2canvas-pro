@@ -19,19 +19,13 @@ CSS properties which do not work. For a full list of supported CSS properties, c
 [supported features](./features) page.
 
 ## Limitations
-All images that the script uses must reside within the [same origin](http://en.wikipedia.org/wiki/Same_origin_policy)
-for it to read them without a [proxy](./proxy). Similarly, any other `canvas`
-elements on the page that have been tainted with cross-origin content will become dirty and cannot be read by html2canvas-pro.
 
-The script doesn't render plugin content such as Flash or Java applets.
+Images must be readable under the browser's same-origin and CORS rules. For other image sources, see [proxy configuration](./proxy). A tainted source canvas can prevent access to the rendered pixels. A cross-origin iframe cannot be inspected, so its contents may be missing.
 
 ## Browser compatibility
 
-The library works on all modern evergreen browsers (Chrome, Firefox, Safari, Edge). Specifically tested on:
+CI exercises Chromium, Firefox and WebKit through Playwright. The WebKit job runs on macOS. Check the actual browser and device you deploy to, especially for SVG, fonts and canvas size limits.
 
-- Google Chrome (latest)
-- Firefox 54+
-- Safari 10.1+
-- Edge (latest)
+The browser bundle uses modern JavaScript syntax and `Intl.Segmenter` for text layout. Check `typeof Intl.Segmenter === 'function'` before capture if you support older browsers. Provide a polyfill when it is missing.
 
-**Node.js:** The published package declares `engines.node >= 24`; development, CI and the test suite also use **Node.js 24** (jsdom 30 requires it). pnpm is pinned via the `packageManager` field and picked up by Corepack.
+For development, use Node.js 24.15 or newer within the 24.x line, jsdom 31 and the pnpm version pinned in `package.json`. A browser consumer does not need this test toolchain.

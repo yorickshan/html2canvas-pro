@@ -74,7 +74,7 @@ export type Options = CloneOptions &
          */
         imageSmoothingQuality?: 'low' | 'medium' | 'high';
         /**
-         * Called when a resource fails to load (image, font, iframe, etc.).
+         * Called when an image or proxy load fails, or an iframe cannot be read.
          * The render continues — this is a notification hook, not an abort.
          * Image/proxy load failures are reported exactly once, by the
          * resource cache at load time; iframe content failures are reported

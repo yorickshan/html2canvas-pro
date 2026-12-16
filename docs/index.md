@@ -29,5 +29,5 @@ features:
     details: "Inset & transformed box-shadows, border-image, filters with correct layer opacity, and image smoothing control."
   - icon: 🛡️
     title: Built for Production
-    details: "Input validation (XSS/SSRF), AbortSignal cancellation, onError hooks, and performance monitoring out of the box."
+    details: "Option and proxy URL validation, AbortSignal cancellation, onError hooks, and performance monitoring out of the box."
 ---

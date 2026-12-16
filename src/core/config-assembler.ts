@@ -53,6 +53,7 @@ export const assembleContextOptions = (
 ): ContextOptions => ({
     logging: opts.logging ?? true,
     cache: opts.cache ?? config.cache,
+    onError: opts.onError,
     ...resourceOptions
 });
 

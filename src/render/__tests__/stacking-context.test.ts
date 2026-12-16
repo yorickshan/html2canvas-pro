@@ -636,6 +636,36 @@ describe('getEffects', () => {
 describe('parseStackingContexts – tree structure', () => {
     afterEach(() => vi.restoreAllMocks());
 
+    it.each(['grid', 'flex', 'inline-grid', 'inline-flex'])('uses CSS order in %s and keeps ties stable', (display) => {
+        const root = document.createElement('div');
+        const first = document.createElement('div');
+        root.append(first, document.createElement('div'), document.createElement('div'));
+        const container = buildContainer(
+            () => root,
+            (el): StyleOverrides => (el === root ? { display } : { order: el === first ? '1' : '0' })
+        );
+        const original = container.elements.slice();
+        const stack = parseStackingContexts(container);
+        const items = stack.nonInlineLevel.map((paint) => paint.container);
+        expect(items[0]).toBe(original[1]);
+        expect(items[1]).toBe(original[2]);
+        expect(items[2]).toBe(original[0]);
+        expect(container.elements[0]).toBe(original[0]);
+    });
+
+    it.each(['grid', 'flex'])('treats static %s children with a z-index as stacking contexts', (display) => {
+        const root = document.createElement('div');
+        const first = document.createElement('div');
+        root.append(first, document.createElement('div'));
+        const container = buildContainer(
+            () => root,
+            (el): StyleOverrides =>
+                el === root ? { display } : { zIndex: el === first ? '3' : '1', order: el === first ? '-2' : '0' }
+        );
+        const stack = parseStackingContexts(container);
+        expect(stack.positiveZIndex.map((child) => child.element.container.styles.zIndex.order)).toEqual([1, 3]);
+    });
+
     it('orders negative z-index children most negative first and positive ascending', () => {
         const els = {
             a: document.createElement('div'),
@@ -677,7 +707,7 @@ describe('parseStackingContexts – tree structure', () => {
 
         expect(root.zeroOrAutoZIndexOrTransformedOrOpacity).toHaveLength(3); // relative, opacity, transform
 
-        // Equal z-index values keep tree order (splice at index > 0 branch).
+        // Equal z-index values keep tree order.
         const dup1 = document.createElement('div');
         const dup2 = document.createElement('div');
         const dupRoot = document.createElement('div');

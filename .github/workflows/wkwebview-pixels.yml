@@ -20,23 +20,23 @@ jobs:
         name: Build WKWebView probe
         timeout-minutes: 10
         steps:
-            - uses: actions/checkout@v5
+            - uses: actions/checkout@v7
               with:
                   persist-credentials: false
             - uses: pnpm/action-setup@v6
-            - uses: actions/setup-node@v5
+            - uses: actions/setup-node@v7
               with:
                   node-version: 24
                   cache: 'pnpm'
             - run: pnpm install --frozen-lockfile
             - run: pnpm build
-            - uses: actions/upload-artifact@v6
+            - uses: actions/upload-artifact@v7
               with:
                   name: wkwebview-dist
                   path: dist
                   if-no-files-found: error
                   retention-days: 7
-            - uses: actions/upload-artifact@v6
+            - uses: actions/upload-artifact@v7
               with:
                   name: wkwebview-build
                   path: build
@@ -49,25 +49,25 @@ jobs:
         timeout-minutes: 15
         needs: build
         steps:
-            - uses: actions/checkout@v5
+            - uses: actions/checkout@v7
               with:
                   persist-credentials: false
             - uses: pnpm/action-setup@v6
-            - uses: actions/setup-node@v5
+            - uses: actions/setup-node@v7
               with:
                   node-version: 24
                   cache: 'pnpm'
             - run: pnpm install --frozen-lockfile
-            - uses: actions/download-artifact@v7
+            - uses: actions/download-artifact@v8
               with:
                   name: wkwebview-dist
                   path: dist
-            - uses: actions/download-artifact@v7
+            - uses: actions/download-artifact@v8
               with:
                   name: wkwebview-build
                   path: build
             - run: node scripts/wkwebview-probe.mjs
-            - uses: actions/upload-artifact@v6
+            - uses: actions/upload-artifact@v7
               if: always()
               with:
                   name: native-wkwebview-pixels

@@ -32,7 +32,8 @@ import { getAbsoluteValue } from '../../css/types/length-percentage';
 import { computeLineHeight } from '../../css/property-descriptors/line-height';
 import { WHITE_SPACE } from '../../css/property-descriptors/white-space';
 import { contains } from '../../core/bitwise';
-import { Color } from '../../css/types/color';
+import type { RenderConfigurations } from './canvas-renderer';
+import { releaseSurface } from './filter-surface';
 import { CSSParsedDeclaration } from '../../css/index';
 
 /**
@@ -41,7 +42,7 @@ import { CSSParsedDeclaration } from '../../css/index';
  */
 type IframeRendererFactory = (
     context: Context,
-    options: { scale: number; backgroundColor: Color | null; x: number; y: number; width: number; height: number }
+    options: RenderConfigurations
 ) => { render: (element: ElementContainer) => Promise<HTMLCanvasElement> };
 
 /**
@@ -50,7 +51,7 @@ type IframeRendererFactory = (
 export async function renderReplacedElements(
     ctx: CanvasRenderingContext2D,
     context: Context,
-    options: { scale: number; backgroundColor: Color | null; x: number; y: number; width: number; height: number },
+    options: RenderConfigurations,
     iframeRendererFactory: IframeRendererFactory,
     container: ElementContainer,
     curves: BoundCurves,
@@ -98,28 +99,29 @@ export async function renderReplacedElements(
     }
 
     if (container instanceof IFrameElementContainer && container.tree) {
+        // The frame's viewport is the laid-out content box. Width attributes
+        // may be absent, percentages, or overridden by CSS.
+        const box = contentBox(container);
+        if (box.width <= 0 || box.height <= 0) return;
         const iframeRenderer = iframeRendererFactory(context, {
             scale: options.scale,
+            signal: options.signal,
+            imageSmoothing: options.imageSmoothing,
+            imageSmoothingQuality: options.imageSmoothingQuality,
             backgroundColor: container.backgroundColor,
-            x: 0,
-            y: 0,
-            width: container.width,
-            height: container.height
+            // Child rects were measured with the same page offsets as the parent.
+            x: context.windowBounds.left,
+            y: context.windowBounds.top,
+            width: box.width,
+            height: box.height
         });
 
         const canvas = await iframeRenderer.render(container.tree);
-        if (container.width && container.height) {
-            ctx.drawImage(
-                canvas,
-                0,
-                0,
-                container.width,
-                container.height,
-                container.bounds.left,
-                container.bounds.top,
-                container.bounds.width,
-                container.bounds.height
-            );
+        try {
+            // Draw the entire backing bitmap, including all device pixels at scale > 1.
+            if (canvas.width && canvas.height) ctx.drawImage(canvas, box.left, box.top, box.width, box.height);
+        } finally {
+            releaseSurface(canvas);
         }
     }
 }

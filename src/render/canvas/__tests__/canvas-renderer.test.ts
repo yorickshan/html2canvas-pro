@@ -32,6 +32,10 @@ describe('CanvasRenderer', () => {
                 }
             );
             await expect(renderer.render({} as ElementContainer)).rejects.toThrow('Render failed');
+            if (supplied) {
+                expect(renderer.ctx.save).toHaveBeenCalledOnce();
+                expect(renderer.ctx.restore).toHaveBeenCalledOnce();
+            }
             expect(renderer.canvas.width).toBe(supplied ? 400 : 0);
             expect(renderer.canvas.height).toBe(supplied ? 300 : 0);
         }

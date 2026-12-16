@@ -45,7 +45,13 @@ describe('loadSerializedSVG', () => {
 // test runs) to allow re-running each detection under different mocks.
 // ─────────────────────────────────────────────────────────────────────────────
 
-const FEATURE_KEYS = ['SUPPORT_RANGE_BOUNDS', 'SUPPORT_SVG_DRAWING', 'SUPPORT_CORS_IMAGES'] as const;
+const FEATURE_KEYS = [
+    'SUPPORT_LAYER_ORDER',
+    'SNAPS_SHADOW_OFFSETS',
+    'SUPPORT_RANGE_BOUNDS',
+    'SUPPORT_SVG_DRAWING',
+    'SUPPORT_CORS_IMAGES'
+] as const;
 
 type FeatureKey = (typeof FEATURE_KEYS)[number];
 
@@ -65,6 +71,52 @@ const restoreFeature = (key: FeatureKey): void => {
 describe('FEATURES detection paths', () => {
     afterEach(() => {
         vi.restoreAllMocks();
+    });
+
+    it.each([true, false])('detects layer order support (%s) and removes the probe', (supported) => {
+        restoreFeature('SUPPORT_LAYER_ORDER');
+        const initial = document.body.childElementCount;
+        const original = Object.getOwnPropertyDescriptor(document, 'elementsFromPoint');
+        Object.defineProperty(document, 'elementsFromPoint', {
+            configurable: true,
+            value: () => {
+                const children = Array.from(document.body.lastElementChild!.children);
+                return supported ? children : children.reverse();
+            }
+        });
+        try {
+            expect(FEATURES.SUPPORT_LAYER_ORDER).toBe(supported);
+            expect(document.body.childElementCount).toBe(initial);
+        } finally {
+            if (original) Object.defineProperty(document, 'elementsFromPoint', original);
+            else Reflect.deleteProperty(document, 'elementsFromPoint');
+            restoreFeature('SUPPORT_LAYER_ORDER');
+        }
+    });
+
+    it.each([
+        [0, 255, true],
+        [255, 0, true],
+        [127, 127, false],
+        [0, 0, false]
+    ])('checks fractional hard shadows with alpha samples %i and %i', (left, right, expected) => {
+        restoreFeature('SNAPS_SHADOW_OFFSETS');
+        const getImageData = vi.fn(() => ({ data: [0, 0, 0, left, 0, 0, 0, right] }));
+        vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            fillRect: vi.fn(),
+            getImageData
+        } as unknown as CanvasRenderingContext2D);
+        expect(FEATURES.SNAPS_SHADOW_OFFSETS).toBe(expected);
+        expect(FEATURES.SNAPS_SHADOW_OFFSETS).toBe(expected);
+        expect(getImageData).toHaveBeenCalledTimes(1);
+    });
+
+    it('retains fractional offsets when shadow readback fails', () => {
+        restoreFeature('SNAPS_SHADOW_OFFSETS');
+        vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => {
+            throw new Error('disabled');
+        });
+        expect(FEATURES.SNAPS_SHADOW_OFFSETS).toBe(false);
     });
 
     describe('SUPPORT_RANGE_BOUNDS', () => {

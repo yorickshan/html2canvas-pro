@@ -350,6 +350,13 @@ describe('Validator', () => {
             strictEqual(result.valid, true);
         });
 
+        it('rejects excessive backing dimensions and area before allocating a canvas', () => {
+            strictEqual(validator.validateOptions({ width: 30000, height: 30000, scale: 10 }).valid, false);
+            strictEqual(validator.validateOptions({ width: 18000, height: 18000, scale: 1 }).valid, false);
+            strictEqual(validator.validateOptions({ width: 16384, height: 16384, scale: 1 }).valid, true);
+            strictEqual(validator.validateOptions({ width: 30000, height: 30000, scale: 0.5 }).valid, true);
+        });
+
         it('should collect multiple errors', () => {
             const options = {
                 scale: -1,

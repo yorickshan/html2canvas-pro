@@ -352,6 +352,7 @@ describe('Cache.defer-mode eviction exemption', () => {
         const cache = makeCache(3);
         vi.stubGlobal('Image', MockImage);
         try {
+            const release = cache.retainForRender();
             cache.startDefer();
             const urls = [
                 'https://example.com/1.png',
@@ -372,6 +373,9 @@ describe('Cache.defer-mode eviction exemption', () => {
             for (const url of urls) {
                 ok(cache.match(url) !== undefined, `${url} must survive the preload window`);
             }
+            release();
+            strictEqual(cache.size(), 3);
+            strictEqual(cache.match(urls[0]!), undefined);
         } finally {
             vi.unstubAllGlobals();
         }
@@ -390,11 +394,11 @@ describe('Cache.defer-mode eviction exemption', () => {
             ];
             urls.forEach((url) => cache.addImage(url));
             await cache.preloadAll(2);
-            strictEqual(cache.size(), 4);
+            strictEqual(cache.size(), 3);
 
             // Normal-mode loads evict again (shared-cache memory bound).
             cache.addImage('https://example.com/5.png');
-            strictEqual(cache.size(), 4);
+            strictEqual(cache.size(), 3);
             strictEqual(cache.match('https://example.com/1.png'), undefined);
             ok(cache.match('https://example.com/5.png') !== undefined);
         } finally {

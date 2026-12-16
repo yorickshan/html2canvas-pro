@@ -1,3 +1,4 @@
+import { IFrameElementContainer } from '../../dom/replaced-elements/iframe-element-container';
 import { ElementPaint, parseStackingContexts, StackingContext } from '../stacking-context';
 import { Color } from '../../css/types/color';
 import { asString, isTransparent } from '../../css/types/color-utilities';
@@ -133,17 +134,8 @@ export class CanvasRenderer {
             this.canvas.style.width = `${options.width}px`;
             this.canvas.style.height = `${options.height}px`;
         }
-        this.ctx.scale(this.options.scale, this.options.scale);
-        this.ctx.translate(-options.x, -options.y);
-        this.ctx.textBaseline = 'bottom';
-
-        // Set image smoothing options
-        if (options.imageSmoothing !== undefined) {
-            this.ctx.imageSmoothingEnabled = options.imageSmoothing;
-        }
-        if (options.imageSmoothingQuality) {
-            this.ctx.imageSmoothingQuality = options.imageSmoothingQuality;
-        }
+        // Internal filter surfaces paint a stack directly, bypassing render().
+        if (!options.canvas || surfaceRoot) this.initializeContext();
 
         // Initialize specialized renderers
         this.backgroundRenderer = new BackgroundRenderer({
@@ -189,9 +181,24 @@ export class CanvasRenderer {
         );
     }
 
+    private initializeContext(): void {
+        const { options } = this;
+        this.ctx.scale(this.options.scale, this.options.scale);
+        this.ctx.translate(-options.x, -options.y);
+        this.ctx.textBaseline = 'bottom';
+
+        // Set image smoothing options
+        if (options.imageSmoothing !== undefined) {
+            this.ctx.imageSmoothingEnabled = options.imageSmoothing;
+        }
+        if (options.imageSmoothingQuality) {
+            this.ctx.imageSmoothingQuality = options.imageSmoothingQuality;
+        }
+    }
+
     async renderStack(stack: StackingContext): Promise<void> {
         const styles = stack.element.container.styles;
-        if (styles.isVisible()) {
+        if (styles.isSubtreeVisible()) {
             const filter = parseFilterChain(styles.filter);
             const hasFilter = filter !== null && filter.functions.length > 0;
             const hasMask = styles.maskImage.length > 0;
@@ -695,14 +702,7 @@ export class CanvasRenderer {
         await renderReplacedElements(
             this.ctx,
             this.context,
-            {
-                scale: this.options.scale,
-                backgroundColor: this.options.backgroundColor,
-                x: this.options.x,
-                y: this.options.y,
-                width: this.options.width,
-                height: this.options.height
-            },
+            this.options,
             // Nested iframe surfaces share this renderer's pixel budget so a
             // page of many filtered iframes cannot blow past the global cap.
             (ctx, opts) => new CanvasRenderer(ctx, opts, undefined, this.surfaceBudget),
@@ -724,7 +724,8 @@ export class CanvasRenderer {
         const signal = this.options.signal;
         // https://www.w3.org/TR/css-position-3/#painting-order
         // 1. the background and borders of the element forming the stacking context.
-        await this.renderNodeBackgroundAndBorders(stack.element);
+        const visible = stack.element.container.styles.isVisible();
+        if (visible) await this.renderNodeBackgroundAndBorders(stack.element);
         // 2. the child stacking contexts with negative stack levels (most negative first).
         for (const child of stack.negativeZIndex) {
             if (signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
@@ -732,7 +733,7 @@ export class CanvasRenderer {
         }
         // 3. For all its in-flow, non-positioned, block-level descendants in tree order:
         if (signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
-        await this.renderNodeContent(stack.element);
+        if (visible) await this.renderNodeContent(stack.element);
 
         for (const child of stack.nonInlineLevel) {
             await this.renderNode(child);
@@ -884,17 +885,19 @@ export class CanvasRenderer {
                 await this.textClipRenderer.render(paint);
             } else {
                 this.ctx.save();
-                this.path(backgroundPaintingArea);
-                this.ctx.clip();
+                try {
+                    this.path(backgroundPaintingArea);
+                    this.ctx.clip();
 
-                if (!isTransparent(styles.backgroundColor)) {
-                    this.ctx.fillStyle = asString(styles.backgroundColor);
-                    this.ctx.fill();
+                    if (!isTransparent(styles.backgroundColor)) {
+                        this.ctx.fillStyle = asString(styles.backgroundColor);
+                        this.ctx.fill();
+                    }
+
+                    await this.backgroundRenderer.renderBackgroundImage(paint.container);
+                } finally {
+                    this.ctx.restore();
                 }
-
-                await this.backgroundRenderer.renderBackgroundImage(paint.container);
-
-                this.ctx.restore();
             }
 
             for (const shadow of styles.boxShadow.slice(0).reverse()) {
@@ -954,6 +957,25 @@ export class CanvasRenderer {
             return;
         }
 
+        // The iframe bitmap ends at the content box. Draw a uniform frame
+        // as one ring to avoid translucent joins at the four corners.
+        if (
+            paint.container instanceof IFrameElementContainer &&
+            !isTransparent(styles.borderTopColor) &&
+            borders.every(
+                ({ style, color, width }) =>
+                    style === BORDER_STYLE.SOLID && color === styles.borderTopColor && width > 0
+            )
+        ) {
+            this.path(calculateBorderBoxPath(paint.curves));
+            this.formatPath(calculatePaddingBoxPath(paint.curves));
+            this.ctx.closePath();
+            this.ctx.fillStyle = asString(styles.borderTopColor);
+            this.ctx.fill('evenodd');
+            this.renderOutline(paint);
+            return;
+        }
+
         let side = 0;
         for (const border of borders) {
             if (border.style !== BORDER_STYLE.NONE && !isTransparent(border.color) && border.width > 0) {
@@ -992,21 +1014,27 @@ export class CanvasRenderer {
                     const legendRight = legend.left + legend.width - bounds.left;
                     if (legendLeft > 0) {
                         this.ctx.save();
-                        this.ctx.beginPath();
-                        this.ctx.rect(bounds.left, bounds.top, legendLeft, bounds.height);
-                        this.ctx.clip();
-                        await renderBorderSide();
-                        this.ctx.restore();
+                        try {
+                            this.ctx.beginPath();
+                            this.ctx.rect(bounds.left, bounds.top, legendLeft, bounds.height);
+                            this.ctx.clip();
+                            await renderBorderSide();
+                        } finally {
+                            this.ctx.restore();
+                        }
                     }
                     const rightStart = bounds.left + legendRight;
                     const rightWidth = bounds.width - legendRight;
                     if (rightWidth > 0) {
                         this.ctx.save();
-                        this.ctx.beginPath();
-                        this.ctx.rect(rightStart, bounds.top, rightWidth, bounds.height);
-                        this.ctx.clip();
-                        await renderBorderSide();
-                        this.ctx.restore();
+                        try {
+                            this.ctx.beginPath();
+                            this.ctx.rect(rightStart, bounds.top, rightWidth, bounds.height);
+                            this.ctx.clip();
+                            await renderBorderSide();
+                        } finally {
+                            this.ctx.restore();
+                        }
                     }
                 } else {
                     await renderBorderSide();
@@ -1249,7 +1277,10 @@ export class CanvasRenderer {
     }
 
     async render(element: ElementContainer): Promise<HTMLCanvasElement> {
+        const external = this.options.canvas && !this.surfaceRoot;
+        if (external) this.ctx.save();
         try {
+            if (external) this.initializeContext();
             if (this.options.backgroundColor) {
                 this.ctx.fillStyle = asString(this.options.backgroundColor);
                 this.ctx.fillRect(this.options.x, this.options.y, this.options.width, this.options.height);
@@ -1258,13 +1289,15 @@ export class CanvasRenderer {
             const stack = parseStackingContexts(element);
 
             await this.renderStack(stack);
-            this.effectsRenderer.applyEffects([]);
             return this.canvas;
         } catch (error) {
             // Failed captures have no returned canvas. Release only our backing
             // store; a canvas supplied by the caller remains caller-owned.
             if (!this.options.canvas) releaseSurface(this.canvas);
             throw error;
+        } finally {
+            this.effectsRenderer.applyEffects([]);
+            if (external) this.ctx.restore();
         }
     }
 }

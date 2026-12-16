@@ -7,54 +7,23 @@
  *
  * Prerequisites:
  *   corepack pnpm build                 # dist/ must match the current sources
- *   npx playwright install chromium
+ *   corepack pnpm exec playwright install chromium
  *
  * Run with:
  *   corepack pnpm bench:render
  */
 
-import http from 'node:http';
-import { readFile, writeFile, stat } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const PRO_UMD = path.join(ROOT, 'dist', 'html2canvas-pro.js');
-const UPSTREAM_URL = 'https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js';
-const UPSTREAM_CACHE = path.join(os.tmpdir(), 'html2canvas-1.4.1.min.js');
+const UPSTREAM_UMD = path.join(ROOT, 'node_modules/html2canvas/dist/html2canvas.min.js');
 const RUNS = 10;
 const WARMUP = 2;
 const RUN_TIMEOUT_MS = 60000;
-
-// The page context cannot always reach the CDN, so the upstream bundle is
-// fetched once up front and injected from disk (also makes runs offline-safe).
-const ensureUpstreamBundle = async () => {
-    try {
-        const cached = await stat(UPSTREAM_CACHE);
-        if (cached.isFile() && cached.size > 100000) return UPSTREAM_CACHE;
-    } catch {
-        // not cached yet
-    }
-    const res = await fetch(UPSTREAM_URL);
-    if (!res.ok) throw new Error(`Failed to download upstream html2canvas: HTTP ${res.status}`);
-    const body = Buffer.from(await res.arrayBuffer());
-    await writeFile(UPSTREAM_CACHE, body);
-    return UPSTREAM_CACHE;
-};
-
-const MIME = {
-    '.html': 'text/html; charset=utf-8',
-    '.js': 'text/javascript',
-    '.css': 'text/css',
-    '.png': 'image/png',
-    '.jpg': 'image/jpeg',
-    '.jpeg': 'image/jpeg',
-    '.svg': 'image/svg+xml',
-    '.woff': 'font/woff',
-    '.woff2': 'font/woff2'
-};
 
 const SIMPLE_FIXTURE = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
     body { font-family: Arial, sans-serif; margin: 24px; color: #333; }
@@ -137,33 +106,24 @@ const ICONS_FIXTURE = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
     ).join('\n    ')}
 </body></html>`;
 
-const startServer = () =>
-    new Promise((resolve) => {
-        const server = http.createServer((req, res) => {
-            const pathname = decodeURIComponent(new URL(req.url, 'http://127.0.0.1').pathname);
-            const file = path.normalize(path.join(ROOT, pathname));
-            if (!file.startsWith(ROOT)) {
-                res.writeHead(403).end();
-                return;
-            }
-            readFile(file)
-                .then((data) => {
-                    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] ?? 'application/octet-stream' });
-                    res.end(data);
-                })
-                .catch(() => res.writeHead(404).end());
-        });
-        server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port }));
-    });
+// Keep every fixture in version control. This case measures feature coverage
+// as well as timing, since upstream does not support all modern color syntax.
+const MODERN_FIXTURE = `<!DOCTYPE html><style>
+    body { margin: 16px; font: 16px Arial, sans-serif; display: grid; grid-template-columns: repeat(4,1fr); gap: 8px }
+    article { border-radius: 12px; padding: 12px; color: oklch(35% 0.09 265);
+              background: linear-gradient(120deg, oklch(96% 0.02 245), oklch(88% 0.08 195)); }
+    span { display: block; width: 54px; height: 54px; border-radius: 50%;
+           background: conic-gradient(oklch(65% 0.18 250) 70%, oklch(98% 0 0) 70%); }
+</style><body>${Array.from({ length: 24 }, (_, i) => `<article><span></span>Region ${i + 1}</article>`).join('')}</body>`;
 
 // Both bundles expose the global `html2canvas`, so the pro build is loaded first
 // and aliased before the upstream build overwrites the global.
 const installBench = () => {
     window.html2canvasPro = window.html2canvas;
-    window.__run = async (globalName) => {
+    window.__run = async (globalName, selector) => {
         const start = performance.now();
         try {
-            const canvas = await window[globalName](document.body, { logging: false, scale: 1 });
+            const canvas = await window[globalName](document.querySelector(selector), { logging: false, scale: 1 });
             return { ms: performance.now() - start, width: canvas.width, height: canvas.height };
         } catch (err) {
             return { error: String(err && err.message ? err.message : err) };
@@ -171,18 +131,26 @@ const installBench = () => {
     };
 };
 
-const timedRun = (page, globalName) =>
-    Promise.race([
-        page.evaluate((g) => window.__run(g), globalName),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('run timed out')), RUN_TIMEOUT_MS))
-    ]).catch(() => null);
+const timedRun = async (page, globalName, selector) => {
+    let timer;
+    try {
+        return await Promise.race([
+            page.evaluate(([name, selector]) => window.__run(name, selector), [globalName, selector]),
+            new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error(`${globalName} timed out`)), RUN_TIMEOUT_MS);
+            })
+        ]);
+    } finally {
+        clearTimeout(timer);
+    }
+};
 
 const stats = (values) => {
     if (values.length === 0) return null;
     const sorted = [...values].sort((a, b) => a - b);
     const mean = values.reduce((sum, v) => sum + v, 0) / values.length;
     return {
-        median: sorted[Math.floor(sorted.length / 2)],
+        median: (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[Math.floor(sorted.length / 2)]) / 2,
         mean,
         min: sorted[0],
         max: sorted[sorted.length - 1]
@@ -191,30 +159,37 @@ const stats = (values) => {
 
 const fmt = (ms) => (ms == null ? '   n/a    ' : `${ms.toFixed(0)} ms`.padStart(9));
 
-const benchFixture = async (page, label, load, pageErrors, upstreamPath) => {
-    pageErrors.length = 0;
-    await load();
+const benchFixture = async (page, label, fixture, check, count, selector = 'body') => {
+    const pageErrors = [];
+    const recordError = (err) => pageErrors.push(String(err));
+    page.on('pageerror', recordError);
+    await page.goto('about:blank');
+    await page.setContent(fixture, { waitUntil: 'load' });
+    if ((await page.locator(check).count()) !== count || !(await page.locator(selector).first().isVisible())) {
+        throw new Error(`Unexpected benchmark content in ${label}`);
+    }
     await page.addScriptTag({ path: PRO_UMD });
     await page.evaluate(installBench);
-    await page.addScriptTag({ path: upstreamPath });
-
+    await page.addScriptTag({ path: UPSTREAM_UMD });
+    const run = (name) => timedRun(page, name, selector);
     for (let i = 0; i < WARMUP; i++) {
-        await timedRun(page, 'html2canvasPro').catch(() => undefined);
-        await timedRun(page, 'html2canvas').catch(() => undefined);
+        await run('html2canvasPro');
+        await run('html2canvas');
     }
-
     const proTimes = [];
+    let firstProError;
     const upstreamTimes = [];
     let upstreamFailures = 0;
     let firstUpstreamError = null;
     for (let i = 0; i < RUNS; i++) {
         // Sequential runs; alternate which library goes first to cancel ordering bias.
         const proFirst = i % 2 === 0;
-        const first = await timedRun(page, proFirst ? 'html2canvasPro' : 'html2canvas');
-        const second = await timedRun(page, proFirst ? 'html2canvas' : 'html2canvasPro');
+        const first = await run(proFirst ? 'html2canvasPro' : 'html2canvas');
+        const second = await run(proFirst ? 'html2canvas' : 'html2canvasPro');
         const pro = proFirst ? first : second;
         const upstream = proFirst ? second : first;
         if (pro?.ms != null) proTimes.push(pro.ms);
+        else firstProError ??= pro?.error;
         if (upstream?.ms != null) upstreamTimes.push(upstream.ms);
         else {
             upstreamFailures++;
@@ -229,7 +204,7 @@ const benchFixture = async (page, label, load, pageErrors, upstreamPath) => {
 
     const pro = stats(proTimes);
     const up = stats(upstreamTimes);
-    const speedup = up ? up.median / pro.median : null;
+    const speedup = proTimes.length === RUNS && upstreamTimes.length === RUNS ? up.median / pro.median : null;
     console.log(`\n[${label}]  (n=${RUNS} measured runs each, after ${WARMUP} warmups)`);
     console.log(
         `  html2canvas-pro       median ${fmt(pro?.median)}  mean ${fmt(pro?.mean)}  min ${fmt(pro?.min)}  max ${fmt(pro?.max)}`
@@ -238,10 +213,14 @@ const benchFixture = async (page, label, load, pageErrors, upstreamPath) => {
         `  html2canvas 1.4.1     median ${fmt(up?.median)}  mean ${fmt(up?.mean)}  min ${fmt(up?.min)}  max ${fmt(up?.max)}`
     );
     console.log(`  speedup (median):     ${speedup ? `${speedup.toFixed(2)}x` : 'n/a'}`);
+    if (proTimes.length < RUNS) {
+        console.error(`  html2canvas-pro failed on ${RUNS - proTimes.length}/${RUNS} measured runs: ${firstProError}`);
+        process.exitCode = 1;
+    }
     if (upstreamFailures > 0)
         console.log(`  ⚠ upstream failed on ${upstreamFailures}/${RUNS} measured runs: ${firstUpstreamError}`);
     if (pageErrors.length > 0) console.log(`  ⚠ page errors: ${pageErrors.slice(0, 3).join(' | ')}`);
-    return { label, pro, up, speedup };
+    page.off('pageerror', recordError);
 };
 
 const pkg = JSON.parse(await readFile(path.join(ROOT, 'package.json'), 'utf8'));
@@ -249,45 +228,15 @@ const pkg = JSON.parse(await readFile(path.join(ROOT, 'package.json'), 'utf8'));
 console.log(`\nRender benchmark — html2canvas-pro ${pkg.version} vs html2canvas 1.4.1`);
 console.log('Chromium (Playwright, headless), scale: 1 pinned for both, runs interleaved\n');
 
-const { server, port } = await startServer();
 const browser = await chromium.launch();
-const page = await browser.newPage();
-const pageErrors = [];
-page.on('pageerror', (err) => pageErrors.push(String(err)));
-
 try {
-    const upstreamPath = await ensureUpstreamBundle();
-    await benchFixture(
-        page,
-        'simple document (41 cards of text)',
-        () => page.setContent(SIMPLE_FIXTURE, { waitUntil: 'load' }),
-        pageErrors,
-        upstreamPath
-    );
-    await benchFixture(
-        page,
-        'large document (300 cards, ~1200 elements, legacy CSS only)',
-        () => page.setContent(LARGE_FIXTURE, { waitUntil: 'load' }),
-        pageErrors,
-        upstreamPath
-    );
-    await benchFixture(
-        page,
-        'icon-heavy document (700 inline SVG icons)',
-        () => page.setContent(ICONS_FIXTURE, { waitUntil: 'load' }),
-        pageErrors,
-        upstreamPath
-    );
-    await benchFixture(
-        page,
-        'features-showcase (full CSS feature demo)',
-        () => page.goto(`http://127.0.0.1:${port}/dev/features-showcase.html`, { waitUntil: 'load' }),
-        pageErrors,
-        upstreamPath
-    );
+    const page = await browser.newPage();
+    console.log(`Chromium ${browser.version()}`);
+    await benchFixture(page, 'simple document (40 cards and banner)', SIMPLE_FIXTURE, '.card', 40);
+    await benchFixture(page, 'large document (300 cards)', LARGE_FIXTURE, '.card', 300);
+    await benchFixture(page, 'one card in a 300-card document', LARGE_FIXTURE, '.card', 300, '.card');
+    await benchFixture(page, 'icon-heavy document (700 SVG icons)', ICONS_FIXTURE, 'svg', 700);
+    await benchFixture(page, 'modern CSS (24 cards, OKLCH and conic gradients)', MODERN_FIXTURE, 'article', 24);
 } finally {
     await browser.close();
-    server.close();
 }
-
-console.log('\nAbsolute times vary by machine — compare ratios, not milliseconds.\n');

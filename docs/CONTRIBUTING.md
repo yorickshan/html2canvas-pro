@@ -4,7 +4,7 @@
 
 The project uses [pnpm](https://pnpm.io); the exact version is pinned in the
 `packageManager` field, so [Corepack](https://nodejs.org/api/corepack.html) picks it up
-automatically. **Unit tests require Node.js 24** (jsdom 30 does not run on older versions).
+automatically. Use **Node.js 24.15 or later in the 24.x line** for the jsdom 31 test suite.
 
 ```bash
 corepack pnpm install
@@ -108,9 +108,13 @@ Update `docs/features.md` to list the newly supported property.
 corepack pnpm unittest             # Vitest unit tests (single run)
 corepack pnpm watch:unittest       # Vitest in watch mode
 corepack pnpm unittest:coverage    # Vitest with V8 coverage
-corepack pnpm test                 # lint + unit tests + browser reftests (Playwright)
-corepack pnpm reftests             # Browser reftests only — `-- --browser=firefox|webkit` to switch (prereqs checked automatically)
+corepack pnpm typecheck            # Source and test TypeScript projects
+corepack pnpm exec playwright install chromium firefox webkit
+corepack pnpm test                 # Lint, types, unit tests, build and Chromium
+corepack pnpm test:render          # Compare the current build to native browser pixels in all three engines
+corepack pnpm reftests             # Rebuild and capture pages. Append -- --browser=firefox or -- --browser=webkit
 corepack pnpm reftests-diff        # Screenshot reftest diffing (Vitest config)
+corepack pnpm bench:render         # Timings with local fixtures and a pinned upstream package
 corepack pnpm bench:css-parse      # CSS parse micro-benchmark
 ```
 
@@ -161,7 +165,8 @@ Rolldown → CJS bundle (dist/html2canvas-pro.cjs)
         → ESM bundle (dist/html2canvas-pro.esm.js)
         → UMD bundle (dist/html2canvas-pro.js)
         → UMD minified bundle (dist/html2canvas-pro.min.js)
-        → Test runner bundle (build/testrunner.js)
++ scripts/prepare-types.mjs (NodeNext-compatible declaration paths)
++ scripts/create-reftest-list.ts (build/reftests.js)
 + scripts/bundle-filter-surface.mjs (filter surface regression bundle)
 ```
 
@@ -174,8 +179,13 @@ Rolldown → CJS bundle (dist/html2canvas-pro.cjs)
 corepack pnpm release <version>  # e.g., corepack pnpm release patch
 ```
 
-The version argument is one of `major | minor | patch | premajor | preminor | prepatch | prerelease`.
-The script bumps the version, runs the build, and publishes to npm.
+The script accepts `major`, `minor`, `patch`, `premajor`, `preminor`, `prepatch`, `prerelease` or an explicit semantic version. Start with a clean checkout. It updates the package version and changelog, creates a local commit and tags the resolved version. Review the commit and tag before pushing. Local execution leaves the remote and npm unchanged.
+
+For an automated release, run **Create Release** on `main`. The workflow pushes the commit and tag together and explicitly dispatches CI on that tag. CI checks the packed archive against ESM, CommonJS and TypeScript consumers. Publishing waits for unit, browser and filter jobs. npm receives that tested archive using trusted publishing. Prereleases go to `next`, stable versions to `latest`. The GitHub release is created after npm succeeds.
+
+### API documentation
+
+Run `corepack pnpm docs:api` and `corepack pnpm docs:build` to check both documentation builds. The TypeDoc 0.28.20 patch uses the public minimatch method for partial matches. Recheck the patch when upgrading TypeDoc and remove it when upstream supports the installed minimatch release.
 
 ## Architecture Reference
 

@@ -245,7 +245,10 @@ export class CSSParsedDeclaration {
         return this._layout ?? (this._layout = new LayoutStyles(this));
     }
 
+    readonly order: number;
+
     constructor(context: Context, declaration: CSSStyleDeclaration) {
+        this.order = Number.parseInt(declaration.order, 10) || 0;
         // Fast path: display:none elements are invisible and their descendants
         // are never rendered. Parse only initial values instead of full computed styles.
         if (declaration.display === 'none') {
@@ -272,7 +275,16 @@ export class CSSParsedDeclaration {
     }
 
     isVisible(): boolean {
-        return this.display > 0 && this.opacity > 0 && this.visibility === VISIBILITY.VISIBLE;
+        return this.isSubtreeVisible() && this.visibility === VISIBILITY.VISIBLE;
+    }
+
+    // Descendants can override inherited visibility, unlike display:none and opacity:0.
+    isSubtreeVisible(): boolean {
+        return this.display !== DISPLAY.NONE && this.opacity > 0;
+    }
+
+    isFlexOrGrid(): boolean {
+        return contains(this.display, DISPLAY.FLEX | DISPLAY.INLINE_FLEX | DISPLAY.GRID | DISPLAY.INLINE_GRID);
     }
 
     isTransparent(): boolean {

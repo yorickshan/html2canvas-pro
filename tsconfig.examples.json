@@ -7,7 +7,7 @@
         "lib": ["es2022", "dom", "dom.iterable"],
         "moduleResolution": "bundler",
         "esModuleInterop": true,
-        "skipLibCheck": true,
+        "skipLibCheck": false,
         "noEmit": true,
         "paths": {
             "html2canvas-pro": ["./dist/types/index.d.ts"]

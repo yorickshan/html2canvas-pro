@@ -3,6 +3,7 @@ import { releaseSurface } from './filter-surface';
 import { createForeignObjectSVG, loadSerializedSVG } from '../../core/features';
 import { asString } from '../../css/types/color-utilities';
 import { Context } from '../../core/context';
+import { throwIfAborted, waitWithAbort } from '../../core/abort-helper';
 
 export class ForeignObjectRenderer {
     canvas: HTMLCanvasElement;
@@ -19,59 +20,49 @@ export class ForeignObjectRenderer {
             throw new Error('Failed to get 2D rendering context from canvas');
         }
         this.ctx = ctx;
-        this.canvas.width = Math.floor(options.width * options.scale);
-        this.canvas.height = Math.floor(options.height * options.scale);
-        this.canvas.style.width = `${options.width}px`;
-        this.canvas.style.height = `${options.height}px`;
-
-        this.ctx.scale(this.options.scale, this.options.scale);
-        this.ctx.translate(-options.x, -options.y);
+        if (!options.canvas) {
+            this.canvas.width = Math.floor(options.width * options.scale);
+            this.canvas.height = Math.floor(options.height * options.scale);
+            this.canvas.style.width = `${options.width}px`;
+            this.canvas.style.height = `${options.height}px`;
+        }
         this.context.logger.debug(
             `EXPERIMENTAL ForeignObject renderer initialized (${options.width}x${options.height} at ${options.x},${options.y}) with scale ${options.scale}`
         );
     }
 
     async render(element: HTMLElement): Promise<HTMLCanvasElement> {
-        if (this.options.signal?.aborted) {
-            throw new DOMException('The operation was aborted.', 'AbortError');
-        }
-
-        // The clone carries the source page's margins and positional offsets,
-        // but inside the SVG it is the root: the capture rect already includes
-        // those offsets, so the element must paint from the foreignObject's
-        // origin or the offset would be applied a second time. Stripped only
-        // for serialization (the SVG string is fixed synchronously).
-        const restoreRootOffsets = stripRootOffsets(element);
-        // The SVG is declared at CSS-pixel size so the foreignObject lays out
-        // its content at CSS scale; drawImage below rasterizes it at device
-        // resolution under the scaled context.
-        const svg = createForeignObjectSVG(this.options.width, this.options.height, 0, 0, element);
-        // loadSerializedSVG serializes synchronously (Promise executor), so the
-        // stripped inline styles are captured before the restore runs.
-        const imagePromise = loadSerializedSVG(svg);
-        restoreRootOffsets();
-
+        const { x, y, width, height, scale, signal, backgroundColor } = this.options;
         try {
-            const img = await imagePromise;
-
-            if (this.options.signal?.aborted) {
-                throw new DOMException('The operation was aborted.', 'AbortError');
+            throwIfAborted(signal);
+            // Inside the SVG, the element is its own root. Apply only the
+            // crop relative to that root and keep enough layout space for it.
+            const restore = stripRootOffsets(element);
+            let image: Promise<HTMLImageElement>;
+            try {
+                const svg = createForeignObjectSVG(width, height, -x, -y, element);
+                const foreignObject = svg.firstElementChild!;
+                foreignObject.setAttribute('width', String(Math.max(width, width + x)));
+                foreignObject.setAttribute('height', String(Math.max(height, height + y)));
+                image = loadSerializedSVG(svg);
+            } finally {
+                restore();
             }
-
-            if (this.options.backgroundColor) {
-                // The context translates by (-x, -y), so anchor both fills and the
-                // image at (x, y) — mirroring CanvasRenderer.render — or offsets
-                // would be applied twice and the background would miss the canvas.
-                this.ctx.fillStyle = asString(this.options.backgroundColor);
-                this.ctx.fillRect(this.options.x, this.options.y, this.options.width, this.options.height);
+            const img = await waitWithAbort(image, signal);
+            throwIfAborted(signal);
+            this.ctx.save();
+            try {
+                this.ctx.scale(scale, scale);
+                if (backgroundColor) {
+                    this.ctx.fillStyle = asString(backgroundColor);
+                    this.ctx.fillRect(0, 0, width, height);
+                }
+                this.ctx.drawImage(img, 0, 0, width, height);
+            } finally {
+                this.ctx.restore();
             }
-
-            this.ctx.drawImage(img, this.options.x, this.options.y, this.options.width, this.options.height);
-
             return this.canvas;
         } catch (error) {
-            // Failed captures have no returned canvas. Release only our backing
-            // store; a canvas supplied by the caller remains caller-owned.
             if (!this.options.canvas) releaseSurface(this.canvas);
             throw error;
         }

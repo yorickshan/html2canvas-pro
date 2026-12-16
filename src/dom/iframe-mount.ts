@@ -17,7 +17,7 @@ import {
     STYLESHEET_READY_POLL_MS,
     STYLESHEET_READY_TIMEOUT_MS
 } from '../core/constants';
-import { throwIfAborted } from '../core/abort-helper';
+import { throwIfAborted, waitWithAbort } from '../core/abort-helper';
 import { IGNORE_ATTRIBUTE } from './slot-cloner';
 
 export interface CloneMountOptions {
@@ -363,21 +363,20 @@ export const iframeLoader = (
         const documentClone = cloneWindow.document;
         let interval: ReturnType<typeof setInterval> | undefined;
 
-        // The load event is assigned synchronously right after iframe
-        // creation and always fires for a document.write mount — but a
-        // browser quirk must degrade to an error, not a hung render.
+        const cleanup = (): void => {
+            clearInterval(interval);
+            clearTimeout(watchdog);
+            cloneWindow.onload = iframe.onload = null;
+            signal?.removeEventListener('abort', onAbort);
+        };
+
         const watchdog = setTimeout(() => {
-            if (interval) {
-                clearInterval(interval);
-            }
+            cleanup();
             reject(new Error(`Cloned iframe did not fire its load event within ${IFRAME_LOAD_WATCHDOG_MS}ms`));
         }, IFRAME_LOAD_WATCHDOG_MS);
 
         const onAbort = (): void => {
-            if (interval) {
-                clearInterval(interval);
-            }
-            clearTimeout(watchdog);
+            cleanup();
             reject(new DOMException('The operation was aborted.', 'AbortError'));
         };
 
@@ -400,14 +399,10 @@ export const iframeLoader = (
                     documentClone.documentElement.childNodes.length > 0 &&
                     documentClone.readyState === 'complete'
                 ) {
-                    clearInterval(interval);
-                    interval = undefined;
-                    clearTimeout(watchdog);
+                    cleanup();
                     resolve(iframe);
                 } else if (attempts >= maxAttempts) {
-                    clearInterval(interval);
-                    interval = undefined;
-                    clearTimeout(watchdog);
+                    cleanup();
                     // Resolve anyway to avoid hanging, but say so: a timeout
                     // here means the clone may be an empty document and the
                     // capture will come out blank.
@@ -532,17 +527,21 @@ export const mountCloneInIFrame = (
         await stylesheetWait;
         throwIfAborted(mount.signal);
         if (documentClone.fonts && documentClone.fonts.ready) {
-            await documentClone.fonts.ready;
+            await waitWithAbort(documentClone.fonts.ready, mount.signal);
         }
         throwIfAborted(mount.signal);
 
         if (/(AppleWebKit)/g.test(navigator.userAgent)) {
-            await imagesReady(documentClone);
+            await waitWithAbort(imagesReady(documentClone), mount.signal);
             throwIfAborted(mount.signal);
         }
 
         if (typeof onclone === 'function') {
-            await Promise.resolve().then(() => onclone(documentClone, referenceElement));
+            await waitWithAbort(
+                Promise.resolve().then(() => onclone(documentClone, referenceElement)),
+                mount.signal
+            );
+            throwIfAborted(mount.signal);
         }
 
         // onclone can change layout above the viewport and trigger browser scroll

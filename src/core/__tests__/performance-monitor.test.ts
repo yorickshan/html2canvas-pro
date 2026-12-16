@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { PerformanceMonitor } from '../performance-monitor';
 
 describe('PerformanceMonitor', () => {
@@ -54,6 +54,23 @@ describe('PerformanceMonitor', () => {
         monitor.end('b');
         monitor.clear();
         expect(monitor.getMetrics().length).toBe(0);
+    });
+
+    it('uses the outer timer for percentages without adding phases twice', () => {
+        const clock = vi.spyOn(performance, 'now');
+        try {
+            clock.mockReturnValueOnce(0).mockReturnValueOnce(1).mockReturnValueOnce(5).mockReturnValueOnce(10);
+            monitor.start('total');
+            monitor.start('parse');
+            monitor.end('parse');
+            monitor.end('total');
+            const summary = monitor.getSummary();
+            expect(summary.totalDuration).toBe(10);
+            expect(summary.breakdown).toEqual([{ name: 'parse', duration: 4, percentage: '40.0%' }]);
+            expect(summary.metrics).toHaveLength(2);
+        } finally {
+            clock.mockRestore();
+        }
     });
 
     it('getSummary returns breakdown', () => {

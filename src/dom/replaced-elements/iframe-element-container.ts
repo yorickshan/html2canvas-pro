@@ -9,8 +9,6 @@ type ParseTreeFunction = (context: Context, node: HTMLElement) => ElementContain
 
 export class IFrameElementContainer extends ElementContainer {
     src: string;
-    width: number;
-    height: number;
     tree?: ElementContainer;
     backgroundColor: Color;
     private parseTreeFn?: ParseTreeFunction;
@@ -23,8 +21,6 @@ export class IFrameElementContainer extends ElementContainer {
     ) {
         super(context, iframe, options);
         this.src = iframe.src;
-        this.width = parseInt(iframe.width, 10) || 0;
-        this.height = parseInt(iframe.height, 10) || 0;
         this.backgroundColor = this.styles.backgroundColor;
         this.parseTreeFn = parseTreeFn;
         try {

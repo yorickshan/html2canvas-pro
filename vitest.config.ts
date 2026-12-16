@@ -5,7 +5,7 @@ import { defineConfig } from 'vitest/config';
  *
  * Unit tests (jsdom) cannot exercise canvas painting, so the browser-only
  * render orchestrators sit far below the layers they drag down. Those files
- * are gated by the Playwright reftest suite (115 HTML reftests in real
+ * are gated by the Playwright reftest suite (HTML fixtures in real
  * browsers, run in CI on a browser matrix) instead of by unit coverage.
  *
  * Layer gates measure each subtree's aggregate at its real unit-testable

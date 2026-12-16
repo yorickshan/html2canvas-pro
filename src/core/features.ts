@@ -1,8 +1,8 @@
 /**
  * Runtime feature detection.
  *
- * Only checks that still gate real behaviour are kept: range-bounds
- * measurement (iOS 13 quirk), SVG drawing and CORS image support.
+ * Probes are lazy and memoized. Test rendering behavior instead of
+ * assuming all versions of a browser paint the same way.
  * Dead probes (IE-era CORS XHR / XHR response-type checks) were removed —
  * every supported browser exposes `crossOrigin`, `responseType` and
  * `withCredentials`; Intl.Segmenter is used unconditionally.
@@ -88,7 +88,58 @@ export const loadSerializedSVG = (svg: Node): Promise<HTMLImageElement> => {
     });
 };
 
+// Some Canvas implementations rasterize a fractional hard-shadow offset
+// as one opaque pixel. Others distribute coverage over two adjacent pixels.
+const testShadowSnapping = (): boolean => {
+    try {
+        const canvas = document.createElement('canvas');
+        canvas.width = 4;
+        canvas.height = 1;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return false;
+        ctx.shadowColor = '#000';
+        ctx.shadowOffsetX = 2.5;
+        ctx.fillRect(0, 0, 1, 1);
+        const { data } = ctx.getImageData(2, 0, 2, 1);
+        return (data[3] === 0 && data[7] === 255) || (data[3] === 255 && data[7] === 0);
+    } catch {
+        // Canvas readback may be disabled.
+        return false;
+    }
+};
+
+// Some engines paint equal-z-index flex/grid layers in DOM order even
+// though regular items honor CSS order. Probe only for reordered layers.
+const testLayerOrder = (): boolean => {
+    if (typeof document === 'undefined' || !document.body || !document.elementsFromPoint) return true;
+    const grid = document.createElement('div');
+    const first = document.createElement('div');
+    const last = document.createElement('div');
+    grid.style.cssText =
+        'all:initial;position:fixed;display:grid;inset:0 auto auto 0;width:2px;height:2px;opacity:0;contain:strict';
+    first.style.cssText = last.style.cssText = 'all:initial;display:block;grid-area:1/1;width:2px;height:2px;z-index:1';
+    first.style.order = '1';
+    grid.append(first, last);
+    document.body.appendChild(grid);
+    try {
+        const hits = document.elementsFromPoint(1, 1);
+        return hits.indexOf(last) < 0 || hits.indexOf(first) <= hits.indexOf(last);
+    } finally {
+        grid.remove();
+    }
+};
+
 export const FEATURES = {
+    get SUPPORT_LAYER_ORDER(): boolean {
+        const value = testLayerOrder();
+        Object.defineProperty(FEATURES, 'SUPPORT_LAYER_ORDER', { value });
+        return value;
+    },
+    get SNAPS_SHADOW_OFFSETS(): boolean {
+        const value = testShadowSnapping();
+        Object.defineProperty(FEATURES, 'SNAPS_SHADOW_OFFSETS', { value });
+        return value;
+    },
     get SUPPORT_RANGE_BOUNDS(): boolean {
         'use strict';
         const value = testRangeBounds(document);

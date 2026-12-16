@@ -1,14 +1,15 @@
-import { copyFileSync, existsSync } from 'fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 
-const required = ['build/reftests.js', 'dist/html2canvas-pro.js'];
+const required = ['build/reftests.js', 'dist/html2canvas-pro.js', 'tests/assets/image.jpg'];
+
+if (process.argv.includes('--build-if-missing') && required.some((file) => !existsSync(file))) {
+    execFileSync('pnpm', ['build'], { stdio: 'inherit' });
+}
 
 for (const file of required) {
     if (!existsSync(file)) {
-        console.error(`Missing ${file}. Run "npm run build" before "npm run reftests".`);
+        console.error(`Missing ${file}. Check your checkout and run "pnpm build".`);
         process.exit(1);
     }
-}
-
-if (!existsSync('tests/assets/image.jpg')) {
-    copyFileSync('tests/assets/image_1.jpg', 'tests/assets/image.jpg');
 }

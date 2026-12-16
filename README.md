@@ -44,7 +44,7 @@ html2canvas-pro is a fork of [niklasvh/html2canvas](https://github.com/niklasvh/
 - Border image, counters & quotes, `direction`, `line-height`, `transform-origin`, and more — see the full [feature list](docs/features.md)
 
 **Developer experience**
-- **Security validation** — Built-in input validation (`Validator` API, XSS/SSRF protection)
+- **Input validation** — Check element inputs, rendering options and proxy URLs. Use trusted DOM content and enforce destination restrictions on the proxy server.
 - **Performance monitoring** — Built-in `PerformanceMonitor` with per-phase timings
 - **Error, progress & cancellation hooks** — `onError` for failed resources, `onProgress` for pipeline milestones (incl. per-batch image preload progress), `AbortSignal` cancellation
 - **TypeScript** — First-class type definitions included
@@ -55,15 +55,19 @@ html2canvas-pro is a fork of [niklasvh/html2canvas](https://github.com/niklasvh/
 - LRU caches for CSS parsing and gradient patterns
 - Native canvas filter fast path with verified SVG fallback
 
-**Render speed** — html2canvas-pro(latest) vs html2canvas 1.4.1, headless Chromium on Apple M4, `scale: 1`, median of 10 interleaved runs ([benchmark script](scripts/benchmarks/render.bench.mjs), reproduce with `corepack pnpm bench:render`):
+**Render speed**
+
+These sample timings use headless Chromium 160 on an Apple M4 at `scale: 1`. Each value is the median of 10 interleaved runs after two warmups. Run `corepack pnpm build` and `corepack pnpm bench:render` to reproduce the [benchmark](scripts/benchmarks/render.bench.mjs).
 
 | Fixture | html2canvas-pro | html2canvas 1.4.1 |
 | --- | --- | --- |
-| Simple document (~40 elements) | **80 ms** | 87 ms |
-| Large document (~1200 elements) | **295 ms** | 468 ms |
-| Modern-CSS page (`oklch()`, `conic-gradient()`, …) | **166 ms** | ✗ cannot render (throws on `oklch()`) |
+| 40 text cards and a banner | 84 ms | 91 ms |
+| 300 cards | 318 ms | 492 ms |
+| One card selected from the 300-card page | 73 ms | 87 ms |
+| 700 inline SVG icons | 314 ms | 1,665 ms |
+| 24 cards with `oklch()` and conic gradients | 65 ms | Failed on `oklch()` in all 10 runs |
 
-On element-heavy pages html2canvas-pro is ~1.6× faster, and it is the only one of the two that can render modern-CSS content at all. Absolute times vary by machine — compare ratios, not milliseconds.
+Timings vary with hardware and browser versions. The [pixel tests](scripts/render-regressions.mjs) check rendering accuracy separately.
 
 If you found this helpful, don't forget to
 leave a star 🌟.
@@ -76,11 +80,7 @@ pnpm add html2canvas-pro
 yarn add html2canvas-pro
 ```
 
-> **Note on the `engines` field:** the published package declares
-> `engines: { node: ">=24" }`. That constraint applies to **building and
-> testing the library from a checkout** (the test toolchain needs Node 24) —
-> the `dist/` bundles are plain browser JavaScript with no Node dependency,
-> so consuming the package at runtime is unaffected on any Node version.
+The bundles run in the browser and require DOM and Canvas APIs. See [browser compatibility](docs/about.md#browser-compatibility) for the tested engines. The Node.js requirement below applies to development in this repository.
 
 ## Usage
 
@@ -132,21 +132,21 @@ See the [Configuration Guide](docs/configuration.md#canvas-dimensions) for more 
 ```javascript
 const controller = new AbortController();
 
-html2canvas(element, {
+const capture = html2canvas(element, {
     useCORS: true,
-    onError: (error) => {
-        // Called when a resource (image, font, …) fails to load.
-        // The render continues — this is a notification hook, not an abort.
-        console.warn('Resource failed:', error);
-    },
-    signal: controller.signal // Rejects with an AbortError when aborted
-}).then(canvas => {
-    document.body.appendChild(canvas);
+    signal: controller.signal,
+    onError: (error) => console.warn('Resource failed', error)
 });
 
-// Cancel an in-progress capture:
-controller.abort();
+// Call controller.abort() from your cancel button.
+try {
+    document.body.appendChild(await capture);
+} catch (error) {
+    if (error.name !== 'AbortError') throw error;
+}
 ```
+
+Image and proxy loads report a failure once per resource. Unreadable iframe content also triggers `onError`. Rendering continues after these notifications. Font loading is awaited separately and individual font failures do not trigger the callback. Aborting stops the wait for clone readiness, images, fonts or an asynchronous `onclone` callback. Pass the same signal to your own asynchronous work to stop it too.
 
 ### Pixel-Perfect Capture
 
@@ -166,7 +166,7 @@ The package exports `html2canvas` (default), plus the following named exports:
 | --- | --- |
 | `html2canvas` | Render an element to a `<canvas>` |
 | `Html2CanvasConfig` | Per-call runtime config (CSP nonce, shared cache) |
-| `Validator` / `createDefaultValidator` | Input validation (URLs, proxy allow-list, element checks) |
+| `Validator` / `createDefaultValidator` / `createStrictValidator` | Input validation (URLs, proxy allow-list, element checks) |
 | `PerformanceMonitor` | Phase-level timing metrics |
 | `Options` | The full options type |
 | `ConfigOptions` | Per-call runtime config type (CSP nonce, shared cache) |
@@ -187,13 +187,14 @@ The full documentation site lives at [yorickshan.github.io/html2canvas-pro](http
 
 ## Development
 
-The project uses [pnpm](https://pnpm.io) (the version is pinned via the `packageManager` field — Corepack handles it automatically). Unit tests require **Node.js 24** (jsdom 30).
+The project uses [pnpm](https://pnpm.io) (the version is pinned via the `packageManager` field — Corepack handles it automatically). Use **Node.js 24.15 or later in the 24.x line** for development and tests with jsdom 31.
 
 ```sh
 corepack pnpm install
 corepack pnpm build          # tsc + Rolldown bundles (CJS/ESM/UMD)
 corepack pnpm unittest       # Vitest unit tests
-corepack pnpm test           # lint + unit tests + browser reftests (Playwright)
+corepack pnpm exec playwright install chromium
+corepack pnpm test           # lint, types, unit tests, build and Chromium checks
 corepack pnpm docs:dev       # VitePress dev server
 corepack pnpm docs:api       # Generate the TypeDoc API reference
 ```

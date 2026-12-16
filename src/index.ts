@@ -5,6 +5,13 @@ import { renderElement } from './core/render-element';
 import type { Options } from './options';
 
 export type { Options };
+export type { CloneOptions, WindowOptions } from './dom/document-cloner';
+export type { RenderOptions } from './render/canvas/canvas-renderer';
+export type { ContextOptions } from './core/context';
+export type { ResourceOptions } from './core/cache-storage';
+export type { ValidatorConfig } from './core/validator';
+export type { PerformanceMetric, PerformanceSummary } from './core/performance-monitor';
+export { createStrictValidator } from './core/validator';
 
 /**
  * Renders an HTML element to a `<canvas>` element.
@@ -32,7 +39,7 @@ export type { Options };
  * @returns A promise that resolves to the rendered HTMLCanvasElement.
  *
  * @throws {Error} If the element is not attached to a document.
- * @throws {DOMException} If an {@link Options.signal|AbortSignal} was provided and the operation was aborted.
+ * @throws {DOMException} If the operation was cancelled via an `AbortSignal`.
  */
 const html2canvas = (
     element: HTMLElement,
