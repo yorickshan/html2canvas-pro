@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 // mid-initialisation, leaving the conic table entries undefined in this graph.
 import { CSSImageType, image } from '../../image';
 import { conicGradient, repeatingConicGradient } from '../conic-gradient';
+import { processColorStops } from '../gradient';
 import { repeatingRadialGradient } from '../repeating-radial-gradient';
 import { radialGradient } from '../radial-gradient';
 import { clipPath } from '../../../property-descriptors/clip-path';
@@ -43,6 +44,19 @@ describe('conic-gradient', () => {
         const image = conicGradient(context, Parser.parseValues('from 0deg at center, red, blue'));
         expect(image.stops).toHaveLength(2);
     });
+
+    it.each([
+        ['deg', 'red 0deg, red 90deg, blue 90deg, blue 270deg, lime 270deg', [0, 0.25, 0.25, 0.75, 0.75]],
+        ['turn', 'red 0turn, blue .25turn, lime .5turn', [0, 0.25, 0.5]],
+        ['grad', 'red 0grad, blue 100grad, lime 200grad', [0, 0.25, 0.5]],
+        ['rad', `red 0rad, blue ${Math.PI / 2}rad, lime ${Math.PI}rad`, [0, 0.25, 0.5]],
+        ['mixed with percentages', 'red 10%, blue 90deg, lime 50%', [0.1, 0.25, 0.5]]
+    ])('places color stops given as angles (%s)', (_unit, value, expected) => {
+        const image = conicGradient(context, Parser.parseValues(value));
+        const stops = processColorStops(image.stops, 1).map(({ stop }) => stop);
+        expect(stops).toHaveLength(expected.length);
+        stops.forEach((stop, i) => expect(stop).toBeCloseTo(expected[i]!, 10));
+    });
 });
 
 describe('repeating-radial-gradient', () => {
@@ -66,6 +80,11 @@ describe('repeating-conic-gradient', () => {
         expect(gradient.type).toBe(CSSImageType.REPEATING_CONIC_GRADIENT);
         expect(gradient.angle).toBeCloseTo(Math.PI / 4, 5);
         expect(gradient.stops).toHaveLength(2);
+    });
+
+    it('takes the length of a cycle from a stop given as an angle', () => {
+        const gradient = repeatingConicGradient(context, Parser.parseValues('red 0deg, blue 36deg'));
+        expect(processColorStops(gradient.stops, 1)[1]!.stop).toBeCloseTo(0.1, 10);
     });
 
     it('is registered as a supported image function (no longer throws)', () => {
