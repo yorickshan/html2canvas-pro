@@ -121,7 +121,7 @@ jobs:
                       targetBrowser: Chrome_Stable
                       playwrightBrowser: chromium
                     - os: macos-latest
-                      name: macOS WebKit
+                      name: Macos WebKit
                       targetBrowser: Safari_Stable
                       playwrightBrowser: webkit
         runs-on: ${{ matrix.config.os }}
