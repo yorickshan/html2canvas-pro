@@ -1,12 +1,19 @@
-import { strictEqual } from 'assert';
+import { deepStrictEqual, strictEqual } from 'assert';
 import { Parser } from '../../../syntax/parser';
 import { TokenType, FLAG_INTEGER } from '../../../syntax/tokenizer';
 import { color } from '../../color';
-import { CSSImageType, CSSRadialExtent, CSSRadialGradientImage, CSSRadialShape } from '../../image';
+import {
+    CSSImageType,
+    CSSLinearGradientImage,
+    CSSRadialExtent,
+    CSSRadialGradientImage,
+    CSSRadialShape
+} from '../../image';
+import { linearGradient } from '../linear-gradient';
 import { radialGradient } from '../radial-gradient';
 import { prefixRadialGradient } from '../-prefix-radial-gradient';
 import { webkitGradient } from '../-webkit-gradient';
-import { calculateGradientDirection, calculateRadius, parseColorStop } from '../gradient';
+import { calculateGradientDirection, calculateRadius, parseColorStop, processColorStops } from '../gradient';
 import { FIFTY_PERCENT, HUNDRED_PERCENT, ZERO_LENGTH } from '../../length-percentage';
 import { Context } from '../../../../core/context';
 
@@ -314,6 +321,30 @@ describe('functions', () => {
             const [rx, ry] = calculateRadius(image(CSSRadialShape.CIRCLE, [px(80)]), x, y, w, h);
             strictEqual(rx, 80);
             strictEqual(ry, 80);
+        });
+    });
+
+    describe('processColorStops', () => {
+        const stopsOf = (value: string, lineLength = 200) =>
+            processColorStops((parse(linearGradient, value) as CSSLinearGradientImage).stops, lineLength).map(
+                ({ stop }) => stop
+            );
+
+        it('spreads stops without a position over the whole line', () => {
+            deepStrictEqual(stopsOf('linear-gradient(red, yellow, lime, aqua, blue)'), [0, 0.25, 0.5, 0.75, 1]);
+        });
+
+        it('spaces stops without a position from the stop before them', () => {
+            deepStrictEqual(stopsOf('linear-gradient(red 50%, lime, blue)'), [0.5, 0.75, 1]);
+            deepStrictEqual(
+                stopsOf('linear-gradient(red, yellow 100px, lime, aqua, blue 160px)'),
+                [0, 0.5, 0.6, 0.7, 0.8]
+            );
+        });
+
+        it('moves a stop up to the furthest position before it', () => {
+            deepStrictEqual(stopsOf('linear-gradient(red 50%, lime 20%, blue 30%)'), [0.5, 0.5, 0.5]);
+            deepStrictEqual(stopsOf('linear-gradient(red 50%, lime 20%, blue)'), [0.5, 0.5, 1]);
         });
     });
 

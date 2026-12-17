@@ -38,13 +38,9 @@ export const processColorStops = (stops: UnprocessedGradientColorStop[], lineLen
     for (let i = 0; i < resolvedStops.length; i++) {
         const stop = at(resolvedStops, i).stop;
         if (stop !== null) {
-            const absoluteValue = getAbsoluteValue(stop, lineLength);
-            if (absoluteValue > previous) {
-                processStops.push(absoluteValue);
-            } else {
-                processStops.push(previous);
-            }
-            previous = absoluteValue;
+            // A stop never sits before any stop listed ahead of it.
+            previous = Math.max(previous, getAbsoluteValue(stop, lineLength));
+            processStops.push(previous);
         } else {
             processStops.push(null);
         }
@@ -62,7 +58,7 @@ export const processColorStops = (stops: UnprocessedGradientColorStop[], lineLen
             const beforeGap = processStops[gapBegin - 1] as number;
             const gapValue = (stop - beforeGap) / (gapLength + 1);
             for (let g = 1; g <= gapLength; g++) {
-                processStops[gapBegin + g - 1] = gapValue * g;
+                processStops[gapBegin + g - 1] = beforeGap + gapValue * g;
             }
             gapBegin = null;
         }
