@@ -1,3 +1,12 @@
+## [2.6.7](https://github.com/yorickshan/html2canvas-pro/compare/v2.6.6...v2.6.7) (2026-12-17)
+
+### Bug Fixes
+
+* **ci:** correct macOS WebKit job name casing ([76d6b9e](https://github.com/yorickshan/html2canvas-pro/commit/76d6b9e9342016480652e9f91691d54de0f2efbf))
+* correct browser rendering and harden capture and release workflows ([d7ea7d8](https://github.com/yorickshan/html2canvas-pro/commit/d7ea7d88283b36527c368fc392d304f3883abf66))
+* **css:** place conic-gradient color stops given as angles ([69b2cd7](https://github.com/yorickshan/html2canvas-pro/commit/69b2cd7d7eadaacfbef3b3aa90db95148866a0e4))
+* **css:** place gradient stops without a position after the stop before them ([c2b325a](https://github.com/yorickshan/html2canvas-pro/commit/c2b325a9bc7278b8c677128da042e6590f68c84b))
+
 ## [2.6.6](https://github.com/yorickshan/html2canvas-pro/compare/v2.6.5...v2.6.6) (2026-11-30)
 
 ### Bug Fixes
