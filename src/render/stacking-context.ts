@@ -468,8 +468,12 @@ const parseStackTree = (
 };
 
 const processListItems = (owner: ElementContainer, elements: ElementPaint[]) => {
-    let numbering = owner instanceof OLElementContainer ? owner.start : 1;
-    const reversed = owner instanceof OLElementContainer ? owner.reversed : false;
+    let numbering = 1;
+    let reversed = false;
+    if (owner instanceof OLElementContainer) {
+        reversed = owner.reversed;
+        numbering = reversed && !owner.hasStart ? elements.length : owner.start;
+    }
     for (let i = 0; i < elements.length; i++) {
         const item = at(elements, i);
         if (
