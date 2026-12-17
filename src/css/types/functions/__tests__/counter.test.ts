@@ -140,6 +140,12 @@ const counterCases: CounterCase[] = [
     [LIST_STYLE_TYPE.DECIMAL_LEADING_ZERO, 12, true, '12. '],
     [LIST_STYLE_TYPE.DECIMAL_LEADING_ZERO, -5, true, '-5. '],
     [LIST_STYLE_TYPE.DECIMAL_LEADING_ZERO, 5, false, '05'],
+    // without the suffix (counter() in content) only one-digit numbers are padded
+    [LIST_STYLE_TYPE.DECIMAL_LEADING_ZERO, 0, false, '00'],
+    [LIST_STYLE_TYPE.DECIMAL_LEADING_ZERO, 12, false, '12'],
+    [LIST_STYLE_TYPE.DECIMAL_LEADING_ZERO, 100, false, '100'],
+    [LIST_STYLE_TYPE.DECIMAL_LEADING_ZERO, -5, false, '-5'],
+    [LIST_STYLE_TYPE.DECIMAL_LEADING_ZERO, -12, false, '-12'],
 
     // cjk-decimal (symbol styles resolve the decremented value: 5 -> index 4)
     [LIST_STYLE_TYPE.CJK_DECIMAL, 0, true, 'undefined、'],

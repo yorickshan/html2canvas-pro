@@ -344,8 +344,9 @@ export const createCounterText = (value: number, type: LIST_STYLE_TYPE, appendSu
         case LIST_STYLE_TYPE.SQUARE:
             return '◾' + spaceSuffix;
         case LIST_STYLE_TYPE.DECIMAL_LEADING_ZERO:
-            const string = createCounterStyleFromRange(value, 48, 57, true, defaultSuffix);
-            return string.length < 4 ? `0${string}` : string;
+            // Pad the number to two characters before the suffix is added
+            const string = createCounterStyleFromRange(value, 48, 57, true, '');
+            return (string.length < 2 ? `0${string}` : string) + defaultSuffix;
         case LIST_STYLE_TYPE.CJK_DECIMAL:
             return createCounterStyleFromSymbols(value, '〇一二三四五六七八九', cjkSuffix);
         case LIST_STYLE_TYPE.LOWER_ROMAN:
