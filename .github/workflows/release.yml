@@ -28,7 +28,7 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Create release commit and tag
+      - name: Create and push the release commit and tag
         env:
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
@@ -36,12 +36,11 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           sh scripts/version-upgrade.sh "$RELEASE_VERSION"
       # A push authenticated with GITHUB_TOKEN doesn't trigger push workflows.
-      - name: Push the exact tag and run CI on the tagged commit
+      - name: Run CI on the tagged commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="v$(node -p "require('./package.json').version")"
-          git push --atomic origin HEAD:refs/heads/main "refs/tags/$tag"
           gh workflow run ci.yml --ref "$tag"
       - name: Request the separate native WebKit diagnostics
         env:

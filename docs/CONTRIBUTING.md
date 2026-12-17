@@ -175,13 +175,17 @@ Rolldown → CJS bundle (dist/html2canvas-pro.cjs)
 
 ## Release Process
 
+Run this command from a clean `main` checkout when you are ready to publish.
+
 ```bash
 corepack pnpm release <version>  # e.g., corepack pnpm release patch
 ```
 
-The script accepts `major`, `minor`, `patch`, `premajor`, `preminor`, `prepatch`, `prerelease` or an explicit semantic version. Start with a clean checkout. It updates the package version and changelog, creates a local commit and tags the resolved version. Review the commit and tag before pushing. Local execution leaves the remote and npm unchanged.
+The script accepts `major`, `minor`, `patch`, `premajor`, `preminor`, `prepatch`, `prerelease` or an explicit semantic version. It updates the package version and changelog, commits both files and creates an annotated tag. It then pushes `main` and that tag to `origin` in one atomic operation. Other local tags stay local.
 
-For an automated release, run **Create Release** on `main`. The workflow pushes the commit and tag together and explicitly dispatches CI on that tag. CI checks the packed archive against ESM, CommonJS and TypeScript consumers. Publishing waits for unit, browser and filter jobs. npm receives that tested archive using trusted publishing. Prereleases go to `next`, stable versions to `latest`. The GitHub release is created after npm succeeds.
+If the push fails, the commit and tag remain in your checkout. Check the remote and resolve the cause before retrying the push. Running `pnpm release patch` again would bump the version again.
+
+The tag push triggers CI. You can also run **Create Release** on `main` in GitHub Actions. That workflow uses the same script and explicitly dispatches CI on the tag. CI checks the packed archive against ESM, CommonJS and TypeScript consumers. Publishing waits for unit, browser and filter jobs. npm receives that tested archive using trusted publishing. Prereleases go to `next`, stable versions to `latest`. The GitHub release is created after npm succeeds.
 
 ### API documentation
 
