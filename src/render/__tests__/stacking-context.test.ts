@@ -874,6 +874,25 @@ describe('parseStackingContexts – tree structure', () => {
         expect(listValuesOf(root)).toEqual(['10. ', '20. ', '19. ']);
     });
 
+    it('counts a reversed ol without a start attribute down from its number of items', () => {
+        const items = [document.createElement('li'), document.createElement('li'), document.createElement('li')];
+        const ol = document.createElement('ol');
+        ol.setAttribute('reversed', '');
+        items.forEach((li) => ol.appendChild(li));
+        const rootEl = document.createElement('div');
+        rootEl.appendChild(ol);
+
+        const container = buildContainer(
+            () => rootEl,
+            (el) =>
+                items.includes(el as HTMLLIElement) ? { display: 'list-item', listStyleType: 'decimal' } : undefined
+        );
+        assignLayout(container);
+        const root = parseStackingContexts(container);
+
+        expect(listValuesOf(root)).toEqual(['3. ', '2. ', '1. ']);
+    });
+
     it('numbers unordered list items incrementally', () => {
         const li1 = document.createElement('li');
         const li2 = document.createElement('li');
