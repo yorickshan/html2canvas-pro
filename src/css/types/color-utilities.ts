@@ -20,7 +20,11 @@ export const asString = (color: Color): string => {
 };
 
 export const pack = (r: number, g: number, b: number, a: number): Color =>
-    ((r << 24) | (g << 16) | (b << 8) | (Math.round(a * 255) << 0)) >>> 0;
+    ((clamp(r, 0, 255) << 24) |
+        (clamp(g, 0, 255) << 16) |
+        (clamp(b, 0, 255) << 8) |
+        (Math.round(clamp(a, 0, 1) * 255) << 0)) >>>
+    0;
 
 export const getTokenColorValue = (token: CSSValue, i: number): number => {
     if (token.type === TokenType.NUMBER_TOKEN) {

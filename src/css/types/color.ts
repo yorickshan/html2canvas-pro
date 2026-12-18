@@ -379,7 +379,7 @@ export const COLORS: { [key: string]: Color } = {
     CYAN: 0x00ffffff,
     DARKBLUE: 0x00008bff,
     DARKCYAN: 0x008b8bff,
-    DARKGOLDENROD: 0xb886bbff,
+    DARKGOLDENROD: 0xb8860bff,
     DARKGRAY: 0xa9a9a9ff,
     DARKGREEN: 0x006400ff,
     DARKGREY: 0xa9a9a9ff,
