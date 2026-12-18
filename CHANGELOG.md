@@ -1,3 +1,11 @@
+## [2.6.8](https://github.com/yorickshan/html2canvas-pro/compare/v2.6.7...v2.6.8) (2026-12-18)
+
+### Bug Fixes
+
+* **css:** pad decimal-leading-zero counters to two digits only ([f24ef4a](https://github.com/yorickshan/html2canvas-pro/commit/f24ef4a0915e2eaab30fddd9bb49579885815eed))
+* **release:** improve release process and error handling in scripts ([b3b4589](https://github.com/yorickshan/html2canvas-pro/commit/b3b4589a9ea740ad16dd1f751c87ebb227046ddb))
+* **render:** number a reversed list without a start attribute from its item count ([b812f5c](https://github.com/yorickshan/html2canvas-pro/commit/b812f5c9353c8ffc2ea89b097c171bd269f58b99))
+
 ## [2.6.7](https://github.com/yorickshan/html2canvas-pro/compare/v2.6.6...v2.6.7) (2026-12-17)
 
 ### Bug Fixes
