@@ -46,6 +46,8 @@ const isPlaceholder = (node: HTMLInputElement): boolean => {
 export const CHECKBOX = 'checkbox';
 export const RADIO = 'radio';
 export const PASSWORD = 'password';
+export const RANGE = 'range';
+export const COLOR = 'color';
 // Fallback for `accent-color: auto`: the default accent colour browsers use
 // for checked controls (Chrome/Safari/Firefox all ship the same blue).
 export const INPUT_COLOR = 0x0075ffff;
