@@ -510,11 +510,6 @@ export const mountCloneInIFrame = (
      */
 
     const iframeLoad = iframeLoader(iframe, context.logger, mount.signal).then(async () => {
-        mount.scrolledElements.forEach(restoreNodeScroll);
-        if (cloneWindow) {
-            cloneWindow.scrollTo(windowSize.left, windowSize.top);
-        }
-
         const onclone = mount.onclone;
 
         const referenceElement = mount.clonedReferenceElement;
@@ -535,6 +530,14 @@ export const mountCloneInIFrame = (
             await waitWithAbort(imagesReady(documentClone), mount.signal);
             throwIfAborted(mount.signal);
         }
+
+        // Restore scroll positions only after the stylesheet and font waits
+        // (and the image wait on WebKit). Before that a scroller can still be
+        // unstyled (no overflow, no height), and the browser clamps its
+        // scrollTop to 0 (issue #259). The window offset comes after, so the
+        // requested scrollX/scrollY wins over a restored <html> scroll.
+        mount.scrolledElements.forEach(restoreNodeScroll);
+        cloneWindow.scrollTo(windowSize.left, windowSize.top);
 
         if (typeof onclone === 'function') {
             await waitWithAbort(
