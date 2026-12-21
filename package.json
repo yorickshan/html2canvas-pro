@@ -19,7 +19,7 @@
       "default": "./dist/html2canvas-pro.esm.js"
     }
   },
-  "version": "2.6.8",
+  "version": "2.6.9",
   "packageManager": "pnpm@10.34.10",
   "author": {
     "name": "yorickshan",

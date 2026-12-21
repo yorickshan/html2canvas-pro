@@ -1,3 +1,9 @@
+## [2.6.9](https://github.com/yorickshan/html2canvas-pro/compare/v2.6.8...v2.6.9) (2026-12-21)
+
+### Bug Fixes
+
+* **css:** correct darkgoldenrod and clamp out-of-range color channels ([3776577](https://github.com/yorickshan/html2canvas-pro/commit/3776577ae597f88fde726c5387ae9fcb7c06074d))
+
 ## [2.6.8](https://github.com/yorickshan/html2canvas-pro/compare/v2.6.7...v2.6.8) (2026-12-18)
 
 ### Bug Fixes
