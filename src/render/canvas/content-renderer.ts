@@ -9,6 +9,8 @@ import {
     InputElementContainer,
     CHECKBOX,
     RADIO,
+    RANGE,
+    COLOR,
     INPUT_COLOR,
     PLACEHOLDER_COLOR
 } from '../../dom/replaced-elements/input-element-container';
@@ -125,6 +127,13 @@ export async function renderReplacedElements(
         }
     }
 }
+
+/**
+ * Native widgets that never display their value as text. Checkbox and radio
+ * are drawn as controls; range and color must not be painted as their raw
+ * value over the widget (issue #260).
+ */
+const INPUT_TYPES_WITHOUT_VALUE_TEXT: ReadonlySet<string> = new Set([CHECKBOX, RADIO, RANGE, COLOR]);
 
 /**
  * Render form element content: checkbox, radio, text input.
@@ -395,7 +404,7 @@ const isTextInputElement = (
         return true;
     } else if (container instanceof SelectElementContainer) {
         return true;
-    } else if (container instanceof InputElementContainer && container.type !== RADIO && container.type !== CHECKBOX) {
+    } else if (container instanceof InputElementContainer && !INPUT_TYPES_WITHOUT_VALUE_TEXT.has(container.type)) {
         return true;
     }
     return false;

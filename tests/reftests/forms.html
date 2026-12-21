@@ -91,6 +91,8 @@
         <input type="checkbox" value="checkbox6" style="width: 200px;" />
         <input type="checkbox" value="checkbox6" style="width: 200px; height: 200px;" />
         <input type="checkbox" value="checkbox6" style="width: 200px; height: 200px;" checked />
+        <!-- Native range controls do not display their value as text (issue #260). -->
+        <input type="range" min="0" max="100" value="42" style="width:200px;height:20px;" />
         <div style="width: 10px; height: 10px; border:1px solid rgb(165,165,165); border-radius: 3px; background: rgb(222,222,222)"></div>
     </body>
 </html>
