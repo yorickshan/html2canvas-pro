@@ -177,10 +177,11 @@ export function renderFormElements(
         // Use Canvas API to measure baseline from the actual rendered font
         ctx.font = font ?? '';
         const fontSizeValue = getAbsoluteValue(styles.fontSize, 0);
+        // Font metrics are relative to the current textBaseline (issue #264)
+        ctx.textBaseline = 'alphabetic';
         const { baseline, height: fontHeight } = measureFontMetrics(ctx, fontSizeValue);
         const isPlaceholder = container instanceof InputElementContainer && container.isPlaceholder;
         ctx.fillStyle = isPlaceholder ? asString(PLACEHOLDER_COLOR) : asString(styles.color);
-        ctx.textBaseline = 'alphabetic';
         ctx.textAlign = 'left';
 
         const bounds = contentBox(container);
