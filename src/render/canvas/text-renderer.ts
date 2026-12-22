@@ -67,6 +67,16 @@ const CJK_CHAR_REGEX = /[\u2E80-\u2FFF\u3000-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uA
 export const hasCJKCharacters = (text: string): boolean => CJK_CHAR_REGEX.test(text);
 
 /**
+ * Scripts whose letters join into connected forms (Arabic and its extensions,
+ * Syriac, Presentation Forms). Drawing these one grapheme at a time loses the
+ * contextual shapes and, because graphemes are in logical order, paints
+ * right-to-left words reversed.
+ */
+const CURSIVE_CHAR_REGEX = /[\u0600-\u06FF\u0700-\u074F\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+
+export const hasCursiveCharacters = (text: string): boolean => CURSIVE_CHAR_REGEX.test(text);
+
+/**
  * Chromium-based engines render stroked text with visibly sharper joins when
  * `miter` is requested, closely matching their own -webkit-text-stroke
  * output; other engines need `round` joins to avoid glyph spikes. No CSS or
@@ -248,12 +258,17 @@ export class TextRenderer {
         this.renderFillText(text, letterSpacing, baseline, writingMode);
     }
 
-    private canRenderWholeText(letterSpacing: number, writingMode: WRITING_MODE): boolean {
-        return letterSpacing === 0 && !isVerticalWritingMode(writingMode);
+    private canRenderWholeText(text: TextBounds, letterSpacing: number, writingMode: WRITING_MODE): boolean {
+        if (isVerticalWritingMode(writingMode)) {
+            return false;
+        }
+        // Cursive scripts are drawn as one string so the canvas shapes and orders them;
+        // letter-spacing is skipped for them, as CSS Text recommends for cursive scripts.
+        return letterSpacing === 0 || hasCursiveCharacters(text.text);
     }
 
     private renderFillText(text: TextBounds, letterSpacing: number, baseline: number, writingMode: WRITING_MODE): void {
-        if (this.canRenderWholeText(letterSpacing, writingMode)) {
+        if (this.canRenderWholeText(text, letterSpacing, writingMode)) {
             this.ctx.fillText(text.text, text.bounds.left, text.bounds.top + baseline);
         } else {
             this.iterateLettersWithLetterSpacing(text, letterSpacing, baseline, writingMode, (letter, x, y) => {
@@ -268,7 +283,7 @@ export class TextRenderer {
         baseline: number,
         writingMode: WRITING_MODE
     ): void {
-        if (this.canRenderWholeText(letterSpacing, writingMode)) {
+        if (this.canRenderWholeText(text, letterSpacing, writingMode)) {
             this.ctx.strokeText(text.text, text.bounds.left, text.bounds.top + baseline);
         } else {
             this.iterateLettersWithLetterSpacing(text, letterSpacing, baseline, writingMode, (letter, x, y) => {
