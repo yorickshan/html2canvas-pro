@@ -96,10 +96,12 @@ const main = async (): Promise<void> => {
     await mkdir(resolve(output, 'metadata'), { recursive: true });
     await writeFile(resolve(output, platformName + '.json'), '[]');
 
-    // Issue #245 regression fixture: delay the external stylesheet so the
-    // clone iframe's re-fetch lands well after the mount readiness poll. The
-    // fixture asserts inside onclone that the rules were applied; without the
-    // mount's stylesheet wait the first capture renders unstyled and fails.
+    // Issue #245 and #259 regression fixtures (css/slow-css.html and
+    // css/slow-css-scroll.html): delay the external stylesheet so the clone
+    // iframe's re-fetch lands well after the mount readiness poll. The
+    // fixtures assert inside onclone that the rules were applied and that a
+    // scroller styled by them kept its scroll position; without the mount's
+    // stylesheet wait the first capture renders unstyled and fails.
     // Registered BEFORE express.static (which would otherwise serve the file
     // instantly) and sent with no-store so the clone's re-fetch cannot come
     // from the browser cache — both are required to make the race fire.

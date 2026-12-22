@@ -1,6 +1,7 @@
-/* Stylesheet for the issue #245 reftest (css/slow-css.html).
-   Served by the reftest runner with an artificial delay so the clone
-   iframe's re-fetch always lands after the mount readiness poll. */
+/* Stylesheet for the issue #245 and #259 reftests (css/slow-css.html and
+   css/slow-css-scroll.html). Served by the reftest runner with an artificial
+   delay so the clone iframe's re-fetch always lands after the mount
+   readiness poll. */
 .plot-point {
     position: absolute;
     left: 40px;
@@ -8,4 +9,20 @@
     width: 60px;
     height: 60px;
     background: #0075ff;
+}
+
+/* Used by css/slow-css-scroll.html (issue #259): the scroller only has a
+   height and overflow once this delayed stylesheet is applied. */
+.slow-scroller {
+    position: absolute;
+    left: 40px;
+    top: 160px;
+    width: 120px;
+    height: 100px;
+    overflow: auto;
+}
+
+.slow-scroller-content {
+    height: 400px;
+    background: linear-gradient(#0075ff 0, #0075ff 200px, #ff7a00 200px, #ff7a00 400px);
 }

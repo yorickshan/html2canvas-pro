@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<!--
+  Regression test for Issue #259:
+  https://github.com/yorickshan/html2canvas-pro/issues/259
+
+  The scroller gets its height and overflow from slow-css.css, which the
+  reftest runner (tests/reftests-playwright.ts) serves with a delay. The
+  clone iframe re-fetches it, so right after the iframe load the cloned
+  scroller is still unstyled and setting its scrollTop is clamped to 0. The
+  mount must restore scroll positions after the stylesheet wait. The
+  assertion runs in h2cOptions.onclone, which the mount calls after that
+  wait: if the scroll was restored too early, the clone's scrollTop is 0.
+-->
+<html lang="en">
+    <head>
+        <title>Scrolled element styled by a slow external stylesheet (Issue #259)</title>
+        <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
+        <script type="text/javascript" src="../../test.js"></script>
+        <link rel="stylesheet" href="slow-css.css" />
+    </head>
+    <body>
+        <div id="scroller" class="slow-scroller"><div class="slow-scroller-content"></div></div>
+    </body>
+    <script>
+        window.addEventListener('load', function () {
+            document.getElementById('scroller').scrollTop = 200;
+        });
+        h2cOptions = {
+            onclone: function (document) {
+                var source = window.document.getElementById('scroller');
+                var scroller = document.getElementById('scroller');
+                if (!scroller) {
+                    throw new Error('issue-259 slow-css-scroll: scroller missing from clone');
+                }
+                if (source.scrollTop !== 200) {
+                    throw new Error('issue-259 slow-css-scroll: source scrollTop is ' + source.scrollTop + ', expected 200');
+                }
+                if (scroller.scrollTop !== source.scrollTop) {
+                    throw new Error(
+                        'issue-259 slow-css-scroll: clone scrollTop is ' + scroller.scrollTop +
+                            ', expected ' + source.scrollTop + ' (scroll restored before the stylesheet applied)'
+                    );
+                }
+            }
+        };
+    </script>
+</html>
