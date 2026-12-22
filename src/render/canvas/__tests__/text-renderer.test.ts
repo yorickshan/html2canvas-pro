@@ -216,6 +216,31 @@ describe('renderTextWithLetterSpacing', () => {
         deepStrictEqual(fillCalls, [{ text: 'Hello', x: 10, y: 42 }]);
     });
 
+    // Arabic with `letter-spacing` (e.g. spaced headings) was drawn one grapheme at a time in
+    // logical order: the word came out reversed with every letter in its isolated form.
+    it('should draw Arabic text as one string when letterSpacing is non-zero', () => {
+        const fillCalls: Array<{ text: string; x: number; y: number }> = [];
+
+        const ctx = {
+            fillStyle: '',
+            font: '',
+            textBaseline: 'alphabetic' as CanvasTextBaseline,
+            fillText(text: string, x: number, y: number) {
+                fillCalls.push({ text, x, y });
+            },
+            measureText(_text: string) {
+                return { width: 10 };
+            }
+        } as unknown as CanvasRenderingContext2D;
+
+        const renderer = new TextRenderer({ ctx, options: { scale: 1 } });
+        const text = new TextBounds('\u0645\u0631\u062d\u0628\u0627', new Bounds(10, 20, 100, 25));
+
+        renderer.renderTextWithLetterSpacing(text, 2, 22);
+
+        deepStrictEqual(fillCalls, [{ text: '\u0645\u0631\u062d\u0628\u0627', x: 10, y: 42 }]);
+    });
+
     it('should handle negative letterSpacing correctly', () => {
         const fillCalls: Array<{ text: string; x: number }> = [];
 
