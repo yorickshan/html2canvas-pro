@@ -74,6 +74,15 @@ export type Options = CloneOptions &
          */
         imageSmoothingQuality?: 'low' | 'medium' | 'high';
         /**
+         * How single-line text with `text-overflow: ellipsis` is drawn when it overflows.
+         * - `'auto'`: Follow the CSS and draw an ellipsis
+         * - `'clip'`: Cut the text at the element's edge, without an ellipsis
+         *
+         * `-webkit-line-clamp` is not affected.
+         * @default 'auto'
+         */
+        textOverflow?: 'auto' | 'clip';
+        /**
          * Called when an image or proxy load fails, or an iframe cannot be read.
          * The render continues — this is a notification hook, not an abort.
          * Image/proxy load failures are reported exactly once, by the

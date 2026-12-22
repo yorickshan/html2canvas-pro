@@ -87,6 +87,7 @@ When supplying `canvas`, allocate its backing dimensions before capture. Both re
 | y | `Element` y-offset | Crop canvas y-coordinate | `20` |
 | scrollX | `Element` scrollX | The x-scroll position to use when rendering element (for example if the Element uses `position: fixed`) | `0` |
 | scrollY | `Element` scrollY | The y-scroll position to use when rendering element (for example if the Element uses `position: fixed`) | `100` |
+| textOverflow | `'auto'` | How single-line text with `text-overflow: ellipsis` is drawn when it overflows: `'auto'` draws the ellipsis, `'clip'` cuts the text at the element's edge without one. Does not affect `-webkit-line-clamp` | `'clip'` |
 | windowWidth | `Window.innerWidth` | Window width to use when rendering `Element`, which may affect things like Media queries | `1920` |
 | windowHeight | `Window.innerHeight` | Window height to use when rendering `Element`, which may affect things like Media queries | `1080` |
 

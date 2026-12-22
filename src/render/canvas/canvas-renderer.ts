@@ -88,6 +88,12 @@ export type RenderConfigurations = RenderOptions & {
      * @default browser default
      */
     imageSmoothingQuality?: 'low' | 'medium' | 'high';
+    /**
+     * `'clip'` cuts overflowing `text-overflow: ellipsis` text at the element's
+     * edge instead of drawing an ellipsis.
+     * @default 'auto'
+     */
+    textOverflow?: 'auto' | 'clip';
 };
 
 export interface RenderOptions {
@@ -166,7 +172,7 @@ export class CanvasRenderer {
 
         this.textRenderer = new TextRenderer({
             ctx: this.ctx,
-            options: { scale: options.scale }
+            options: { scale: options.scale, textOverflow: options.textOverflow }
         });
 
         this.textClipRenderer = new TextClipRenderer({

@@ -40,6 +40,7 @@ export interface TextRendererDependencies {
     ctx: CanvasRenderingContext2D;
     options: {
         scale: number;
+        textOverflow?: 'auto' | 'clip';
     };
 }
 
@@ -106,7 +107,7 @@ export const getTextStrokeLineJoin = (): CanvasLineJoin => (isChromiumEngine() ?
  */
 export class TextRenderer {
     private readonly ctx: CanvasRenderingContext2D;
-    private readonly options: { scale: number };
+    private readonly options: TextRendererDependencies['options'];
     private readonly decorationRenderer: TextDecorationRenderer;
     /**
      * Baseline ascent per font string. Consecutive text nodes overwhelmingly
@@ -580,6 +581,7 @@ export class TextRenderer {
 
         // text-overflow: ellipsis (single-line only)
         const ellipsis =
+            this.options.textOverflow !== 'clip' &&
             styles.textOverflow === TEXT_OVERFLOW.ELLIPSIS &&
             containerBounds &&
             styles.overflowX === OVERFLOW.HIDDEN &&

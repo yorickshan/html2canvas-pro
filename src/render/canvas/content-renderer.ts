@@ -110,6 +110,7 @@ export async function renderReplacedElements(
             signal: options.signal,
             imageSmoothing: options.imageSmoothing,
             imageSmoothingQuality: options.imageSmoothingQuality,
+            textOverflow: options.textOverflow,
             backgroundColor: container.backgroundColor,
             // Child rects were measured with the same page offsets as the parent.
             x: context.windowBounds.left,

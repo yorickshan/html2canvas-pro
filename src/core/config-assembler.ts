@@ -119,5 +119,6 @@ export const assembleRenderOptions = (
     width: opts.width ?? Math.ceil(width),
     height: opts.height ?? Math.ceil(height),
     imageSmoothing: opts.imageSmoothing,
-    imageSmoothingQuality: opts.imageSmoothingQuality
+    imageSmoothingQuality: opts.imageSmoothingQuality,
+    textOverflow: opts.textOverflow
 });
