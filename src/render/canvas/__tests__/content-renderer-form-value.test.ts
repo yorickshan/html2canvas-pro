@@ -170,3 +170,32 @@ describe('renderFormElements input values (issue #260)', () => {
         expect(fillCalls[0]?.text).toBe('Second');
     });
 });
+
+describe('renderFormElements value position (issue #264)', () => {
+    it.each(['bottom', 'alphabetic'] as const)(
+        'does not depend on a %s baseline left on the canvas',
+        (textBaseline) => {
+            const { ctx, fillCalls } = createMockCtx();
+            ctx.textBaseline = textBaseline;
+            // Browsers report the font box relative to the current textBaseline.
+            ctx.measureText = (text: string) =>
+                ({
+                    width: text.length * CHAR_WIDTH,
+                    fontBoundingBoxAscent: ctx.textBaseline === 'alphabetic' ? 13 : 16,
+                    fontBoundingBoxDescent: ctx.textBaseline === 'alphabetic' ? 3 : 0
+                }) as TextMetrics;
+            const container = createInput('number', '100');
+
+            renderFormElements(
+                ctx,
+                new TextRenderer({ ctx, options: { scale: 1 } }),
+                () => {},
+                container,
+                container.styles
+            );
+
+            // (24px box - 16px font) / 2 + 13px ascent
+            expect(fillCalls).toEqual([{ text: '100', x: 0, y: 17 }]);
+        }
+    );
+});
