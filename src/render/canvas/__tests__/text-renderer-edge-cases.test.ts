@@ -3,7 +3,7 @@
  * Addresses potential Issue #223 scenarios
  */
 
-import { strictEqual, ok } from 'assert';
+import { deepStrictEqual, strictEqual, ok } from 'assert';
 import type { CSSParsedDeclaration } from '../../../css';
 import { TextRenderer, TextRendererDependencies } from '../text-renderer';
 import { Bounds } from '../../../css/layout/bounds';
@@ -51,10 +51,13 @@ describe('TextRenderer Edge Cases', () => {
         } as unknown as CanvasRenderingContext2D;
     };
 
-    const createRenderer = (ctx: CanvasRenderingContext2D): TextRenderer => {
+    const createRenderer = (
+        ctx: CanvasRenderingContext2D,
+        options?: Partial<TextRendererDependencies['options']>
+    ): TextRenderer => {
         const deps: TextRendererDependencies = {
             ctx,
-            options: { scale: 1 }
+            options: { scale: 1, ...options }
         };
         return new TextRenderer(deps);
     };
@@ -222,7 +225,10 @@ describe('TextRenderer Edge Cases', () => {
     describe('text-overflow ellipsis tolerance (issue #226)', () => {
         const widthPerChar = 7.83; // "html2canvas" (11 chars) ≈ 86.1px
 
-        const runEllipsisTest = async (containerWidth: number): Promise<string[]> => {
+        const runEllipsisTest = async (
+            containerWidth: number,
+            options?: Partial<TextRendererDependencies['options']>
+        ): Promise<string[]> => {
             const fillCalls: Array<{ text: string }> = [];
             const ctx = {
                 fillStyle: '',
@@ -248,7 +254,7 @@ describe('TextRenderer Edge Cases', () => {
                 restore() {}
             } as unknown as CanvasRenderingContext2D;
 
-            const renderer = createRenderer(ctx);
+            const renderer = createRenderer(ctx, options);
             renderer.createFontStyle = () => ['16px Arial', 'Arial', '16px'];
             const bounds = new Bounds(10, 50, containerWidth, 25);
             const textContainer = {
@@ -281,6 +287,15 @@ describe('TextRenderer Edge Cases', () => {
         it('still truncates text that genuinely overflows the container', async () => {
             const rendered = await runEllipsisTest(60);
             ok(!rendered.some((t) => t === 'html2canvas'), 'overflowing text should be truncated');
+        });
+
+        it("draws the whole text, left to the overflow clip, with textOverflow: 'clip' (issue #266)", async () => {
+            deepStrictEqual(await runEllipsisTest(60, { textOverflow: 'clip' }), ['html2canvas']);
+        });
+
+        it("keeps the ellipsis with textOverflow: 'auto'", async () => {
+            const [rendered] = await runEllipsisTest(60, { textOverflow: 'auto' });
+            ok(rendered?.endsWith('\u2026'), 'expected an ellipsis, got: ' + rendered);
         });
     });
 
