@@ -25,13 +25,13 @@ import { CSSParsedDeclaration } from '../../css';
 import { asString, isTransparent } from '../../css/types/color-utilities';
 import { DIRECTION } from '../../css/property-descriptors/direction';
 import { isVerticalWritingMode, WRITING_MODE } from '../../css/property-descriptors/writing-mode';
-import { segmentGraphemes, TextBounds } from '../../css/layout/text';
+import { hasCursiveCharacters, segmentGraphemes, TextBounds } from '../../css/layout/text';
 import { Context } from '../../core/context';
 import { Bounds } from '../../css/layout/bounds';
 import { at } from '../../core/util';
 import { BackgroundRenderer } from './background-renderer';
 import { measureBaseline } from './font-utils';
-import { getTextStrokeLineJoin } from './text-renderer';
+import { drawCursiveRun, getTextStrokeLineJoin } from './text-renderer';
 import { releaseSurface } from './filter-surface';
 import { TextShadow } from '../../css/property-descriptors/text-shadow';
 
@@ -260,15 +260,12 @@ export class TextClipRenderer {
         const y = textBound.bounds.top - drawOptions.bounds.top + drawOptions.baseline;
         const { letterSpacing, writingMode } = drawOptions;
 
-        if (letterSpacing <= 0) {
+        if (letterSpacing === 0 || textBound.text.length <= 1 || isVerticalWritingMode(writingMode)) {
             draw(layer.ctx, textBound.text, x, y);
             return;
         }
-
-        if (isVerticalWritingMode(writingMode)) {
-            // Vertical writing mode: not yet supported for text-clip;
-            // fall back to a single draw call.
-            draw(layer.ctx, textBound.text, x, y);
+        if (hasCursiveCharacters(textBound.text)) {
+            drawCursiveRun(layer.ctx, textBound, letterSpacing, x, y, draw);
             return;
         }
 

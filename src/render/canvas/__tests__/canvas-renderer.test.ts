@@ -1,4 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Html2CanvasConfig } from '../../../config';
+import { Bounds } from '../../../css/layout/bounds';
+import { IMAGE_RENDERING } from '../../../css/property-descriptors/image-rendering';
+import { ImageElementContainer } from '../../../dom/replaced-elements/image-element-container';
 import { Context } from '../../../core/context';
 import { createMockContext } from '../../__mocks__/canvas';
 import { CanvasRenderer } from '../canvas-renderer';
@@ -7,6 +11,43 @@ import { ElementContainer } from '../../../dom/element-container';
 
 describe('CanvasRenderer', () => {
     afterEach(() => vi.restoreAllMocks());
+
+    it.each([false, true])('preserves drawing state for unavailable or broken images (loaded=%s)', async (loaded) => {
+        const ctx = createMockContext();
+        vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => ctx);
+        const bounds = new Bounds(0, 0, 100, 40);
+        const context = new Context(
+            { logging: false, imageTimeout: 0, useCORS: false, allowTaint: false },
+            bounds,
+            new Html2CanvasConfig({ window })
+        );
+        const image = document.createElement('img');
+        const container = new ImageElementContainer(context, image);
+        container.bounds = bounds;
+        container.intrinsicWidth = bounds.width;
+        container.intrinsicHeight = bounds.height;
+        container.styles.imageRendering = IMAGE_RENDERING.PIXELATED;
+        vi.spyOn(context.cache, 'match').mockResolvedValue(loaded ? image : undefined);
+        const renderer = new CanvasRenderer(context, {
+            backgroundColor: null,
+            width: 100,
+            height: 40,
+            x: 0,
+            y: 0,
+            scale: 1
+        });
+        let smoothingDuringDraw: boolean | undefined;
+        vi.mocked(ctx.drawImage).mockImplementationOnce(() => {
+            smoothingDuringDraw = ctx.imageSmoothingEnabled;
+            throw new Error('Broken image');
+        });
+        await renderer.renderNodeContent(new stacking.ElementPaint(container, null));
+        expect(ctx.drawImage).toHaveBeenCalledTimes(loaded ? 1 : 0);
+        expect(smoothingDuringDraw).toBe(loaded ? false : undefined);
+        expect(ctx.imageSmoothingEnabled).toBe(true);
+        expect(ctx.save).toHaveBeenCalledTimes(loaded ? 1 : 0);
+        expect(ctx.restore).toHaveBeenCalledTimes(loaded ? 1 : 0);
+    });
 
     it.each([false, true])(
         'releases failed internal captures without clearing caller canvases: supplied=%s',

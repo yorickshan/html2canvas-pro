@@ -33,7 +33,7 @@ export function createMockContext(): CanvasRenderingContext2D {
         rect: vi.fn(),
         createLinearGradient: vi.fn().mockReturnValue({ addColorStop: vi.fn() } as unknown as CanvasGradient),
         createRadialGradient: vi.fn().mockReturnValue({ addColorStop: vi.fn() } as unknown as CanvasGradient),
-        createPattern: vi.fn().mockReturnValue({} as CanvasPattern),
+        createPattern: vi.fn().mockReturnValue({ setTransform: vi.fn() } as CanvasPattern),
         createImageData: vi.fn().mockReturnValue({ data: new Uint8ClampedArray(0) } as ImageData),
         getImageData: vi.fn().mockReturnValue({ data: new Uint8ClampedArray(0) } as ImageData),
         putImageData: vi.fn(),

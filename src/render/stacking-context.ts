@@ -20,6 +20,7 @@ import {
 import { Matrix } from '../css/property-descriptors/transform';
 import { OVERFLOW } from '../css/property-descriptors/overflow';
 import { equalPath } from './path';
+import { contentBox, paddingBox } from './box-sizing';
 import { DISPLAY } from '../css/property-descriptors/display';
 import { OLElementContainer } from '../dom/elements/ol-element-container';
 import { LIElementContainer } from '../dom/elements/li-element-container';
@@ -125,7 +126,14 @@ export class ElementPaint {
         }
 
         if (this.container.styles.clipPath.type !== CLIP_PATH_TYPE.NONE) {
-            const clipPathEffect = buildClipPathEffect(this.container.styles.clipPath, this.container.bounds);
+            const clip = this.container.styles.clipPath;
+            const bounds =
+                clip.box === 'content-box'
+                    ? contentBox(container)
+                    : clip.box === 'padding-box'
+                      ? paddingBox(container)
+                      : container.bounds;
+            const clipPathEffect = buildClipPathEffect(clip, bounds);
             if (clipPathEffect) {
                 this.effects.push(clipPathEffect);
             }
@@ -263,8 +271,10 @@ export const buildClipPathEffect = (clipPath: ClipPathValue, bounds: Bounds): Cl
             const x = bLeft + iLeft;
             const y = bTop + iTop;
             // Clamp to zero: per CSS spec, overlapping insets produce an empty shape.
-            const w = Math.max(0, bWidth - iLeft - getAbsoluteValue(clipPath.right, bWidth));
-            const h = Math.max(0, bHeight - iTop - getAbsoluteValue(clipPath.bottom, bHeight));
+            const right = getAbsoluteValue(clipPath.right, bWidth);
+            const bottom = getAbsoluteValue(clipPath.bottom, bHeight);
+            const w = Math.max(0, (clipPath.fromOrigin ? right : bWidth - right) - iLeft);
+            const h = Math.max(0, (clipPath.fromOrigin ? bottom : bHeight - bottom) - iTop);
             return new ClipPathEffect((ctx) => {
                 ctx.beginPath();
                 ctx.rect(x, y, w, h);

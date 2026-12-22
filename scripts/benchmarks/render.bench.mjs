@@ -11,6 +11,7 @@
  *
  * Run with:
  *   corepack pnpm bench:render
+ *   BENCH_BASELINE=/path/to/previous/html2canvas-pro.js corepack pnpm bench:render
  */
 
 import { readFile } from 'node:fs/promises';
@@ -20,7 +21,11 @@ import { chromium } from 'playwright';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const PRO_UMD = path.join(ROOT, 'dist', 'html2canvas-pro.js');
-const UPSTREAM_UMD = path.join(ROOT, 'node_modules/html2canvas/dist/html2canvas.min.js');
+const BASELINE = process.env.BENCH_BASELINE;
+const COMPARISON_UMD = BASELINE
+    ? path.resolve(BASELINE)
+    : path.join(ROOT, 'node_modules/html2canvas/dist/html2canvas.min.js');
+const comparison = BASELINE ? 'local baseline' : 'html2canvas 1.4.1';
 const RUNS = 10;
 const WARMUP = 2;
 const RUN_TIMEOUT_MS = 60000;
@@ -157,7 +162,7 @@ const stats = (values) => {
     };
 };
 
-const fmt = (ms) => (ms == null ? '   n/a    ' : `${ms.toFixed(0)} ms`.padStart(9));
+const fmt = (ms) => (ms == null ? '   n/a    ' : `${ms.toFixed(1)} ms`.padStart(9));
 
 const benchFixture = async (page, label, fixture, check, count, selector = 'body') => {
     const pageErrors = [];
@@ -170,7 +175,7 @@ const benchFixture = async (page, label, fixture, check, count, selector = 'body
     }
     await page.addScriptTag({ path: PRO_UMD });
     await page.evaluate(installBench);
-    await page.addScriptTag({ path: UPSTREAM_UMD });
+    await page.addScriptTag({ path: COMPARISON_UMD });
     const run = (name) => timedRun(page, name, selector);
     for (let i = 0; i < WARMUP; i++) {
         await run('html2canvasPro');
@@ -181,6 +186,7 @@ const benchFixture = async (page, label, fixture, check, count, selector = 'body
     const upstreamTimes = [];
     let upstreamFailures = 0;
     let firstUpstreamError = null;
+    let firstSizes;
     for (let i = 0; i < RUNS; i++) {
         // Sequential runs; alternate which library goes first to cancel ordering bias.
         const proFirst = i % 2 === 0;
@@ -195,10 +201,12 @@ const benchFixture = async (page, label, fixture, check, count, selector = 'body
             upstreamFailures++;
             firstUpstreamError ??= upstream?.error ?? 'timeout';
         }
-        if (pro?.ms != null && upstream?.ms != null && i === 0) {
-            console.log(
-                `  canvas sizes: pro ${pro.width}x${pro.height}, upstream ${upstream.width}x${upstream.height}`
-            );
+        if (pro?.ms != null && upstream?.ms != null) {
+            const sizes = `pro ${pro.width}x${pro.height}, ${comparison} ${upstream.width}x${upstream.height}`;
+            if (BASELINE && (pro.width !== upstream.width || pro.height !== upstream.height)) {
+                throw new Error(`Canvas size mismatch for ${label}: ${sizes}`);
+            }
+            firstSizes ??= sizes;
         }
     }
 
@@ -206,26 +214,33 @@ const benchFixture = async (page, label, fixture, check, count, selector = 'body
     const up = stats(upstreamTimes);
     const speedup = proTimes.length === RUNS && upstreamTimes.length === RUNS ? up.median / pro.median : null;
     console.log(`\n[${label}]  (n=${RUNS} measured runs each, after ${WARMUP} warmups)`);
+    if (firstSizes) console.log(`  canvas sizes: ${firstSizes}`);
     console.log(
         `  html2canvas-pro       median ${fmt(pro?.median)}  mean ${fmt(pro?.mean)}  min ${fmt(pro?.min)}  max ${fmt(pro?.max)}`
     );
     console.log(
-        `  html2canvas 1.4.1     median ${fmt(up?.median)}  mean ${fmt(up?.mean)}  min ${fmt(up?.min)}  max ${fmt(up?.max)}`
+        `  ${comparison.padEnd(22)}median ${fmt(up?.median)}  mean ${fmt(up?.mean)}  min ${fmt(up?.min)}  max ${fmt(up?.max)}`
     );
     console.log(`  speedup (median):     ${speedup ? `${speedup.toFixed(2)}x` : 'n/a'}`);
     if (proTimes.length < RUNS) {
         console.error(`  html2canvas-pro failed on ${RUNS - proTimes.length}/${RUNS} measured runs: ${firstProError}`);
         process.exitCode = 1;
     }
-    if (upstreamFailures > 0)
-        console.log(`  ⚠ upstream failed on ${upstreamFailures}/${RUNS} measured runs: ${firstUpstreamError}`);
-    if (pageErrors.length > 0) console.log(`  ⚠ page errors: ${pageErrors.slice(0, 3).join(' | ')}`);
+    if (upstreamFailures > 0) {
+        console.log(`  ⚠ ${comparison} failed on ${upstreamFailures}/${RUNS} measured runs: ${firstUpstreamError}`);
+        if (BASELINE) process.exitCode = 1;
+    }
+    if (pageErrors.length > 0) {
+        console.log(`  ⚠ page errors: ${pageErrors.slice(0, 3).join(' | ')}`);
+        if (BASELINE) process.exitCode = 1;
+    }
     page.off('pageerror', recordError);
 };
 
 const pkg = JSON.parse(await readFile(path.join(ROOT, 'package.json'), 'utf8'));
 
-console.log(`\nRender benchmark — html2canvas-pro ${pkg.version} vs html2canvas 1.4.1`);
+console.log(`\nRender benchmark — html2canvas-pro ${pkg.version} vs ${comparison}`);
+if (BASELINE) console.log(`Baseline: ${COMPARISON_UMD}`);
 console.log('Chromium (Playwright, headless), scale: 1 pinned for both, runs interleaved\n');
 
 const browser = await chromium.launch();

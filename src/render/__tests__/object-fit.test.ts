@@ -1,4 +1,7 @@
 import { deepStrictEqual } from 'assert';
+import { Context } from '../../core/context';
+import { Parser } from '../../css/syntax/parser';
+import { objectPosition } from '../../css/property-descriptors/object-position';
 import { OBJECT_FIT } from '../../css/property-descriptors/object-fit';
 import { calculateObjectFitRendering } from '../object-fit';
 
@@ -100,18 +103,72 @@ describe('calculateObjectFitRendering', () => {
         });
     });
 
-    it('should pick contain when its rendered area is the smaller one', () => {
-        // 200×50 in a 100×50 box: contain renders 100×25 (area 2500) versus
-        // none's 100×50 (area 5000).
-        deepStrictEqual(calculateObjectFitRendering(200, 50, box, OBJECT_FIT.SCALE_DOWN), {
+    it('shrinks the entire source when the image and box have the same aspect ratio', () => {
+        deepStrictEqual(calculateObjectFitRendering(200, 100, box, OBJECT_FIT.SCALE_DOWN), {
             sx: 0,
             sy: 0,
             sw: 200,
-            sh: 50,
+            sh: 100,
             dx: 10,
-            dy: 32.5,
+            dy: 20,
             dw: 100,
-            dh: 25
+            dh: 50
+        });
+    });
+
+    const position = (value: string) => objectPosition.parse({} as Context, Parser.parseValues(value));
+
+    it('resolves pixel offsets independently of the available space', () => {
+        deepStrictEqual(calculateObjectFitRendering(60, 30, box, OBJECT_FIT.NONE, position('10px 4px')), {
+            sx: 0,
+            sy: 0,
+            sw: 60,
+            sh: 30,
+            dx: 20,
+            dy: 24,
+            dw: 60,
+            dh: 30
+        });
+    });
+
+    it('clips the shifted image to the content box in both axes', () => {
+        deepStrictEqual(calculateObjectFitRendering(200, 100, box, OBJECT_FIT.FILL, position('10px -5px')), {
+            sx: 0,
+            sy: 10,
+            sw: 180,
+            sh: 90,
+            dx: 20,
+            dy: 20,
+            dw: 90,
+            dh: 45
+        });
+    });
+
+    it('uses negative free space for calculated offsets when covering a box', () => {
+        const offset = position('0% calc(100% - 4px)');
+        deepStrictEqual(calculateObjectFitRendering(200, 200, box, OBJECT_FIT.COVER, offset), {
+            sx: 0,
+            sy: 108,
+            sw: 200,
+            sh: 92,
+            dx: 10,
+            dy: 20,
+            dw: 100,
+            dh: 46
+        });
+    });
+
+    it('produces an empty draw for a fully displaced or zero-size object', () => {
+        deepStrictEqual(calculateObjectFitRendering(20, 10, box, OBJECT_FIT.NONE, position('100px 0')).dw, 0);
+        deepStrictEqual(calculateObjectFitRendering(0, 10, box, OBJECT_FIT.COVER), {
+            sx: 0,
+            sy: 0,
+            sw: 0,
+            sh: 0,
+            dx: 10,
+            dy: 20,
+            dw: 0,
+            dh: 0
         });
     });
 });

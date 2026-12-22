@@ -37,16 +37,24 @@ export class ForeignObjectRenderer {
             throwIfAborted(signal);
             // Inside the SVG, the element is its own root. Apply only the
             // crop relative to that root and keep enough layout space for it.
-            const restore = stripRootOffsets(element);
+            const parent = element.parentNode;
+            const next = element.nextSibling;
+            const inline = element.getAttribute('style');
             let image: Promise<HTMLImageElement>;
             try {
+                element.style.setProperty('margin', '0px', 'important');
+                element.style.setProperty('inset', 'auto', 'important');
                 const svg = createForeignObjectSVG(width, height, -x, -y, element);
                 const foreignObject = svg.firstElementChild!;
                 foreignObject.setAttribute('width', String(Math.max(width, width + x)));
                 foreignObject.setAttribute('height', String(Math.max(height, height + y)));
                 image = loadSerializedSVG(svg);
             } finally {
-                restore();
+                // Serialization is synchronous. Leave a retained clone in
+                // its original place, including style priorities and order.
+                if (inline === null) element.removeAttribute('style');
+                else element.setAttribute('style', inline);
+                if (parent && element.parentNode !== parent) parent.insertBefore(element, next);
             }
             const img = await waitWithAbort(image, signal);
             throwIfAborted(signal);
@@ -68,32 +76,3 @@ export class ForeignObjectRenderer {
         }
     }
 }
-
-/**
- * Temporarily neutralize the root element's layout offsets for SVG
- * serialization. `top/right/bottom/left` reset to `auto` (inset values of
- * positioned elements are baked into the capture rect); margins to `0`.
- */
-const ROOT_OFFSET_PROPERTIES = [
-    'marginTop',
-    'marginRight',
-    'marginBottom',
-    'marginLeft',
-    'top',
-    'right',
-    'bottom',
-    'left'
-] as const;
-
-const stripRootOffsets = (element: HTMLElement): (() => void) => {
-    const style = element.style;
-    const previous = ROOT_OFFSET_PROPERTIES.map((property) => [property, style[property]] as const);
-    for (const property of ROOT_OFFSET_PROPERTIES) {
-        style[property] = property.startsWith('margin') ? '0px' : 'auto';
-    }
-    return () => {
-        for (const [property, value] of previous) {
-            style[property] = value;
-        }
-    };
-};

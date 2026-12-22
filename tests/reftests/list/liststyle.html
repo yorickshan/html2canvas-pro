@@ -98,5 +98,18 @@
 <div class="list9">list-less Alpha</div>
 <div class="list9">list-less Beta</div>
 <div class="list9">list-less Gamma</div>
+<script>
+    // WebKit can finish loading the clone before it knows the list marker's
+    // intrinsic height. The clone must agree with the source before layout.
+    window.h2cOptions = {
+        onclone: function (clone) {
+            var height = document.querySelector('.list2 li').offsetHeight;
+            var clonedHeight = clone.querySelector('.list2 li').offsetHeight;
+            if (height !== clonedHeight) {
+                throw new Error('List marker height changed from ' + height + ' to ' + clonedHeight);
+            }
+        }
+    };
+</script>
 </body>
 </html>

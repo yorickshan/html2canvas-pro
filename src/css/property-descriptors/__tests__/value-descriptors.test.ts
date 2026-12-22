@@ -189,6 +189,10 @@ describe('transform descriptor', () => {
 // --- transform-origin ---
 import { transformOrigin } from '../transform-origin';
 describe('transform-origin descriptor', () => {
+    it('preserves the planar origin when a depth is provided', () => {
+        const origin = transformOrigin.parse({} as Context, Parser.parseValues('12px 35% 7px'));
+        expect(origin.map((token) => token.number)).toEqual([12, 35]);
+    });
     it('has correct name', () => expect(transformOrigin.name).toBe('transform-origin'));
     it('has defined initialValue', () => expect(transformOrigin.initialValue).toBeDefined());
 });
@@ -196,6 +200,16 @@ describe('transform-origin descriptor', () => {
 // --- rotate ---
 import { rotate } from '../rotate';
 describe('rotate descriptor', () => {
+    const parse = (value: string) => rotate.parse({} as Context, Parser.parseValues(value));
+    it('recognises z rotations and signed z vectors', () => {
+        expect(parse('z 90deg')).toBeCloseTo(90);
+        expect(parse('0 0 -1 0.5turn')).toBeCloseTo(-180);
+        expect(parse('0')).toBe(0);
+    });
+    it('does not treat a 3D axis as a planar rotation', () => {
+        expect(parse('x 45deg')).toBeNull();
+        expect(parse('1 1 1 45deg')).toBeNull();
+    });
     it('has correct name', () => expect(rotate.name).toBe('rotate'));
     it('has defined initialValue', () => expect(rotate.initialValue).toBeDefined());
 });

@@ -1,5 +1,6 @@
 import { deepStrictEqual } from 'assert';
 import { Parser } from '../../syntax/parser';
+import { backgroundOrigin, BACKGROUND_ORIGIN } from '../background-origin';
 import { backgroundImage } from '../background-image';
 import { backgroundClip, BACKGROUND_CLIP } from '../background-clip';
 import { CSSImageType } from '../../types/image';
@@ -30,6 +31,33 @@ describe('property-descriptors', () => {
         context = new Context({} as any, {} as any, config);
     });
     describe('background-image', () => {
+        it('uses one entry per layer including transparent and unsupported images', () => {
+            const layers = backgroundImageParse(context, 'none, unknown(image), url(icon.svg), none');
+            expect(layers.map((layer) => layer.type)).toEqual([
+                CSSImageType.NONE,
+                CSSImageType.NONE,
+                CSSImageType.URL,
+                CSSImageType.NONE
+            ]);
+            expect(context.cache.addImage).toHaveBeenCalledTimes(1);
+        });
+
+        it('does not treat inherited object names as image functions', () => {
+            expect(backgroundImageParse(context, 'constructor(icon)')).toEqual([]);
+        });
+
+        it('ignores list separators when resolving clip and origin', () => {
+            const values = Parser.parseValues('padding-box, content-box');
+            expect(backgroundClip.parse(context, values)).toEqual([
+                BACKGROUND_CLIP.PADDING_BOX,
+                BACKGROUND_CLIP.CONTENT_BOX
+            ]);
+            expect(backgroundOrigin.parse(context, values)).toEqual([
+                BACKGROUND_ORIGIN.PADDING_BOX,
+                BACKGROUND_ORIGIN.CONTENT_BOX
+            ]);
+        });
+
         it('none', () => {
             deepStrictEqual(backgroundImageParse(context, 'none'), []);
             expect(context.cache.addImage).not.toHaveBeenCalled();

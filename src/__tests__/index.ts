@@ -36,6 +36,31 @@ describe('html2canvas', () => {
         }
     } as unknown as HTMLElement;
 
+    it('rejects missing input asynchronously like other render failures', async () => {
+        const promise = html2canvas(null as unknown as HTMLElement);
+        expect(promise).toBeInstanceOf(Promise);
+        await expect(promise).rejects.toThrow('document');
+    });
+
+    it('honours cancellation from the first progress event before cloning', async () => {
+        const controller = new AbortController();
+        const mount = vi.spyOn(DocumentCloner.prototype, 'toIFrame');
+        await expect(
+            html2canvas(element, { signal: controller.signal, onProgress: () => controller.abort() })
+        ).rejects.toMatchObject({ name: 'AbortError' });
+        expect(mount).not.toHaveBeenCalled();
+        mount.mockRestore();
+    });
+
+    it('coerces numeric inputs on a copy and rejects invalid crop offsets', async () => {
+        const opts = Object.freeze({ maxCacheSize: '3', x: '-7', width: '40' }) as unknown as Parameters<
+            typeof html2canvas
+        >[1];
+        await html2canvas(element, opts);
+        expect(opts?.maxCacheSize).toBe('3');
+        await expect(html2canvas(element, { y: Infinity })).rejects.toThrow('y must be a finite number');
+    });
+
     it('should render with an element', async () => {
         DocumentCloner.destroy = vi.fn().mockReturnValue(true);
         await html2canvas(element);

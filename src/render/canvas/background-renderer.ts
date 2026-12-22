@@ -10,32 +10,27 @@
  */
 
 import { Context } from '../../core/context';
+import { Bounds } from '../../css/layout/bounds';
 import { at } from '../../core/util';
 import { ElementContainer } from '../../dom/element-container';
 import { Path } from '../path';
-import {
-    CSSImageType,
-    CSSConicGradientImage,
-    CSSLinearGradientImage,
-    CSSRadialGradientImage,
-    CSSURLImage,
-    isConicGradient,
-    isLinearGradient,
-    isRadialGradient,
-    isRepeatingConicGradient,
-    isRepeatingLinearGradient,
-    isRepeatingRadialGradient
-} from '../../css/types/image';
+import { CSSImageType, CSSGradientImage, CSSURLImage, isGradient } from '../../css/types/image';
 import { calculateBackgroundRendering, getBackgroundValueForIndex } from '../background';
-import { calculateGradientDirection, calculateRadius, processColorStops } from '../../css/types/functions/gradient';
-import { FIFTY_PERCENT, getAbsoluteValue } from '../../css/types/length-percentage';
-import { asString } from '../../css/types/color-utilities';
+import { asString, isTransparent } from '../../css/types/color-utilities';
 import { IMAGE_RENDERING } from '../../css/property-descriptors/image-rendering';
 import { BACKGROUND_REPEAT } from '../../css/property-descriptors/background-repeat';
 import { createCanvasPath } from './canvas-path';
-import { rasterizeRadialGradient, stackRepeatingStops } from './gradient-rasterizer';
+import { BACKGROUND_CLIP } from '../../css/property-descriptors/background-clip';
+import { BoundCurves, calculateBorderBoxPath, calculateContentBoxPath, calculatePaddingBoxPath } from '../bound-curves';
+import { MAX_SURFACE_PIXELS, reserveSurface, SurfaceBudget } from './surface-bounds';
+import { releaseSurface } from './filter-surface';
+import { isSolidGradient, paintGradient } from './gradient-rasterizer';
 import { LRUMap } from '../../core/lru-map';
 import { PATTERN_CACHE_MAX } from '../../core/constants';
+import { createTilePattern, hasTileSize, imageTileScale, repeatMode } from './tile-pattern';
+
+// A full cache should retain at most one surface budget of tile pixels.
+const MAX_CACHED_TILE_PIXELS = MAX_SURFACE_PIXELS / PATTERN_CACHE_MAX;
 
 /**
  * Dependencies required for BackgroundRenderer
@@ -61,6 +56,7 @@ export class BackgroundRenderer {
     private readonly ctx: CanvasRenderingContext2D;
     private readonly context: Context;
     private readonly canvas: HTMLCanvasElement;
+    private readonly scale: number;
 
     /**
      * Instance-level LRU cache for background-image patterns.
@@ -74,54 +70,108 @@ export class BackgroundRenderer {
         this.ctx = deps.ctx;
         this.context = deps.context;
         this.canvas = deps.canvas;
+        this.scale = deps.options.scale;
     }
 
-    /**
-     * Render background images for a container
-     * Supports URL images, linear gradients, and radial gradients
-     *
-     * @param container - Element container with background styles
-     */
-    async renderBackgroundImage(container: ElementContainer): Promise<void> {
-        let index = container.styles.backgroundImage.length - 1;
-        const blendModes = container.styles.backgroundBlendMode;
-        let layerCount = 0;
+    async renderBackground(container: ElementContainer, curves: BoundCurves, budget: SurfaceBudget): Promise<void> {
+        const { styles, bounds } = container;
+        const hasBlend =
+            styles.backgroundImage.length > 0 &&
+            (styles.backgroundImage.length > 1 || !isTransparent(styles.backgroundColor)) &&
+            styles.backgroundBlendMode.some((mode) => mode !== 'normal');
+        if (!hasBlend) return this.paintBackground(container, curves);
 
-        for (const backgroundImage of container.styles.backgroundImage.slice(0).reverse()) {
-            // Save context and apply blend mode for non-first layers
-            if (layerCount > 0) {
-                const blendMode = blendModes[layerCount] ?? blendModes[0] ?? 'normal';
-                if (blendMode !== 'normal') {
-                    this.ctx.save();
-                    this.ctx.globalCompositeOperation = blendMode as GlobalCompositeOperation;
+        // Background layers blend only with this element's other layers and
+        // colour. The page behind transparent regions must stay out of the mix.
+        const scale = this.scale;
+        const width = Math.ceil(bounds.width * scale);
+        const height = Math.ceil(bounds.height * scale);
+        const reserved = reserveSurface(budget, width, height);
+        if (reserved) {
+            let canvas: HTMLCanvasElement | undefined;
+            try {
+                canvas = this.canvas.ownerDocument.createElement('canvas');
+                canvas.width = width;
+                canvas.height = height;
+                const ctx = canvas.getContext('2d');
+                if (ctx) {
+                    ctx.scale(scale, scale);
+                    ctx.translate(-bounds.left, -bounds.top);
+                    ctx.imageSmoothingEnabled = this.ctx.imageSmoothingEnabled;
+                    ctx.imageSmoothingQuality = this.ctx.imageSmoothingQuality;
+                    const renderer = new BackgroundRenderer({
+                        ctx,
+                        canvas,
+                        context: this.context,
+                        options: { width, height, scale }
+                    });
+                    await renderer.paintBackground(container, curves);
+                    this.ctx.drawImage(canvas, bounds.left, bounds.top, width / scale, height / scale);
+                    return;
+                }
+            } finally {
+                if (canvas) releaseSurface(canvas);
+                budget.pixels -= reserved;
+            }
+        }
+        // Keep the background visible when an isolated surface is unavailable.
+        await this.paintBackground(container, curves, false);
+    }
+
+    private async paintBackground(container: ElementContainer, curves: BoundCurves, blend = true): Promise<void> {
+        const { backgroundImage, backgroundClip, backgroundColor } = container.styles;
+        const separateClips = backgroundImage.length > 1 && backgroundClip.length > 1;
+        const colorClip = getBackgroundValueForIndex(backgroundClip, Math.max(0, backgroundImage.length - 1));
+        this.ctx.save();
+        try {
+            // Most elements have a single clip shared by the colour and all images.
+            if (!separateClips || !isTransparent(backgroundColor)) {
+                this.path(calculateBackgroundCurvedPaintingArea(colorClip, curves));
+                if (!separateClips) this.ctx.clip();
+                if (!isTransparent(backgroundColor)) {
+                    this.ctx.fillStyle = asString(backgroundColor);
+                    this.ctx.fill();
                 }
             }
-
-            if (backgroundImage.type === CSSImageType.URL) {
-                await this.renderBackgroundURLImage(container, backgroundImage as CSSURLImage, index);
-            } else if (isLinearGradient(backgroundImage)) {
-                this.renderLinearGradient(container, backgroundImage, index);
-            } else if (isRepeatingLinearGradient(backgroundImage)) {
-                this.renderRepeatingLinearGradient(container, backgroundImage, index);
-            } else if (isRadialGradient(backgroundImage)) {
-                this.renderRadialGradient(container, backgroundImage, index);
-            } else if (isRepeatingRadialGradient(backgroundImage)) {
-                this.renderRepeatingRadialGradient(container, backgroundImage, index);
-            } else if (isConicGradient(backgroundImage)) {
-                this.renderConicGradient(container, backgroundImage, index);
-            } else if (isRepeatingConicGradient(backgroundImage)) {
-                this.renderRepeatingConicGradient(container, backgroundImage, index);
+            if (backgroundImage.length) {
+                await this.renderBackgroundImage(container, separateClips ? curves : undefined, blend);
             }
+        } finally {
+            this.ctx.restore();
+        }
+    }
 
-            if (layerCount > 0) {
-                const blendMode = blendModes[layerCount] ?? blendModes[0] ?? 'normal';
-                if (blendMode !== 'normal') {
-                    this.ctx.restore();
+    async renderBackgroundImage(container: ElementContainer, curves?: BoundCurves, blend = true): Promise<void> {
+        const {
+            backgroundImage: images,
+            backgroundBlendMode: modes,
+            backgroundClip,
+            backgroundColor
+        } = container.styles;
+        // Paint back to front, indexing every property in CSS declaration order.
+        for (let index = images.length - 1; index >= 0; index--) {
+            const backgroundImage = at(images, index);
+            if (backgroundImage.type === CSSImageType.NONE) continue;
+            const hasBackdrop = index < images.length - 1 || !isTransparent(backgroundColor);
+            const mode = blend && hasBackdrop && modes.length ? getBackgroundValueForIndex(modes, index) : 'normal';
+            const save = !!curves || mode !== 'normal';
+            if (save) this.ctx.save();
+            try {
+                if (curves) {
+                    this.path(
+                        calculateBackgroundCurvedPaintingArea(getBackgroundValueForIndex(backgroundClip, index), curves)
+                    );
+                    this.ctx.clip();
                 }
+                if (mode !== 'normal') this.ctx.globalCompositeOperation = mode;
+                if (backgroundImage.type === CSSImageType.URL) {
+                    await this.renderBackgroundURLImage(container, backgroundImage as CSSURLImage, index);
+                } else if (isGradient(backgroundImage)) {
+                    this.renderGradient(container, backgroundImage, index);
+                }
+            } finally {
+                if (save) this.ctx.restore();
             }
-
-            index--;
-            layerCount++;
         }
     }
 
@@ -146,346 +196,98 @@ export class BackgroundRenderer {
         if (image) {
             const imageWidth = isNaN(image.width) || image.width === 0 ? 1 : image.width;
             const imageHeight = isNaN(image.height) || image.height === 0 ? 1 : image.height;
+            const density = backgroundImage.resolution ?? 1;
             const [path, x, y, width, height] = calculateBackgroundRendering(container, index, [
-                imageWidth,
-                imageHeight,
+                imageWidth / density,
+                imageHeight / density,
                 imageWidth / imageHeight
             ]);
 
-            // Determine repetition mode based on CSS background-repeat
-            const repeat = getBackgroundValueForIndex(container.styles.backgroundRepeat, index);
-            const repeatMode =
-                repeat === BACKGROUND_REPEAT.NO_REPEAT
-                    ? 'no-repeat'
-                    : repeat === BACKGROUND_REPEAT.REPEAT_X
-                      ? 'repeat-x'
-                      : repeat === BACKGROUND_REPEAT.REPEAT_Y
-                        ? 'repeat-y'
-                        : 'repeat';
-
-            // Cache key: URL + resized dimensions + imageRendering + repeat mode (pattern is dependent on all four)
-            const cacheKey = `${url}|${Math.round(width)}x${Math.round(height)}|${container.styles.imageRendering}|${repeatMode}`;
-            let pattern = this.patternCache.get(cacheKey);
-
-            if (!pattern) {
-                const resized = this.resizeImage(
-                    image as HTMLImageElement,
-                    width,
-                    height,
-                    container.styles.imageRendering
-                );
-                pattern = this.ctx.createPattern(resized, repeatMode) as CanvasPattern;
-
-                this.patternCache.set(cacheKey, pattern);
-            }
-
-            this.renderRepeat(path, pattern, x, y);
-        }
-    }
-
-    /**
-     * Render a repeating linear gradient background.
-     * Renders one cycle of the gradient to a pattern canvas, then fills
-     * the background area using createPattern('repeat').
-     */
-    private renderRepeatingLinearGradient(
-        container: ElementContainer,
-        backgroundImage: CSSLinearGradientImage,
-        index: number
-    ): void {
-        const [path, x, y, width, height] = calculateBackgroundRendering(container, index, [null, null, null]);
-        const [lineLength, lx0, lx1, ly0, ly1] = calculateGradientDirection(backgroundImage.angle, width, height);
-        // calculateGradientDirection returns endpoints in background-area
-        // local coordinates; the fill happens on a context already translated
-        // to page coordinates, so shift the gradient line by the area origin.
-        const gx0 = x + lx0;
-        const gx1 = x + lx1;
-        const gy0 = y + ly0;
-        const gy1 = y + ly1;
-
-        // Draw the stripes directly on the gradient line: the one-cycle stop
-        // list is stacked k·period + s for k = 0..cycles-1 (clamped to [0,1]
-        // of the line), exactly like the repeating radial renderer. This
-        // avoids pattern tiling, whose tile must be an integer translation
-        // period of the stripe phase along both axes — impossible for most
-        // angled gradients (a 45° stripe needs irrational tile sizes), which
-        // made every tile seam drift and the stripes alias.
-        const processedStops = processColorStops(backgroundImage.stops, lineLength || 1);
-        const stacked = stackRepeatingStops(processedStops);
-
-        const gradient = this.ctx.createLinearGradient(gx0, gy0, gx1, gy1);
-        if (!stacked) {
-            // A degenerate period (all stops clamped to one point) repeats
-            // nothing — CSS renders the last colour across the whole area.
-            const lastColor = asString(at(processedStops, processedStops.length - 1).color);
-            gradient.addColorStop(0, lastColor);
-            gradient.addColorStop(1, lastColor);
-        } else {
-            stacked.forEach((s) => gradient.addColorStop(Math.min(1, Math.max(0, s.stop)), s.color));
-        }
-
-        this.path(path);
-        this.ctx.fillStyle = gradient;
-        this.ctx.fill();
-    }
-
-    /**
-     * Render a linear gradient background
-     */
-    private renderLinearGradient(
-        container: ElementContainer,
-        backgroundImage: CSSLinearGradientImage,
-        index: number
-    ): void {
-        const [path, x, y, width, height] = calculateBackgroundRendering(container, index, [null, null, null]);
-        const [lineLength, x0, x1, y0, y1] = calculateGradientDirection(backgroundImage.angle, width, height);
-
-        // Cache key: angle + dimensions + serialised colour stops
-        const cacheKey = `lg|${backgroundImage.angle}|${Math.round(width)}x${Math.round(height)}|${JSON.stringify(backgroundImage.stops)}`;
-
-        let pattern = this.patternCache.get(cacheKey);
-        if (!pattern) {
-            const ownerDocument = this.canvas.ownerDocument ?? document;
-            const canvas = ownerDocument.createElement('canvas');
-            canvas.width = width;
-            canvas.height = height;
-            const ctx = canvas.getContext('2d');
-            if (!ctx) {
-                return;
-            }
-            const gradient = ctx.createLinearGradient(x0, y0, x1, y1);
-
-            processColorStops(backgroundImage.stops, lineLength || 1).forEach((colorStop) =>
-                gradient.addColorStop(colorStop.stop, asString(colorStop.color))
-            );
-
-            ctx.fillStyle = gradient;
-            ctx.fillRect(0, 0, width, height);
-            if (width > 0 && height > 0) {
-                pattern = this.ctx.createPattern(canvas, 'repeat') as CanvasPattern;
-                this.patternCache.set(cacheKey, pattern);
-            }
-        }
-
-        if (pattern) {
-            this.renderRepeat(path, pattern, x, y);
-        }
-    }
-
-    /**
-     * Render a radial gradient background
-     */
-    private renderRadialGradient(
-        container: ElementContainer,
-        backgroundImage: CSSRadialGradientImage,
-        index: number
-    ): void {
-        const [path, left, top, width, height] = calculateBackgroundRendering(container, index, [null, null, null]);
-        const position = backgroundImage.position.length === 0 ? [FIFTY_PERCENT] : backgroundImage.position;
-        const x = getAbsoluteValue(at(position, 0), width);
-        const y = getAbsoluteValue(at(position, position.length - 1), height);
-
-        let [rx, ry] = calculateRadius(backgroundImage, x, y, width, height);
-        // Handle edge case where radial gradient size is 0
-        // Use a minimum value of 0.01 to ensure gradient is still rendered
-        if (rx === 0 || ry === 0) {
-            rx = Math.max(rx, 0.01);
-            ry = Math.max(ry, 0.01);
-        }
-        if (rx > 0 && ry > 0) {
-            // Cache key for radial gradient: position + radii + colour stops
-            const cacheKey = `rg|${Math.round(x)}x${Math.round(y)}|${Math.round(rx)}x${Math.round(ry)}|${JSON.stringify(backgroundImage.stops)}`;
-
-            // Outside the ending shape a radial gradient continues with its
-            // last colour stop; resolve it up front so the underlay paints on
-            // cache hits too.
-            const processed = processColorStops(backgroundImage.stops, rx);
-            const lastColor = asString(at(processed, processed.length - 1).color);
-
-            let pattern = this.patternCache.get(cacheKey);
-
-            if (!pattern) {
-                const ownerDocument = this.canvas.ownerDocument ?? document;
-                // The stop line length is rx (the canvas gradient radius), NOT
-                // the diameter — see rasterizeRadialGradient for the invariants.
-                const rasterized = rasterizeRadialGradient(ownerDocument, rx, ry, backgroundImage.stops, false);
-                if (!rasterized) {
-                    return;
+            if (!hasTileSize(width, height)) return;
+            const mode = repeatMode(getBackgroundValueForIndex(container.styles.backgroundRepeat, index));
+            const rendering = container.styles.imageRendering;
+            if (mode === 'no-repeat') {
+                // The enclosing background clip is already in place. Draw
+                // the full source directly at output resolution.
+                this.ctx.save();
+                try {
+                    this.configureSmoothing(this.ctx, rendering);
+                    this.ctx.drawImage(image, x, y, width, height);
+                } finally {
+                    this.ctx.restore();
                 }
-                pattern = this.ctx.createPattern(rasterized.canvas, 'no-repeat') as CanvasPattern;
-                this.patternCache.set(cacheKey, pattern);
-            }
-
-            this.path(path);
-            this.ctx.save();
-            this.ctx.clip();
-            // Paint the last colour first and lay the ellipse pattern on top.
-            this.ctx.fillStyle = lastColor;
-            this.ctx.fill();
-            this.ctx.translate(left + x - rx, top + y - ry);
-            this.ctx.fillStyle = pattern;
-            this.ctx.fillRect(0, 0, rx * 2, ry * 2);
-            this.ctx.restore();
-        }
-    }
-
-    /**
-     * Render a repeating radial gradient.
-     *
-     * Canvas radial gradients have no native repeat mode, so the stop list is
-     * stacked: with period p (the last stop position) the stops are re-added
-     * k*p + s for k = 0..ceil(radius / p) - 1, clipped to the [0, 1] gradient
-     * range. The full repeating gradient is then rasterised with the same
-     * ellipse pattern trick as the plain radial renderer.
-     */
-    private renderRepeatingRadialGradient(
-        container: ElementContainer,
-        backgroundImage: CSSRadialGradientImage,
-        index: number
-    ): void {
-        const [path, left, top, width, height] = calculateBackgroundRendering(container, index, [null, null, null]);
-        const position = backgroundImage.position.length === 0 ? [FIFTY_PERCENT] : backgroundImage.position;
-        const x = getAbsoluteValue(at(position, 0), width);
-        const y = getAbsoluteValue(at(position, position.length - 1), height);
-
-        let [rx, ry] = calculateRadius(backgroundImage, x, y, width, height);
-        if (rx === 0 || ry === 0) {
-            rx = Math.max(rx, 0.01);
-            ry = Math.max(ry, 0.01);
-        }
-        if (!(rx > 0 && ry > 0)) {
-            return;
-        }
-
-        const cacheKey = `rrg|${Math.round(x)}x${Math.round(y)}|${Math.round(rx)}x${Math.round(ry)}|${JSON.stringify(backgroundImage.stops)}`;
-        let pattern = this.patternCache.get(cacheKey);
-        if (!pattern) {
-            const ownerDocument = this.canvas.ownerDocument ?? document;
-            // Shared ellipse rasteriser: stacking + the rx stop line length
-            // and pre-scale fill coverage invariants live in one place.
-            const rasterized = rasterizeRadialGradient(ownerDocument, rx, ry, backgroundImage.stops, true);
-            if (!rasterized) {
                 return;
             }
-            pattern = this.ctx.createPattern(rasterized.canvas, 'no-repeat') as CanvasPattern;
-            this.patternCache.set(cacheKey, pattern);
-        }
-
-        if (pattern) {
-            this.path(path);
-            this.ctx.save();
-            this.ctx.clip();
-            this.ctx.translate(left + x - rx, top + y - ry);
-            this.ctx.fillStyle = pattern;
-            this.ctx.fillRect(0, 0, rx * 2, ry * 2);
-            this.ctx.restore();
+            const pattern = this.backgroundPattern(
+                container.bounds,
+                width,
+                height,
+                mode,
+                `url|${url}|${rendering}`,
+                (tile) => {
+                    this.configureSmoothing(tile, rendering);
+                    tile.drawImage(image, 0, 0, imageWidth, imageHeight, 0, 0, width, height);
+                },
+                imageTileScale(this.scale, width, height, imageWidth, imageHeight)
+            );
+            if (pattern) this.renderRepeat(path, pattern, x, y);
         }
     }
 
-    /**
-     * Render a conic gradient.
-     *
-     * Color stops are angular: percentages of the full 360° sweep, normalised
-     * by processing against a line length of 1. Canvas createConicGradient
-     * measures its start angle in the same clockwise-from-12-o'clock space as
-     * CSS `from <angle>`.
-     */
-    private renderConicGradient(
-        container: ElementContainer,
-        backgroundImage: CSSConicGradientImage,
-        index: number
-    ): void {
+    private renderGradient(container: ElementContainer, image: CSSGradientImage, index: number): void {
         const [path, left, top, width, height] = calculateBackgroundRendering(container, index, [null, null, null]);
-        const position = backgroundImage.position.length === 0 ? [FIFTY_PERCENT] : backgroundImage.position;
-        const cx = left + getAbsoluteValue(at(position, 0), width);
-        const cy = top + getAbsoluteValue(at(position, position.length - 1), height);
+        if (!hasTileSize(width, height)) return;
+        const repeat = getBackgroundValueForIndex(container.styles.backgroundRepeat, index);
+        const tiled =
+            repeat !== BACKGROUND_REPEAT.NO_REPEAT &&
+            (width < container.bounds.width ||
+                height < container.bounds.height ||
+                left !== container.bounds.left ||
+                top !== container.bounds.top);
 
-        // Canvas conic gradients start at 3 o'clock; CSS `from 0deg` starts at
-        // 12 o'clock (verified against Chrome), so shift by -90°.
-        const gradient = this.ctx.createConicGradient(backgroundImage.angle - Math.PI / 2, cx, cy);
-        // Stops arrive normalised to [0, 1]; regions beyond the last stop pad
-        // with its colour, matching canvas gradient semantics.
-        const stops = processColorStops(backgroundImage.stops, 1);
-        stops.forEach((s) => {
-            gradient.addColorStop(Math.min(1, Math.max(0, s.stop)), asString(s.color));
-        });
-
-        this.path(path);
-        this.ctx.save();
-        this.ctx.clip();
-        this.ctx.fillStyle = gradient;
-        this.ctx.fill();
-        this.ctx.restore();
-    }
-
-    /**
-     * Render a repeating conic gradient background.
-     *
-     * Canvas conic gradient stops span the full 2π sweep as [0, 1], so the
-     * one-cycle stop list is stacked k·period + s for k = 0..cycles-1 over the
-     * whole sweep — the same periodic-stop stacking the repeating linear and
-     * radial renderers use along their gradient lines.
-     */
-    private renderRepeatingConicGradient(
-        container: ElementContainer,
-        backgroundImage: CSSConicGradientImage,
-        index: number
-    ): void {
-        const [path, left, top, width, height] = calculateBackgroundRendering(container, index, [null, null, null]);
-        const position = backgroundImage.position.length === 0 ? [FIFTY_PERCENT] : backgroundImage.position;
-        const cx = left + getAbsoluteValue(at(position, 0), width);
-        const cy = top + getAbsoluteValue(at(position, position.length - 1), height);
-
-        const processedStops = processColorStops(backgroundImage.stops, 1);
-        const firstStop = at(processedStops, 0);
-        const lastStop = at(processedStops, processedStops.length - 1);
-        const period = Math.max(lastStop.stop - firstStop.stop, 0.01);
-
-        // A degenerate period (all stops clamped to one point) repeats
-        // nothing — CSS renders the last colour across the whole area.
-        if (lastStop.stop - firstStop.stop < 1e-6) {
-            const gradient = this.ctx.createConicGradient(backgroundImage.angle - Math.PI / 2, cx, cy);
-            gradient.addColorStop(0, asString(lastStop.color));
-            gradient.addColorStop(1, asString(lastStop.color));
+        // Reuse common linear gradients and tiles. A full-size radial,
+        // repeating or conic gradient can be drawn directly at output scale.
+        if (
+            isSolidGradient(image) ||
+            (!tiled &&
+                (image.type !== CSSImageType.LINEAR_GRADIENT ||
+                    width * height * this.scale * this.scale > MAX_CACHED_TILE_PIXELS))
+        ) {
             this.path(path);
-            this.ctx.save();
-            this.ctx.clip();
-            this.ctx.fillStyle = gradient;
-            this.ctx.fill();
-            this.ctx.restore();
+            paintGradient(this.ctx, image, { left, top, width, height }, true);
             return;
         }
 
-        const stops: Array<{ stop: number; color: string }> = [];
-        const cycles = Math.ceil(1 / period);
-        for (let k = 0; k < cycles; k++) {
-            for (const s of processedStops) {
-                const stop = k * period + (s.stop - firstStop.stop);
-                if (stop > 1) break;
-                stops.push({ stop, color: asString(s.color) });
-            }
-        }
-        // The band covering the sweep end extends flat to 1 (its next stop is
-        // beyond the sweep), so pad with that band's colour, matching CSS
-        // repeating behaviour at the sweep boundary.
-        const lastIncluded = at(stops, stops.length - 1);
-        if (lastIncluded && lastIncluded.stop < 1) {
-            stops.push({ stop: 1, color: lastIncluded.color });
-        }
+        const pattern = this.backgroundPattern(container.bounds, width, height, 'repeat', image, (ctx) =>
+            paintGradient(ctx, image, { left: 0, top: 0, width, height })
+        );
+        if (pattern) this.renderRepeat(path, pattern, left, top);
+    }
 
-        // Canvas conic gradients start at 3 o'clock; CSS `from 0deg` starts at
-        // 12 o'clock (verified against Chrome), so shift by -90°.
-        const gradient = this.ctx.createConicGradient(backgroundImage.angle - Math.PI / 2, cx, cy);
-        stops.forEach((s) => {
-            gradient.addColorStop(Math.min(1, Math.max(0, s.stop)), s.color);
-        });
-
-        this.path(path);
-        this.ctx.save();
-        this.ctx.clip();
-        this.ctx.fillStyle = gradient;
-        this.ctx.fill();
-        this.ctx.restore();
+    private backgroundPattern(
+        bounds: Bounds,
+        width: number,
+        height: number,
+        mode: string,
+        source: string | CSSGradientImage,
+        paint: (tile: CanvasRenderingContext2D) => void,
+        pixelRatio = Math.max(1, this.scale)
+    ): CanvasPattern | undefined {
+        // A tile spanning the entire axis only needs one resampling pass.
+        // Paint at its CSS size into a pixel-aligned bitmap. Smaller tiles
+        // retain their fractional period so the error cannot accumulate.
+        const w = width >= 1 && width >= bounds.width ? Math.round(width * pixelRatio) / pixelRatio : width;
+        const h = height >= 1 && height >= bounds.height ? Math.round(height * pixelRatio) / pixelRatio : height;
+        if (w * h * pixelRatio * pixelRatio > MAX_CACHED_TILE_PIXELS) {
+            return createTilePattern(this.ctx, this.canvas.ownerDocument, w, h, mode, paint, pixelRatio);
+        }
+        const id = typeof source === 'string' ? source : JSON.stringify(source);
+        const key = `${id}|${mode}|${width}x${height}|${w}x${h}`;
+        const cached = this.patternCache.get(key);
+        if (cached) return cached;
+        const pattern = createTilePattern(this.ctx, this.canvas.ownerDocument, w, h, mode, paint, pixelRatio);
+        if (pattern) this.patternCache.set(key, pattern);
+        return pattern;
     }
 
     /**
@@ -505,40 +307,14 @@ export class BackgroundRenderer {
         this.path(path);
         this.ctx.fillStyle = pattern;
         this.ctx.translate(offsetX, offsetY);
-        this.ctx.fill();
-        this.ctx.translate(-offsetX, -offsetY);
+        try {
+            this.ctx.fill();
+        } finally {
+            this.ctx.translate(-offsetX, -offsetY);
+        }
     }
 
-    /**
-     * Resize an image to target dimensions
-     *
-     * @param image - Source image
-     * @param width - Target width
-     * @param height - Target height
-     * @param imageRendering - CSS image-rendering property value
-     * @returns Resized canvas or original image
-     */
-    private resizeImage(
-        image: HTMLImageElement,
-        width: number,
-        height: number,
-        imageRendering: IMAGE_RENDERING
-    ): HTMLCanvasElement | HTMLImageElement {
-        // NOTE: Early-return optimisation disabled per upstream investigation
-        // (https://github.com/niklasvh/html2canvas/pull/2911).
-        // Returning the original image when dimensions match caused subtle
-        // rendering issues — a resized copy through a fresh offscreen canvas
-        // is always safer, even when width/height are unchanged.
-
-        const ownerDocument = this.canvas.ownerDocument ?? document;
-        const canvas = ownerDocument.createElement('canvas');
-        canvas.width = Math.max(1, width);
-        canvas.height = Math.max(1, height);
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-            return image;
-        }
-
+    private configureSmoothing(ctx: CanvasRenderingContext2D, imageRendering: IMAGE_RENDERING): void {
         // Apply image smoothing based on CSS image-rendering property
         if (imageRendering === IMAGE_RENDERING.PIXELATED || imageRendering === IMAGE_RENDERING.CRISP_EDGES) {
             this.context.logger.debug(`Disabling image smoothing for background image due to CSS image-rendering`);
@@ -557,9 +333,6 @@ export class BackgroundRenderer {
         if (this.ctx.imageSmoothingQuality) {
             ctx.imageSmoothingQuality = this.ctx.imageSmoothingQuality;
         }
-
-        ctx.drawImage(image, 0, 0, image.width, image.height, 0, 0, width, height);
-        return canvas;
     }
 
     /**
@@ -571,3 +344,15 @@ export class BackgroundRenderer {
         createCanvasPath(this.ctx, paths);
     }
 }
+
+const calculateBackgroundCurvedPaintingArea = (clip: BACKGROUND_CLIP, curves: BoundCurves): Path[] => {
+    switch (clip) {
+        case BACKGROUND_CLIP.BORDER_BOX:
+            return calculateBorderBoxPath(curves);
+        case BACKGROUND_CLIP.CONTENT_BOX:
+            return calculateContentBoxPath(curves);
+        case BACKGROUND_CLIP.PADDING_BOX:
+        default:
+            return calculatePaddingBoxPath(curves);
+    }
+};

@@ -10,6 +10,11 @@
 import { BorderImageSlice } from '../../css/property-descriptors/border-image-slice';
 import { BORDER_IMAGE_REPEAT, BorderImageRepeat } from '../../css/property-descriptors/border-image-repeat';
 import { Bounds } from '../../css/layout/bounds';
+import { createTilePattern, hasTileSize } from './tile-pattern';
+
+type BorderSource = HTMLImageElement | HTMLCanvasElement;
+type Sides = [number, number, number, number];
+const MAX_DIRECT_TILES = 1024;
 
 export interface BorderImageSides {
     top: number;
@@ -20,7 +25,8 @@ export interface BorderImageSides {
 
 /**
  * Resolve border-image-width to per-side pixel widths. `auto` uses the
- * corresponding border width, numbers multiply it, lengths are absolute and
+ * intrinsic slice width when available. Numbers multiply the corresponding
+ * border width, lengths are absolute and
  * percentages refer to the border image area (width for left/right, height
  * for top/bottom).
  */
@@ -32,14 +38,15 @@ export const resolveBorderImageWidths = (
         left: { kind: string; value?: number };
     } | null,
     borderWidths: [number, number, number, number],
-    area: Bounds
-): [number, number, number, number] => {
+    area: Bounds,
+    intrinsicSlices?: Sides
+): Sides => {
     const sides = width ? [width.top, width.right, width.bottom, width.left] : null;
     return [0, 1, 2, 3].map((i) => {
         const side = sides ? sides[i] : null;
         const borderWidth = borderWidths[i] ?? 0;
         if (!side) return borderWidth;
-        if (side.kind === 'auto') return borderWidth;
+        if (side.kind === 'auto') return intrinsicSlices?.[i] ?? borderWidth;
         if (side.kind === 'number') return borderWidth * (side.value ?? 1);
         if (side.kind === 'length') return side.value ?? 0;
         // percentage: left/right of the area width, top/bottom of its height
@@ -67,273 +74,195 @@ export const resolveBorderImageOutset = (
     return { top: px(0), right: px(1), bottom: px(2), left: px(3) };
 };
 
-export class BorderImageRenderer {
-    private readonly ctx: CanvasRenderingContext2D;
+interface Strip {
+    source: number;
+    extent: number;
+    target: number;
+    size: number;
+}
 
-    constructor(ctx: CanvasRenderingContext2D) {
-        this.ctx = ctx;
+const strips = (
+    length: number,
+    start: number,
+    end: number,
+    position: number,
+    size: number,
+    before: number,
+    after: number
+): Strip[] => [
+    { source: 0, extent: start, target: position, size: before },
+    { source: start, extent: length - start - end, target: position + before, size: size - before - after },
+    { source: length - end, extent: end, target: position + size - after, size: after }
+];
+
+interface Tiles {
+    size: number;
+    step: number;
+    offset: number;
+    count: number;
+}
+
+// CSS Backgrounds §5.6 positions a whole repeat tile at the centre, while
+// space distributes the remainder on both ends and between whole tiles.
+const tiles = (mode: BORDER_IMAGE_REPEAT, size: number, span: number): Tiles => {
+    switch (mode) {
+        case BORDER_IMAGE_REPEAT.ROUND: {
+            const count = Math.max(1, Math.round(span / size));
+            return { size: span / count, step: span / count, offset: 0, count };
+        }
+        case BORDER_IMAGE_REPEAT.SPACE: {
+            const count = Math.floor(span / size);
+            const gap = (span - count * size) / (count + 1);
+            return { size, step: size + gap, offset: gap, count };
+        }
+        case BORDER_IMAGE_REPEAT.REPEAT: {
+            const middle = (span - size) / 2;
+            const offset = middle - Math.max(0, Math.ceil(middle / size)) * size;
+            return { size, step: size, offset, count: Math.ceil((span - offset) / size) };
+        }
+        default:
+            return { size: span, step: span, offset: 0, count: 1 };
     }
+};
+
+const fit = (width: number, slice: number) => (width > 0 && slice > 0 ? width / slice : 0);
+
+export class BorderImageRenderer {
+    constructor(private readonly ctx: CanvasRenderingContext2D) {}
 
     renderBorderImage(
-        bounds: Bounds,
-        image: HTMLImageElement,
+        area: Bounds,
+        image: BorderSource,
         slice: BorderImageSlice,
         repeat: BorderImageRepeat,
         borderTopWidth: number,
         borderRightWidth: number,
         borderBottomWidth: number,
         borderLeftWidth: number,
-        outset: BorderImageSides = { top: 0, right: 0, bottom: 0, left: 0 }
+        width: Parameters<typeof resolveBorderImageWidths>[0] = null
     ): void {
-        // The border image area starts at the border box and grows outwards
-        // by the outset amounts.
-        bounds = bounds.add(-outset.left, -outset.top, outset.left + outset.right, outset.top + outset.bottom);
-        const imgW = image.naturalWidth || image.width;
-        const imgH = image.naturalHeight || image.height;
-        if (imgW <= 0 || imgH <= 0) {
-            return;
-        }
-
-        // Calculate source slice positions in image pixel space
-        const sT = Math.min(slice.unit === 'percent' ? (slice.top / 100) * imgH : Math.min(slice.top, imgH), imgH);
-        const sR = Math.min(slice.unit === 'percent' ? (slice.right / 100) * imgW : Math.min(slice.right, imgW), imgW);
-        const sB = Math.min(
-            slice.unit === 'percent' ? (slice.bottom / 100) * imgH : Math.min(slice.bottom, imgH),
-            imgH
-        );
-        const sL = Math.min(slice.unit === 'percent' ? (slice.left / 100) * imgW : Math.min(slice.left, imgW), imgW);
-
-        const { left, top, width, height } = bounds;
-        if (width <= 0 || height <= 0) {
-            return;
-        }
-
-        // Clamp border widths to available box dimensions
-        const dT = Math.min(borderTopWidth, height);
-        const dR = Math.min(borderRightWidth, width);
-        const dB = Math.min(borderBottomWidth, height - dT);
-        const dL = Math.min(borderLeftWidth, width - dR);
-
-        // Draw corners
-        this.drawRegion(image, 0, 0, sL, sT, left, top, dL, dT);
-        this.drawRegion(image, imgW - sR, 0, sR, sT, left + width - dR, top, dR, dT);
-        this.drawRegion(image, imgW - sR, imgH - sB, sR, sB, left + width - dR, top + height - dB, dR, dB);
-        this.drawRegion(image, 0, imgH - sB, sL, sB, left, top + height - dB, dL, dB);
-
-        // Draw edges. Tiling direction follows the edge identity (top/bottom
-        // tile horizontally, left/right vertically) — the repeat keywords in
-        // the edges array already encode that axis. Deriving the direction
-        // from the destination aspect ratio mis-tiles narrow tall boxes,
-        // whose top/bottom edges are taller than they are wide.
-        const edges: Array<{
-            sx: number;
-            sy: number;
-            sw: number;
-            sh: number;
-            dx: number;
-            dy: number;
-            dw: number;
-            dh: number;
-            repeat: BORDER_IMAGE_REPEAT;
-            horizontal: boolean;
-        }> = [
-            {
-                sx: sL,
-                sy: 0,
-                sw: imgW - sL - sR,
-                sh: sT,
-                dx: left + dL,
-                dy: top,
-                dw: width - dL - dR,
-                dh: dT,
-                repeat: repeat.horizontal,
-                horizontal: true
-            },
-            {
-                sx: imgW - sR,
-                sy: sT,
-                sw: sR,
-                sh: imgH - sT - sB,
-                dx: left + width - dR,
-                dy: top + dT,
-                dw: dR,
-                dh: height - dT - dB,
-                repeat: repeat.vertical,
-                horizontal: false
-            },
-            {
-                sx: sL,
-                sy: imgH - sB,
-                sw: imgW - sL - sR,
-                sh: sB,
-                dx: left + dL,
-                dy: top + height - dB,
-                dw: width - dL - dR,
-                dh: dB,
-                repeat: repeat.horizontal,
-                horizontal: true
-            },
-            {
-                sx: 0,
-                sy: sT,
-                sw: sL,
-                sh: imgH - sT - sB,
-                dx: left,
-                dy: top + dT,
-                dw: dL,
-                dh: height - dT - dB,
-                repeat: repeat.vertical,
-                horizontal: false
-            }
+        if (!hasTileSize(area.width, area.height)) return;
+        // A generated gradient can have a reduced backing store. Resolve
+        // slice numbers in its original coordinate space before sampling it.
+        const intrinsic = 'naturalWidth' in image;
+        const w = intrinsic ? image.naturalWidth || image.width : Math.ceil(area.width);
+        const h = intrinsic ? image.naturalHeight || image.height : Math.ceil(area.height);
+        if (!hasTileSize(w, h)) return;
+        const cut = (side: number, length: number, index: number) =>
+            Math.min(length, (slice.units?.[index] ?? slice.unit) === 'percent' ? (side * length) / 100 : side);
+        const slices: Sides = [
+            cut(slice.top, h, 0),
+            cut(slice.right, w, 1),
+            cut(slice.bottom, h, 2),
+            cut(slice.left, w, 3)
         ];
+        const [sT, sR, sB, sL] = slices;
+        const widths = resolveBorderImageWidths(
+            width,
+            [borderTopWidth, borderRightWidth, borderBottomWidth, borderLeftWidth],
+            area,
+            intrinsic ? slices : undefined
+        );
+        const [top, right, bottom, left] = widths;
+        // Opposing widths that overlap are reduced proportionally on all sides.
+        const ratio = Math.min(1, area.width / (left + right), area.height / (top + bottom));
+        const dT = top * ratio,
+            dR = right * ratio,
+            dB = bottom * ratio,
+            dL = left * ratio;
+        const columns = strips(w, sL, sR, area.left, area.width, dL, dR);
+        const rows = strips(h, sT, sB, area.top, area.height, dT, dB);
+        const scaleX = intrinsic ? 1 : image.width / w;
+        const scaleY = intrinsic ? 1 : image.height / h;
 
-        for (const edge of edges) {
-            if (edge.sw <= 0 || edge.sh <= 0 || edge.dw <= 0 || edge.dh <= 0) continue;
-
-            if (edge.repeat === BORDER_IMAGE_REPEAT.STRETCH) {
-                this.ctx.drawImage(image, edge.sx, edge.sy, edge.sw, edge.sh, edge.dx, edge.dy, edge.dw, edge.dh);
-            } else if (edge.repeat === BORDER_IMAGE_REPEAT.REPEAT || edge.repeat === BORDER_IMAGE_REPEAT.ROUND) {
-                this.drawRepeatedEdge(image, edge, edge.horizontal, edge.repeat === BORDER_IMAGE_REPEAT.ROUND);
+        // Scale each edge to its thickness first. The middle takes its
+        // horizontal scale from the top edge and its vertical scale from
+        // the left, falling back to their opposite edges if necessary.
+        for (const [row, y] of rows.entries()) {
+            if (y.extent <= 0 || y.size <= 0) continue;
+            for (const [col, x] of columns.entries()) {
+                if (x.extent <= 0 || x.size <= 0 || (row === 1 && col === 1 && !slice.fill)) continue;
+                const xScale = row === 1 ? fit(dT, sT) || fit(dB, sB) || 1 : y.size / y.extent;
+                const yScale = col === 1 ? fit(dL, sL) || fit(dR, sR) || 1 : x.size / x.extent;
+                const horizontal = tiles(
+                    col === 1 ? repeat.horizontal : BORDER_IMAGE_REPEAT.STRETCH,
+                    x.extent * xScale,
+                    x.size
+                );
+                const vertical = tiles(
+                    row === 1 ? repeat.vertical : BORDER_IMAGE_REPEAT.STRETCH,
+                    y.extent * yScale,
+                    y.size
+                );
+                this.drawRegion(image, x, y, horizontal, vertical, scaleX, scaleY);
             }
-        }
-
-        // Draw center if fill is specified. border-image-repeat applies to
-        // the center region too, so stretch/tile each axis per its keyword.
-        if (slice.fill) {
-            this.drawCenterRegion(
-                image,
-                { sx: sL, sy: sT, sw: imgW - sL - sR, sh: imgH - sT - sB },
-                { dx: left + dL, dy: top + dT, dw: width - dL - dR, dh: height - dT - dB },
-                repeat
-            );
         }
     }
 
     private drawRegion(
-        image: HTMLImageElement,
-        sx: number,
-        sy: number,
-        sw: number,
-        sh: number,
-        dx: number,
-        dy: number,
-        dw: number,
-        dh: number
+        image: BorderSource,
+        x: Strip,
+        y: Strip,
+        columns: Tiles,
+        rows: Tiles,
+        scaleX: number,
+        scaleY: number
     ): void {
-        if (sw > 0 && sh > 0 && dw > 0 && dh > 0) {
-            this.ctx.drawImage(image, sx, sy, sw, sh, dx, dy, dw, dh);
-        }
-    }
+        if (!columns.count || !rows.count || !hasTileSize(columns.step, rows.step)) return;
+        const { ctx } = this;
+        const draw = (target: CanvasRenderingContext2D, left: number, top: number) =>
+            target.drawImage(
+                image,
+                x.source * scaleX,
+                y.source * scaleY,
+                x.extent * scaleX,
+                y.extent * scaleY,
+                left,
+                top,
+                columns.size,
+                rows.size
+            );
 
-    private drawRepeatedEdge(
-        image: HTMLImageElement,
-        edge: { sx: number; sy: number; sw: number; sh: number; dx: number; dy: number; dw: number; dh: number },
-        horizontal: boolean,
-        round: boolean
-    ): void {
-        const srcLength = horizontal ? edge.sw : edge.sh;
-        const tgLength = horizontal ? edge.dw : edge.dh;
-        if (srcLength <= 0 || tgLength <= 0) return;
-
-        let tileSize: number;
-        let tileCount: number;
-
-        if (round) {
-            tileCount = Math.max(1, Math.round(tgLength / srcLength));
-            tileSize = tgLength / tileCount;
-        } else {
-            tileSize = srcLength;
-            tileCount = Math.ceil(tgLength / tileSize);
-        }
-
-        // The rect clip below crops the overflowing last tile — drawing it at
-        // full size (not squeezed to the remainder) matches how browsers
-        // render `repeat`.
-        this.ctx.save();
-        this.ctx.beginPath();
-        this.ctx.rect(edge.dx, edge.dy, edge.dw, edge.dh);
-        this.ctx.clip();
-
-        for (let i = 0; i < tileCount; i++) {
-            const offset = i * tileSize;
-
-            if (horizontal) {
-                this.ctx.drawImage(
-                    image,
-                    edge.sx,
-                    edge.sy,
-                    edge.sw,
-                    edge.sh,
-                    edge.dx + offset,
-                    edge.dy,
-                    tileSize,
-                    edge.dh
-                );
-            } else {
-                this.ctx.drawImage(
-                    image,
-                    edge.sx,
-                    edge.sy,
-                    edge.sw,
-                    edge.sh,
-                    edge.dx,
-                    edge.dy + offset,
-                    edge.dw,
-                    tileSize
-                );
-            }
-        }
-
-        this.ctx.restore();
-    }
-
-    /**
-     * Draw the center region of the border image, tiling each axis per its
-     * border-image-repeat keyword (stretch spans the whole axis, repeat
-     * tiles at source size with the overflow cropped, round scales the tile
-     * to divide the axis evenly).
-     */
-    private drawCenterRegion(
-        image: HTMLImageElement,
-        src: { sx: number; sy: number; sw: number; sh: number },
-        dst: { dx: number; dy: number; dw: number; dh: number },
-        repeat: BorderImageRepeat
-    ): void {
-        if (src.sw <= 0 || src.sh <= 0 || dst.dw <= 0 || dst.dh <= 0) {
+        if (columns.size === x.size && rows.size === y.size) {
+            draw(ctx, x.target, y.target);
             return;
         }
-        const axis = (mode: BORDER_IMAGE_REPEAT, srcLen: number, dstLen: number): { size: number; count: number } => {
-            if (mode === BORDER_IMAGE_REPEAT.STRETCH) {
-                return { size: dstLen, count: 1 };
-            }
-            if (mode === BORDER_IMAGE_REPEAT.ROUND) {
-                const count = Math.max(1, Math.round(dstLen / srcLen));
-                return { size: dstLen / count, count };
-            }
-            return { size: srcLen, count: Math.max(1, Math.ceil(dstLen / srcLen)) };
-        };
-        const columns = axis(repeat.horizontal, src.sw, dst.dw);
-        const rows = axis(repeat.vertical, src.sh, dst.dh);
 
-        this.ctx.save();
-        this.ctx.beginPath();
-        this.ctx.rect(dst.dx, dst.dy, dst.dw, dst.dh);
-        this.ctx.clip();
-        for (let row = 0; row < rows.count; row++) {
-            for (let column = 0; column < columns.count; column++) {
-                this.ctx.drawImage(
-                    image,
-                    src.sx,
-                    src.sy,
-                    src.sw,
-                    src.sh,
-                    dst.dx + column * columns.size,
-                    dst.dy + row * rows.size,
-                    columns.size,
-                    rows.size
+        ctx.save();
+        try {
+            ctx.beginPath();
+            ctx.rect(x.target, y.target, x.size, y.size);
+            ctx.clip();
+            const left = x.target + columns.offset;
+            const top = y.target + rows.offset;
+            // Near-touching slices can yield millions of subpixel tiles.
+            // Paint their period once instead of looping over the whole box.
+            if (columns.count * rows.count > MAX_DIRECT_TILES) {
+                const pattern = createTilePattern(
+                    ctx,
+                    ctx.canvas.ownerDocument,
+                    columns.step,
+                    rows.step,
+                    'repeat',
+                    (tile) => {
+                        tile.imageSmoothingEnabled = ctx.imageSmoothingEnabled;
+                        draw(tile, 0, 0);
+                    }
                 );
+                if (pattern) {
+                    ctx.translate(left, top);
+                    ctx.fillStyle = pattern;
+                    ctx.fillRect(-columns.offset, -rows.offset, x.size, y.size);
+                }
+                return;
             }
+            for (let row = 0; row < rows.count; row++) {
+                for (let col = 0; col < columns.count; col++) {
+                    draw(ctx, left + col * columns.step, top + row * rows.step);
+                }
+            }
+        } finally {
+            ctx.restore();
         }
-        this.ctx.restore();
     }
 }

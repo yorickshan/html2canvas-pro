@@ -96,7 +96,7 @@ export type Options = CloneOptions &
          * `progress` is a coarse 0–100 estimate. Milestones:
          *   clone 10 (cloning starts), clone 30 (cloned document ready),
          *   parse 50 (style/DOM parse done),
-         *   preload 50–60 (image fetching; one event per settled batch),
+         *   preload 50–60 (start, every ten settled URLs and completion),
          *   layout 60 (bounds + images ready),
          *   render 90 (canvas painted), render 100 (cleanup done).
          * Callback exceptions are caught and logged, never fatal.

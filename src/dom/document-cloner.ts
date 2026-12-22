@@ -46,6 +46,7 @@ export interface WindowOptions {
 
 export type CloneConfigurations = CloneOptions & {
     inlineImages: boolean;
+    imageTimeout?: number;
     copyStyles: boolean;
     cspNonce?: string;
     /** Aborting rejects the iframe mount instead of waiting out readiness windows. */
@@ -82,6 +83,7 @@ export class DocumentCloner {
     private readonly counters: CounterState;
     private readonly pseudoContents: PseudoContentResolver;
     private readonly slotCloner: SlotCloner;
+    private readonly svgUseTargets = new WeakSet<Element>();
 
     constructor(
         private readonly context: Context,
@@ -113,9 +115,22 @@ export class DocumentCloner {
             }
         }
 
+        // A symbol can precede its first <use> or live in a separate SVG
+        // sprite. Identify references before walking the source tree.
+        this.collectSVGUses(element.ownerDocument);
         this.documentElement = this.cloneNode(element.ownerDocument.documentElement, false) as HTMLElement;
         this.appendDocumentAdoptedStyles(element.ownerDocument);
         this.appendPseudoHideStyles();
+    }
+
+    private collectSVGUses(root: Document | ShadowRoot): void {
+        for (const use of root.querySelectorAll('use')) {
+            const href = use.getAttribute('href') ?? use.getAttribute('xlink:href');
+            if (href?.startsWith('#')) {
+                const target = root.getElementById(href.slice(1));
+                if (target) this.svgUseTargets.add(target);
+            }
+        }
     }
 
     /**
@@ -170,6 +185,7 @@ export class DocumentCloner {
             scrolledElements: this.scrolledElements,
             onclone: this.options.onclone,
             container: this.options.iframeContainer,
+            imageTimeout: this.options.imageTimeout,
             signal: this.options.signal
         });
     }
@@ -189,15 +205,10 @@ export class DocumentCloner {
         }
 
         const clone = node.cloneNode(false) as T;
-        if (isImageElement(clone)) {
-            if (isImageElement(node) && node.currentSrc && node.currentSrc !== node.src) {
-                clone.src = node.currentSrc;
-                clone.srcset = '';
-            }
-
-            if (clone.loading === 'lazy') {
-                clone.loading = 'eager';
-            }
+        // Keep srcset and sizes. Replacing a selected 2x candidate with a
+        // plain src doubles its natural CSS dimensions and changes layout.
+        if (isImageElement(clone) && clone.loading === 'lazy') {
+            clone.loading = 'eager';
         }
 
         if (isCustomElement(clone) && !isSVGElementNode(clone)) {
@@ -208,7 +219,7 @@ export class DocumentCloner {
     }
 
     createCustomElementClone(originalNode: HTMLElement, clonedNode: HTMLElement): HTMLElement {
-        const clone = document.createElement('div');
+        const clone = originalNode.ownerDocument.createElement('div');
         clone.className = clonedNode.className;
         copyCSSStyles(clonedNode.style, clone);
 
@@ -249,20 +260,12 @@ export class DocumentCloner {
     }
 
     createStyleClone(node: HTMLStyleElement): HTMLStyleElement {
+        const style = node.cloneNode(false) as HTMLStyleElement;
+        if (this.options.cspNonce) style.nonce = this.options.cspNonce;
         try {
-            const sheet = node.sheet as CSSStyleSheet | undefined;
-            if (sheet && sheet.cssRules) {
-                const css: string = [].slice.call(sheet.cssRules, 0).reduce((css: string, rule: CSSRule) => {
-                    if (rule && typeof rule.cssText === 'string') {
-                        return css + rule.cssText;
-                    }
-                    return css;
-                }, '');
-                const style = node.cloneNode(false) as HTMLStyleElement;
-                style.textContent = css;
-                if (this.options.cspNonce) {
-                    style.nonce = this.options.cspNonce;
-                }
+            const rules = node.sheet?.cssRules;
+            if (rules) {
+                style.textContent = Array.from(rules, (rule) => rule.cssText).join('\n');
                 return style;
             }
         } catch (e) {
@@ -272,11 +275,8 @@ export class DocumentCloner {
                 throw e;
             }
         }
-        const cloned = node.cloneNode(false) as HTMLStyleElement;
-        if (this.options.cspNonce) {
-            cloned.nonce = this.options.cspNonce;
-        }
-        return cloned;
+        style.textContent = node.textContent;
+        return style;
     }
 
     createCanvasClone(canvas: HTMLCanvasElement): HTMLImageElement | HTMLCanvasElement {
@@ -373,6 +373,8 @@ export class DocumentCloner {
         const window = node.ownerDocument.defaultView;
 
         if (window && isElementNode(node) && (isHTMLElementNode(node) || isSVGElementNode(node))) {
+            if (node.shadowRoot) this.collectSVGUses(node.shadowRoot);
+            if (node.parentElement && this.svgUseTargets.has(node.parentElement)) this.svgUseTargets.add(node);
             const clone = this.createElementClone(node);
             clone.style.transitionProperty = 'none';
 
@@ -405,7 +407,9 @@ export class DocumentCloner {
                 copyStyles = true;
             }
 
-            if (!isVideoElement(node)) {
+            // createStyleClone already serialized the live CSSOM. Appending the
+            // original text again duplicates rules and revives deleted styles.
+            if (!isVideoElement(node) && !isStyleElement(node)) {
                 this.cloneChildNodes(node, clone, copyStyles);
             }
 
@@ -436,7 +440,11 @@ export class DocumentCloner {
                 // rendering reads are inlined. The outer <svg>'s own box
                 // (layout, background, border) is laid out and painted from
                 // the clone document like any HTML element.
-                copySVGStyles(style, clone);
+                const parent =
+                    node.parentElement && this.svgUseTargets.has(node)
+                        ? window.getComputedStyle(node.parentElement)
+                        : undefined;
+                copySVGStyles(style, clone, parent);
             }
 
             if (node.scrollTop !== 0 || node.scrollLeft !== 0) {

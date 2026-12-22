@@ -1,30 +1,9 @@
-import { CSSValue, isIdentToken, parseFunctionArgs } from '../../syntax/parser';
-import { FLAG_INTEGER, TokenType } from '../../syntax/tokenizer';
+import { CSSValue, isIdentToken } from '../../syntax/parser';
 import { CSSConicGradientImage, CSSImageType, UnprocessedGradientColorStop } from '../image';
-import { parseColorStop } from './gradient';
+import { appendColorStop, parseGradientArgs, parseGradientPosition } from './gradient';
 import { angle, isAngle } from '../angle';
-import {
-    FIFTY_PERCENT,
-    HUNDRED_PERCENT,
-    isLengthPercentage,
-    LengthPercentage,
-    ZERO_LENGTH
-} from '../length-percentage';
+import { LengthPercentage } from '../length-percentage';
 import { Context } from '../../../core/context';
-
-/**
- * Conic stops are positioned by <angle-percentage>. Angles become the matching
- * percentage of the full turn, which is how the renderers resolve stops.
- */
-const parseConicColorStop = (context: Context, args: CSSValue[]): UnprocessedGradientColorStop => {
-    const colorStop = parseColorStop(context, args);
-    const position = args[1];
-    if (!position || !isAngle(position)) {
-        return colorStop;
-    }
-    const turns = angle.parse(context, position) / (Math.PI * 2);
-    return { ...colorStop, stop: { type: TokenType.PERCENTAGE_TOKEN, number: turns * 100, flags: FLAG_INTEGER } };
-};
 
 /**
  * conic-gradient( [ from <angle> ]? [ at <position> ]?, <color-stop-list> )
@@ -35,59 +14,27 @@ const parseConicColorStop = (context: Context, args: CSSValue[]): UnprocessedGra
  */
 export const conicGradient = (context: Context, tokens: CSSValue[]): CSSConicGradientImage => {
     let fromAngle = 0;
-    const position: LengthPercentage[] = [];
+    let position: LengthPercentage[] = [];
     const stops: UnprocessedGradientColorStop[] = [];
-
-    const args = parseFunctionArgs(tokens);
+    const { args, interpolation } = parseGradientArgs(tokens);
     args.forEach((arg, i) => {
-        let isColorStop = true;
-        if (i === 0) {
-            let afterFrom = false;
-            let afterAt = false;
-            // The reduce result tracks whether the group ended as a plain
-            // color stop: clause keywords and their values consume tokens and
-            // keep the accumulator false, so `at top` is never parsed as one.
-            isColorStop = arg.reduce((acc, token) => {
-                if (isIdentToken(token)) {
-                    switch (token.value) {
-                        case 'from':
-                            afterFrom = true;
-                            afterAt = false;
-                            return false;
-                        case 'at':
-                            afterFrom = false;
-                            afterAt = true;
-                            return false;
-                        case 'center':
-                            position.push(FIFTY_PERCENT);
-                            return acc;
-                        case 'top':
-                        case 'left':
-                            position.push(ZERO_LENGTH);
-                            return acc;
-                        case 'right':
-                        case 'bottom':
-                            position.push(HUNDRED_PERCENT);
-                            return acc;
-                    }
-                }
-                if (afterFrom) {
-                    fromAngle = angle.parse(context, token);
-                    return false;
-                }
-                if (afterAt && isLengthPercentage(token)) {
-                    position.push(token);
-                    return acc;
-                }
-                return acc;
-            }, true);
+        const first = arg[0];
+        if (!first) return;
+        if (i === 0 && isIdentToken(first) && (first.value === 'at' || first.value === 'from')) {
+            for (let j = 0; j < arg.length; j++) {
+                const token = arg[j]!;
+                if (!isIdentToken(token)) continue;
+                const next = arg[j + 1];
+                if (token.value === 'from' && next && isAngle(next)) fromAngle = angle.parse(context, next);
+                if (token.value === 'at') position = parseGradientPosition(arg.slice(j + 1));
+            }
+            return;
         }
-        if (isColorStop && arg.length > 0) {
-            stops.push(parseConicColorStop(context, arg));
-        }
+        appendColorStop(context, stops, arg, true);
     });
 
     return {
+        ...(interpolation && { interpolation }),
         type: CSSImageType.CONIC_GRADIENT,
         angle: fromAngle,
         position,

@@ -1,3 +1,4 @@
+import type { Logger } from '../logger';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { PerformanceMonitor } from '../performance-monitor';
 
@@ -93,6 +94,49 @@ describe('PerformanceMonitor', () => {
 
     it('end without start returns undefined', () => {
         expect(monitor.end('never_started')).toBeUndefined();
+    });
+
+    it('ends failed synchronous and asynchronous measurements and rethrows', async () => {
+        const failure = new Error('measurement failure');
+        expect(() =>
+            monitor.measure('sync', () => {
+                throw failure;
+            })
+        ).toThrow(failure);
+        await expect(
+            monitor.measureAsync('async', async () => {
+                throw failure;
+            })
+        ).rejects.toBe(failure);
+        await expect(monitor.measureAsync('success', async () => 42)).resolves.toBe(42);
+        expect(monitor.getActiveMetrics()).toEqual([]);
+        expect(monitor.getMetrics().map((metric) => metric.name)).toEqual(['sync', 'async', 'success']);
+    });
+
+    it('logs phase timings in descending order with the wall-clock fallback', () => {
+        const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
+        const now = vi.spyOn(Date, 'now');
+        vi.stubGlobal('performance', undefined);
+        try {
+            const timed = new PerformanceMonitor(logger as unknown as Logger);
+            timed.logSummary();
+            expect(logger.info).not.toHaveBeenCalled();
+            now.mockReturnValue(5);
+            timed.start('first');
+            now.mockReturnValue(7);
+            timed.end('first');
+            timed.start('second');
+            now.mockReturnValue(15);
+            timed.end('second');
+            timed.logSummary();
+            expect(logger.info.mock.calls[0]?.[0]).toContain('10.00ms');
+            expect(logger.info.mock.calls[1]?.[0]).toContain('second');
+            expect(logger.info.mock.calls[2]?.[0]).toContain('first');
+            expect(timed.getMetrics().map((metric) => metric.name)).toEqual(['first', 'second']);
+        } finally {
+            vi.unstubAllGlobals();
+            now.mockRestore();
+        }
     });
 
     it('measure sync function', () => {

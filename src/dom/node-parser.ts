@@ -30,6 +30,7 @@ import {
 import { contains } from '../core/bitwise';
 import { ISOLATION } from '../css/property-descriptors/isolation';
 import { WILL_CHANGE } from '../css/property-descriptors/will-change';
+import { CLIP_PATH_TYPE } from '../css/property-descriptors/clip-path';
 import { CONTAIN } from '../css/property-descriptors/contain';
 import { DISPLAY } from '../css/property-descriptors/display';
 import { MIX_BLEND_MODE } from '../css/property-descriptors/mix-blend-mode';
@@ -133,6 +134,9 @@ const parseChildNode = (
                 } else if (!isTextareaElement(childNode) && !isSVGElement(childNode) && !isSelectElement(childNode)) {
                     parseNodeTree(context, childNode, container, root, childZoom, options);
                 }
+            } else {
+                // Pruned nodes are never reached by the root cleanup.
+                container.restoreTree();
             }
         }
     }
@@ -189,10 +193,15 @@ export const parseTree = (
 ): ElementContainer => {
     const container = createContainer(context, element, options);
     container.createsRealStackingContext = true;
-    if (container.styles.isSubtreeVisible()) {
-        parseNodeTree(context, element.shadowRoot ?? element, container, container, applyZoom(container), options);
+    try {
+        if (container.styles.isSubtreeVisible()) {
+            parseNodeTree(context, element.shadowRoot ?? element, container, container, applyZoom(container), options);
+        }
+        return container;
+    } catch (error) {
+        container.restoreTree();
+        throw error;
     }
-    return container;
 };
 
 const createsRealStackingContext = (node: Element, container: ElementContainer, root: ElementContainer): boolean => {
@@ -201,6 +210,7 @@ const createsRealStackingContext = (node: Element, container: ElementContainer, 
         container.styles.opacity < 1 ||
         Boolean(container.styles.filter) ||
         Boolean(container.styles.backdropFilter) ||
+        container.styles.clipPath.type !== CLIP_PATH_TYPE.NONE ||
         container.styles.maskImage.length > 0 ||
         Boolean(container.styles.webkitBoxReflect) ||
         container.styles.isolation === ISOLATION.ISOLATE ||

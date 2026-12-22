@@ -4,9 +4,9 @@ import {
     createIFrameContainer,
     iframeLoader,
     mountCloneInIFrame,
-    resolveTrustedTypesPolicy,
-    stylesheetsReady
+    resolveTrustedTypesPolicy
 } from '../iframe-mount';
+import { cloneResourcesReady } from '../clone-resources';
 import { IGNORE_ATTRIBUTE } from '../slot-cloner';
 import { Context } from '../../core/context';
 import { Html2CanvasConfig } from '../../config';
@@ -115,7 +115,7 @@ describe('Context.adjustWindowBounds', () => {
     });
 });
 
-describe('stylesheetsReady (issue #245)', () => {
+describe('cloneResourcesReady (issue #245)', () => {
     const makeLink = (doc: Document, attrs: Record<string, string>): HTMLLinkElement => {
         const link = doc.createElement('link');
         for (const [name, value] of Object.entries(attrs)) {
@@ -130,7 +130,7 @@ describe('stylesheetsReady (issue #245)', () => {
         makeLink(doc, { rel: 'icon', href: 'favicon.ico' });
         makeLink(doc, { rel: 'preload', as: 'style', href: 'x.css' });
 
-        await expect(stylesheetsReady(doc)).resolves.toBeUndefined();
+        await expect(cloneResourcesReady(doc)).resolves.toBeUndefined();
     });
 
     it('resolves immediately when every stylesheet link already has a sheet', async () => {
@@ -138,7 +138,7 @@ describe('stylesheetsReady (issue #245)', () => {
         const link = makeLink(doc, { rel: 'stylesheet', href: 'applied.css' });
         Object.defineProperty(link, 'sheet', { value: {} as CSSStyleSheet });
 
-        await expect(stylesheetsReady(doc)).resolves.toBeUndefined();
+        await expect(cloneResourcesReady(doc)).resolves.toBeUndefined();
     });
 
     it('skips alternate and disabled links that may never fire load', async () => {
@@ -148,7 +148,7 @@ describe('stylesheetsReady (issue #245)', () => {
         disabled.disabled = true;
         makeLink(doc, { rel: 'stylesheet' });
 
-        await expect(stylesheetsReady(doc)).resolves.toBeUndefined();
+        await expect(cloneResourcesReady(doc)).resolves.toBeUndefined();
     });
 
     it('waits for the load event of a pending stylesheet', async () => {
@@ -156,7 +156,7 @@ describe('stylesheetsReady (issue #245)', () => {
         const link = makeLink(doc, { rel: 'stylesheet', href: 'slow.css' });
 
         let settled = false;
-        const wait = stylesheetsReady(doc).then(() => {
+        const wait = cloneResourcesReady(doc).then(() => {
             settled = true;
         });
         await new Promise((r) => setTimeout(r, 10));
@@ -170,7 +170,7 @@ describe('stylesheetsReady (issue #245)', () => {
         const doc = document.implementation.createHTMLDocument('clone');
         const link = makeLink(doc, { rel: 'stylesheet', href: 'missing.css' });
 
-        const wait = stylesheetsReady(doc);
+        const wait = cloneResourcesReady(doc);
         link.dispatchEvent(new Event('error'));
         await expect(wait).resolves.toBeUndefined();
     });
@@ -179,7 +179,7 @@ describe('stylesheetsReady (issue #245)', () => {
         const doc = document.implementation.createHTMLDocument('clone');
         const link = makeLink(doc, { rel: 'stylesheet', href: 'cached.css' });
 
-        const wait = stylesheetsReady(doc);
+        const wait = cloneResourcesReady(doc);
         await new Promise((r) => setTimeout(r, 10));
         Object.defineProperty(link, 'sheet', { value: {} as CSSStyleSheet });
         link.dispatchEvent(new Event('load'));
@@ -192,7 +192,7 @@ describe('stylesheetsReady (issue #245)', () => {
         const controller = new AbortController();
         controller.abort();
 
-        await expect(stylesheetsReady(doc, undefined, controller.signal)).resolves.toBeUndefined();
+        await expect(cloneResourcesReady(doc, { signal: controller.signal })).resolves.toBeUndefined();
     });
 
     it('waits for a sheet whose @import chain is still loading', async () => {
@@ -214,7 +214,7 @@ describe('stylesheetsReady (issue #245)', () => {
         });
 
         let settled = false;
-        const wait = stylesheetsReady(doc).then(() => {
+        const wait = cloneResourcesReady(doc).then(() => {
             settled = true;
         });
         await new Promise((r) => setTimeout(r, 120));
@@ -242,7 +242,7 @@ describe('stylesheetsReady (issue #245)', () => {
             } as unknown as CSSStyleSheet
         });
 
-        await expect(stylesheetsReady(doc)).resolves.toBeUndefined();
+        await expect(cloneResourcesReady(doc)).resolves.toBeUndefined();
     });
 
     it('collects pending links inside shadow roots', async () => {
@@ -256,7 +256,7 @@ describe('stylesheetsReady (issue #245)', () => {
         shadow.appendChild(link);
 
         let settled = false;
-        const wait = stylesheetsReady(doc).then(() => {
+        const wait = cloneResourcesReady(doc).then(() => {
             settled = true;
         });
         await new Promise((r) => setTimeout(r, 120));
@@ -271,9 +271,70 @@ describe('stylesheetsReady (issue #245)', () => {
         makeLink(doc, { rel: 'stylesheet', href: 'hangs.css' });
         const warn = vi.fn();
 
-        await expect(stylesheetsReady(doc, { warn }, undefined, 100)).resolves.toBeUndefined();
+        await expect(cloneResourcesReady(doc, { logger: { warn }, stylesheetTimeout: 100 })).resolves.toBeUndefined();
         expect(warn).toHaveBeenCalledTimes(1);
         expect(warn.mock.calls[0]?.[0]).toContain('hangs.css');
+    });
+
+    it('waits for both a nested frame and a shadow image without replacing handlers', async () => {
+        const doc = document.implementation.createHTMLDocument('clone');
+        const host = doc.createElement('div');
+        const frame = doc.createElement('iframe');
+        frame.srcdoc = '<p>nested</p>';
+        doc.body.append(host, frame);
+        const image = doc.createElement('img');
+        image.srcset = 'avatar.png 1x';
+        Object.defineProperty(image, 'complete', { value: false });
+        host.attachShadow({ mode: 'open' }).append(image);
+        const original = (image.onload = vi.fn());
+        const settled = vi.fn();
+        const waiting = cloneResourcesReady(doc).then(settled);
+        frame.dispatchEvent(new Event('load'));
+        await Promise.resolve();
+        expect(settled).not.toHaveBeenCalled();
+        image.dispatchEvent(new Event('load'));
+        await waiting;
+        expect(image.onload).toBe(original);
+        expect(original).toHaveBeenCalledOnce();
+    });
+
+    it('bounds stalled images and embeds and clears the shared timers on abort', async () => {
+        vi.useFakeTimers();
+        try {
+            const doc = document.implementation.createHTMLDocument('clone');
+            doc.body.innerHTML = '<img src="a.png"><img src="b.png"><object data="slow.pdf"></object>';
+            for (const image of doc.images) Object.defineProperty(image, 'complete', { value: false });
+            const remove = vi.spyOn(doc.images[0]!, 'removeEventListener');
+            const wait = cloneResourcesReady(doc, { imageTimeout: 100 });
+            expect(vi.getTimerCount()).toBe(2);
+            await vi.advanceTimersByTimeAsync(100);
+            await wait;
+            expect(remove).toHaveBeenCalledTimes(2);
+
+            makeLink(doc, { rel: 'stylesheet', href: 'pending.css' });
+            const controller = new AbortController();
+            const aborted = cloneResourcesReady(doc, { signal: controller.signal, imageTimeout: 0 });
+            controller.abort();
+            await aborted;
+            expect(vi.getTimerCount()).toBe(0);
+            expect(remove).toHaveBeenCalledTimes(4);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('waits for @import in a linked sheet even when the outer sheet is readable', async () => {
+        const doc = document.implementation.createHTMLDocument('clone');
+        const link = makeLink(doc, { rel: 'stylesheet', href: 'main.css' });
+        const rule = { styleSheet: null as CSSStyleSheet | null };
+        Object.defineProperty(link, 'sheet', { value: { cssRules: [rule] } });
+        const settled = vi.fn();
+        const wait = cloneResourcesReady(doc).then(settled);
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        expect(settled).not.toHaveBeenCalled();
+        rule.styleSheet = new CSSStyleSheet();
+        await wait;
+        expect(settled).toHaveBeenCalledOnce();
     });
 });
 
@@ -295,17 +356,19 @@ describe('iframeLoader readiness (issue #252)', () => {
         return { documentClone, iframe };
     };
 
-    it('resolves on the first poll tick for a clone whose body is empty', async () => {
+    it('resolves at load without scheduling a poll for a ready clone with an empty body', async () => {
         // The adopted root carries the cloned <head>, the body is empty —
         // exactly the lazy-iframe / style-only-srcdoc case from issue #252.
         const { iframe } = makeStub(1, 0, 'complete');
-        const loader = iframeLoader(iframe, { warn: vi.fn() });
-
-        // The executor attached the handlers synchronously; jsdom never fires
-        // a real load event, so invoke the handler directly.
-        (iframe.onload as () => void)();
-
-        await expect(loader).resolves.toBe(iframe);
+        vi.useFakeTimers();
+        try {
+            const loader = iframeLoader(iframe, { warn: vi.fn() });
+            (iframe.onload as () => void)();
+            expect(vi.getTimerCount()).toBe(0);
+            await expect(loader).resolves.toBe(iframe);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('does not resolve before the root is populated and only warns past the budget', async () => {
@@ -369,8 +432,30 @@ describe('mountCloneInIFrame failure cleanup', () => {
         expect(after.filter((el) => !before.has(el))).toHaveLength(0);
     });
 
-    // The success path needs a real iframe load event, which jsdom never
-    // fires; it is covered by the css/slow-css.html reftest instead.
+    it('detaches the iframe and cancels the watchdog if adoption fails synchronously', async () => {
+        const options = makeMountOptions();
+        const container = document.createElement('div');
+        document.body.append(container);
+        const node = options.documentElement;
+        const append = container.appendChild.bind(container);
+        vi.spyOn(container, 'appendChild').mockImplementation((child) => {
+            const result = append(child);
+            const doc = container.querySelector('iframe')!.contentDocument!;
+            vi.spyOn(doc, 'adoptNode').mockImplementation(() => {
+                throw new Error('adopt failed');
+            });
+            return result;
+        });
+        try {
+            await expect(
+                mountCloneInIFrame(makeContext(), document, new Bounds(0, 0, 800, 600), { ...options, container })
+            ).rejects.toThrow('adopt failed');
+            expect(node.ownerDocument).toBe(document);
+            expect(container.childElementCount).toBe(0);
+        } finally {
+            container.remove();
+        }
+    });
 });
 
 describe('resolveTrustedTypesPolicy', () => {

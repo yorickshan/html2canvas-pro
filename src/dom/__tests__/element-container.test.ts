@@ -55,24 +55,9 @@ describe('ElementContainer', () => {
             config
         );
 
-        mockElement = {
-            nodeType: 1,
-            tagName: 'DIV',
-            style: {
-                animationDuration: '1s',
-                transform: 'rotate(45deg)',
-                rotate: '45deg'
-            },
-            getAttribute: () => null,
-            getBoundingClientRect: () => ({
-                left: 0,
-                top: 0,
-                width: 100,
-                height: 100,
-                right: 100,
-                bottom: 100
-            })
-        } as unknown as HTMLElement;
+        mockElement = document.createElement('div');
+        mockElement.style.cssText = 'animation-duration:1s;transform:rotate(45deg);rotate:45deg';
+        mockElement.getBoundingClientRect = () => new DOMRect(0, 0, 100, 100);
     });
 
     it('should normalize DOM by default', () => {
@@ -168,21 +153,11 @@ describe('ElementContainer', () => {
             // The legend overflows above the fieldset's top border, so Chrome's
             // getBoundingClientRect() top is inflated. The container must shift
             // its bounds down to the legend's vertical center (issue #227).
-            const legendMock = {
-                nodeType: 1,
-                tagName: 'LEGEND',
-                style: {},
-                getAttribute: () => null,
-                getBoundingClientRect: () => ({ left: 20, top: 5, width: 50, height: 20, right: 70, bottom: 25 })
-            } as unknown as HTMLElement;
-            const fsMock = {
-                nodeType: 1,
-                tagName: 'FIELDSET',
-                style: {},
-                getAttribute: () => null,
-                querySelector: (sel: string) => (sel === ':scope > legend' ? legendMock : null),
-                getBoundingClientRect: () => ({ left: 10, top: 0, width: 100, height: 100, right: 110, bottom: 100 })
-            } as unknown as HTMLElement;
+            const legendMock = document.createElement('legend');
+            legendMock.getBoundingClientRect = () => new DOMRect(20, 5, 50, 20);
+            const fsMock = document.createElement('fieldset');
+            fsMock.getBoundingClientRect = () => new DOMRect(10, 0, 100, 100);
+            fsMock.appendChild(legendMock);
 
             const container = new ElementContainer(context, fsMock);
             // borderTopWidth is 0 in the mock, so the border box top = legend top + half its height = 5 + 10

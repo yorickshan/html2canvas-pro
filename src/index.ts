@@ -41,7 +41,7 @@ export { createStrictValidator } from './core/validator';
  * @throws {Error} If the element is not attached to a document.
  * @throws {DOMException} If the operation was cancelled via an `AbortSignal`.
  */
-const html2canvas = (
+const html2canvas = async (
     element: HTMLElement,
     options: Partial<Options> = {},
     config?: Html2CanvasConfig

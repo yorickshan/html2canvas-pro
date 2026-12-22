@@ -46,13 +46,13 @@ html2canvas-pro is a fork of [niklasvh/html2canvas](https://github.com/niklasvh/
 **Developer experience**
 - **Input validation** — Check element inputs, rendering options and proxy URLs. Use trusted DOM content and enforce destination restrictions on the proxy server.
 - **Performance monitoring** — Built-in `PerformanceMonitor` with per-phase timings
-- **Error, progress & cancellation hooks** — `onError` for failed resources, `onProgress` for pipeline milestones (incl. per-batch image preload progress), `AbortSignal` cancellation
+- **Error, progress & cancellation hooks** — `onError` for failed resources, `onProgress` for pipeline milestones and image preload progress, `AbortSignal` cancellation
 - **TypeScript** — First-class type definitions included
 - **Shadow DOM & Web Components** — slot assignment, shadow-root cloning, and automatic iframe placement
 
 **Performance**
-- Deferred (batched, parallel) image preloading
-- LRU caches for CSS parsing and gradient patterns
+- Parallel image preloading with up to ten concurrent loads
+- LRU caches for parsed CSS values and reusable image and gradient patterns
 - Native canvas filter fast path with verified SVG fallback
 
 **Render speed**
@@ -61,11 +61,11 @@ These sample timings use headless Chromium 160 on an Apple M4 at `scale: 1`. Eac
 
 | Fixture | html2canvas-pro | html2canvas 1.4.1 |
 | --- | --- | --- |
-| 40 text cards and a banner | 84 ms | 91 ms |
-| 300 cards | 318 ms | 492 ms |
-| One card selected from the 300-card page | 73 ms | 87 ms |
-| 700 inline SVG icons | 314 ms | 1,665 ms |
-| 24 cards with `oklch()` and conic gradients | 65 ms | Failed on `oklch()` in all 10 runs |
+| 40 text cards and a banner | 15.4 ms | 71.4 ms |
+| 300 cards | 111.9 ms | 273.6 ms |
+| One card selected from the 300-card page | 12.0 ms | 65.8 ms |
+| 700 inline SVG icons | 106.3 ms | 884.6 ms |
+| 24 cards with `oklch()` and conic gradients | 9.5 ms | Failed on `oklch()` in all 10 runs |
 
 Timings vary with hardware and browser versions. The [pixel tests](scripts/render-regressions.mjs) check rendering accuracy separately.
 

@@ -10,17 +10,11 @@ export type BorderImageWidthSide =
     | { kind: 'percentage'; value: number }
     | { kind: 'number'; value: number };
 
-const fillSides = <T>(sides: T[]): [T, T, T, T] => {
-    const result = [...sides];
-    if (result.length === 1) {
-        const only = at(result, 0);
-        result.push(only, only, only);
-    } else if (result.length === 2) {
-        result.push(at(result, 0), at(result, 1));
-    } else if (result.length === 3) {
-        result.push(at(result, 1));
-    }
-    return [at(result, 0), at(result, 1), at(result, 2), at(result, 3)];
+// Expand one to four shorthand values in physical top/right/bottom/left order.
+export const expandBorderSides = <T>(sides: T[]): [T, T, T, T] => {
+    const top = at(sides, 0);
+    const right = sides[1] ?? top;
+    return [top, right, sides[2] ?? top, sides[3] ?? right];
 };
 
 const parseSide = (token: CSSValue): BorderImageWidthSide | null => {
@@ -50,14 +44,14 @@ const parseSides = (
         sides.push(side);
     }
     if (sides.length === 0 || sides.length > 4) return null;
-    return fillSides(sides);
+    return expandBorderSides(sides);
 };
 
 /**
  * border-image-width controls the width of the nine-slice border areas.
- * `auto` (= the corresponding border width), `number` (multiples of the
- * border width), lengths and percentages of the border image area are all
- * resolved against the border widths at render time.
+ * `auto` (the intrinsic slice width, falling back to the border width),
+ * numbers (multiples of the border width), lengths and percentages
+ * of the border image area are resolved at render time.
  */
 export const borderImageWidth: IPropertyListDescriptor<{
     top: BorderImageWidthSide;
@@ -66,7 +60,7 @@ export const borderImageWidth: IPropertyListDescriptor<{
     left: BorderImageWidthSide;
 }> = {
     name: 'border-image-width',
-    initialValue: 'auto',
+    initialValue: '1',
     prefix: false,
     type: PropertyDescriptorParsingType.LIST,
     parse: (_context: Context, tokens) => {

@@ -342,6 +342,10 @@ describe('functions', () => {
             );
         });
 
+        it('preserves stops outside the box when distributing missing positions', () => {
+            deepStrictEqual(stopsOf('linear-gradient(red -50%, lime, blue 200%)'), [-0.5, 0.75, 2]);
+        });
+
         it('moves a stop up to the furthest position before it', () => {
             deepStrictEqual(stopsOf('linear-gradient(red 50%, lime 20%, blue 30%)'), [0.5, 0.5, 0.5]);
             deepStrictEqual(stopsOf('linear-gradient(red 50%, lime 20%, blue)'), [0.5, 0.5, 1]);

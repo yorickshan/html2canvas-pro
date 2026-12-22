@@ -1,5 +1,5 @@
 import { IPropertyListDescriptor, PropertyDescriptorParsingType } from '../property-descriptor';
-import { CSSValue, isIdentToken } from '../syntax/parser';
+import { CSSValue, isIdentToken, nonFunctionArgSeparator } from '../syntax/parser';
 import { Context } from '../../core/context';
 export const enum BACKGROUND_CLIP {
     BORDER_BOX = 0,
@@ -16,7 +16,7 @@ export const backgroundClip: IPropertyListDescriptor<BackgroundClip> = {
     prefix: false,
     type: PropertyDescriptorParsingType.LIST,
     parse: (_context: Context, tokens: CSSValue[]): BackgroundClip => {
-        return tokens.map((token) => {
+        return tokens.filter(nonFunctionArgSeparator).map((token) => {
             if (isIdentToken(token)) {
                 switch (token.value) {
                     case 'padding-box':

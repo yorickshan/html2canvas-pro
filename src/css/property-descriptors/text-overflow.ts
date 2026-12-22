@@ -13,6 +13,8 @@ export const textOverflow: IPropertyIdentValueDescriptor<TEXT_OVERFLOW> = {
     type: PropertyDescriptorParsingType.IDENT_VALUE,
     parse: (_context: Context, textOverflow: string) => {
         switch (textOverflow) {
+            case 'clip ellipsis':
+            case 'ellipsis ellipsis':
             case 'ellipsis':
                 return TEXT_OVERFLOW.ELLIPSIS;
             case 'clip':

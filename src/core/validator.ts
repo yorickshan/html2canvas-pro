@@ -59,9 +59,6 @@ export interface ValidatorConfig {
      */
     allowDataUrls?: boolean;
 
-    /**
-     * Custom validation function
-     */
     /** Custom validation function. Receives the raw value and its semantic type. */
     customValidator?: (value: unknown, type: string) => ValidationResult;
 }
@@ -97,25 +94,17 @@ export class Validator {
             };
         }
 
-        // Check for data URLs
-        if (url.startsWith('data:')) {
-            if (!this.config.allowDataUrls) {
-                return {
-                    valid: false,
-                    error: 'Data URLs are not allowed'
-                };
-            }
-            return { valid: true, sanitized: url };
-        }
-
-        // Check for blob URLs
-        if (url.startsWith('blob:')) {
-            return { valid: true, sanitized: url };
-        }
-
-        // Validate URL format
         try {
             const parsedUrl = new URL(url);
+            // Image sources may be local data or object URLs. The proxy
+            // itself is an HTTP endpoint, even when data images are allowed.
+            if (context !== 'proxy') {
+                if (parsedUrl.protocol === 'data:') {
+                    if (!this.config.allowDataUrls) return { valid: false, error: 'Data URLs are not allowed' };
+                    return { valid: true, sanitized: url };
+                }
+                if (parsedUrl.protocol === 'blob:') return { valid: true, sanitized: url };
+            }
 
             // Only allow http and https protocols
             if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
@@ -125,58 +114,30 @@ export class Validator {
                 };
             }
 
-            // For proxy URLs, check domain whitelist
-            if (context === 'proxy' && this.config.allowedProxyDomains && this.config.allowedProxyDomains.length > 0) {
-                const hostname = parsedUrl.hostname.toLowerCase();
-                const isAllowed = this.config.allowedProxyDomains.some((domain) => {
-                    const normalizedDomain = domain.toLowerCase();
-                    return hostname === normalizedDomain || hostname.endsWith('.' + normalizedDomain);
-                });
-
-                if (!isAllowed) {
-                    return {
-                        valid: false,
-                        error: `Proxy domain ${parsedUrl.hostname} is not in the allowed list`
-                    };
-                }
-            }
-
-            // Check for localhost/private IPs to prevent SSRF (skip when allowLocalhostProxy for dev/test)
             if (context === 'proxy') {
-                if (!this.config.allowLocalhostProxy) {
-                    const hostname = parsedUrl.hostname.toLowerCase();
-
-                    // Check for localhost
-                    if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1') {
-                        return {
-                            valid: false,
-                            error: 'Localhost is not allowed for proxy URLs'
-                        };
-                    }
-
-                    // For private IP ranges (simplified check)
-                    if (this.isPrivateIP(hostname)) {
-                        return {
-                            valid: false,
-                            error: 'Private IP addresses are not allowed for proxy URLs'
-                        };
-                    }
-
-                    // For link-local addresses
-                    if (hostname.startsWith('169.254.') || hostname.startsWith('fe80:')) {
-                        return {
-                            valid: false,
-                            error: 'Link-local addresses are not allowed for proxy URLs'
-                        };
-                    }
+                const hostname = parsedUrl.hostname.toLowerCase().replace(/\.$/, '');
+                const allowed = this.config.allowedProxyDomains;
+                if (
+                    allowed?.length &&
+                    !allowed.some((domain) => {
+                        const normalizedDomain = domain.toLowerCase().replace(/\.$/, '');
+                        return hostname === normalizedDomain || hostname.endsWith('.' + normalizedDomain);
+                    })
+                ) {
+                    return { valid: false, error: `Proxy domain ${parsedUrl.hostname} is not in the allowed list` };
                 }
 
-                // Static hostname checks are best-effort: a proxy operator must
-                // additionally pin/resolve proxy targets server-side, since
-                // client-side validation cannot defend against DNS rebinding.
-                return { valid: true, sanitized: url };
+                // Static checks are best-effort. The proxy must validate the
+                // resolved destination and redirects on the server as well.
+                if (!this.config.allowLocalhostProxy) {
+                    if (hostname === 'localhost' || hostname.endsWith('.localhost') || hostname === '127.0.0.1') {
+                        return { valid: false, error: 'Localhost is not allowed for proxy URLs' };
+                    }
+                    if (this.isPrivateIP(hostname)) {
+                        return { valid: false, error: 'Private IP addresses are not allowed for proxy URLs' };
+                    }
+                }
             }
-
             return { valid: true, sanitized: url };
         } catch (e) {
             return {
@@ -190,6 +151,10 @@ export class Validator {
      * Check if a hostname is a private IP address
      */
     private isPrivateIP(hostname: string): boolean {
+        if (hostname.includes(':')) return this.isPrivateIPv6(hostname);
+        // URL has already canonicalised IPv4 literals. A domain may start
+        // with a numeric label without itself being an IP address.
+        if (!/^\d+\.\d+\.\d+\.\d+$/.test(hostname)) return false;
         // IPv4 private ranges
         const privateIPv4Patterns = [
             /^0\./, // 0.0.0.0/8 (This network)
@@ -205,21 +170,10 @@ export class Validator {
             /^198\.51\.100\./, // 198.51.100.0/24 (TEST-NET-2)
             /^203\.0\.113\./, // 203.0.113.0/24 (TEST-NET-3)
             /^2(2[4-9]|3[0-9])\./, // 224.0.0.0/4 (Multicast)
-            /^24[0-9]\./, // 240.0.0.0/4 (Reserved)
-            /^255\.255\.255\.255$/ // 255.255.255.255/32 (Broadcast)
+            /^2(4[0-9]|5[0-5])\./ // 240.0.0.0/4 (Reserved, including broadcast)
         ];
 
-        // Check IPv4
-        if (privateIPv4Patterns.some((pattern) => pattern.test(hostname))) {
-            return true;
-        }
-
-        // IPv6 private ranges and special addresses
-        if (hostname.includes(':')) {
-            return this.isPrivateIPv6(hostname);
-        }
-
-        return false;
+        return privateIPv4Patterns.some((pattern) => pattern.test(hostname));
     }
 
     /**
@@ -246,6 +200,13 @@ export class Validator {
         if (!expandedAddr) {
             // If we can't expand it, fall back to prefix matching
             return this.isPrivateIPv6Prefix(addrWithoutZone);
+        }
+        // Apply the same IPv4 policy to mapped addresses.
+        const mapped = /^(?:0000:){5}ffff:([0-9a-f]{4}):([0-9a-f]{4})$/.exec(expandedAddr);
+        if (mapped) {
+            const high = parseInt(mapped[1]!, 16);
+            const low = parseInt(mapped[2]!, 16);
+            return this.isPrivateIP(`${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`);
         }
         // fc00::/7 (Unique Local Address)
         // Check if first byte is in range fc00-fdff
@@ -395,7 +356,7 @@ export class Validator {
      * @returns Validation result
      */
     validateImageTimeout(timeout: number): ValidationResult {
-        if (typeof timeout !== 'number' || isNaN(timeout)) {
+        if (!Number.isFinite(timeout)) {
             return {
                 valid: false,
                 error: 'Image timeout must be a number'
@@ -574,6 +535,25 @@ export class Validator {
             if (!dimensionsResult.valid) {
                 errors.push(`Dimensions: ${dimensionsResult.error}`);
             }
+        }
+
+        for (const key of ['windowWidth', 'windowHeight']) {
+            const value = options[key];
+            if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value <= 0)) {
+                errors.push(`${key} must be a positive finite number`);
+            }
+        }
+        for (const key of ['x', 'y', 'scrollX', 'scrollY']) {
+            if (options[key] !== undefined && !Number.isFinite(options[key])) {
+                errors.push(`${key} must be a finite number`);
+            }
+        }
+        const cacheSize = options.maxCacheSize;
+        if (
+            cacheSize !== undefined &&
+            (typeof cacheSize !== 'number' || !Number.isInteger(cacheSize) || cacheSize < 1)
+        ) {
+            errors.push('maxCacheSize must be a positive integer');
         }
 
         // Validate scale

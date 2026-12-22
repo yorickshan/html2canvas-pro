@@ -59,7 +59,7 @@ export const calculateBackgroundRendering = (
         backgroundPositioningArea
     );
 
-    let [sizeWidth, sizeHeight] = backgroundImageSize;
+    const [sizeWidth, sizeHeight] = backgroundImageSize;
 
     const position = getAbsoluteValueForTuple(
         getBackgroundValueForIndex(container.styles.backgroundPosition, index),
@@ -78,9 +78,6 @@ export const calculateBackgroundRendering = (
     const offsetX = Math.round(backgroundPositioningArea.left + position[0]);
     const offsetY = Math.round(backgroundPositioningArea.top + position[1]);
 
-    sizeWidth = Math.max(1, sizeWidth);
-    sizeHeight = Math.max(1, sizeHeight);
-
     return [path, offsetX, offsetY, sizeWidth, sizeHeight];
 };
 
@@ -91,7 +88,7 @@ const hasIntrinsicValue = (value: number | null): value is number => typeof valu
 export const calculateBackgroundSize = (
     size: BackgroundSizeInfo[],
     [intrinsicWidth, intrinsicHeight, intrinsicProportion]: [number | null, number | null, number | null],
-    bounds: Bounds
+    bounds: Pick<Bounds, 'width' | 'height'>
 ): [number, number] => {
     const [first, second] = size;
 
@@ -215,12 +212,7 @@ export const calculateBackgroundSize = (
 };
 
 export const getBackgroundValueForIndex = <T>(values: T[], index: number): T => {
-    const value = values[index];
-    if (typeof value === 'undefined') {
-        return at(values, 0);
-    }
-
-    return value;
+    return at(values, index % values.length);
 };
 
 export const calculateBackgroundRepeatPath = (
@@ -230,73 +222,18 @@ export const calculateBackgroundRepeatPath = (
     backgroundPositioningArea: Bounds,
     backgroundPaintingArea: Bounds
 ): [Vector, Vector, Vector, Vector] => {
-    switch (repeat) {
-        case BACKGROUND_REPEAT.REPEAT_X:
-            return [
-                new Vector(Math.round(backgroundPositioningArea.left), Math.round(backgroundPositioningArea.top + y)),
-                new Vector(
-                    Math.round(backgroundPositioningArea.left + backgroundPositioningArea.width),
-                    Math.round(backgroundPositioningArea.top + y)
-                ),
-                new Vector(
-                    Math.round(backgroundPositioningArea.left + backgroundPositioningArea.width),
-                    Math.round(height + backgroundPositioningArea.top + y)
-                ),
-                new Vector(
-                    Math.round(backgroundPositioningArea.left),
-                    Math.round(height + backgroundPositioningArea.top + y)
-                )
-            ];
-        case BACKGROUND_REPEAT.REPEAT_Y:
-            return [
-                new Vector(Math.round(backgroundPositioningArea.left + x), Math.round(backgroundPositioningArea.top)),
-                new Vector(
-                    Math.round(backgroundPositioningArea.left + x + width),
-                    Math.round(backgroundPositioningArea.top)
-                ),
-                new Vector(
-                    Math.round(backgroundPositioningArea.left + x + width),
-                    Math.round(backgroundPositioningArea.height + backgroundPositioningArea.top)
-                ),
-                new Vector(
-                    Math.round(backgroundPositioningArea.left + x),
-                    Math.round(backgroundPositioningArea.height + backgroundPositioningArea.top)
-                )
-            ];
-        case BACKGROUND_REPEAT.NO_REPEAT:
-            return [
-                new Vector(
-                    Math.round(backgroundPositioningArea.left + x),
-                    Math.round(backgroundPositioningArea.top + y)
-                ),
-                new Vector(
-                    Math.round(backgroundPositioningArea.left + x + width),
-                    Math.round(backgroundPositioningArea.top + y)
-                ),
-                new Vector(
-                    Math.round(backgroundPositioningArea.left + x + width),
-                    Math.round(backgroundPositioningArea.top + y + height)
-                ),
-                new Vector(
-                    Math.round(backgroundPositioningArea.left + x),
-                    Math.round(backgroundPositioningArea.top + y + height)
-                )
-            ];
-        default:
-            return [
-                new Vector(Math.round(backgroundPaintingArea.left), Math.round(backgroundPaintingArea.top)),
-                new Vector(
-                    Math.round(backgroundPaintingArea.left + backgroundPaintingArea.width),
-                    Math.round(backgroundPaintingArea.top)
-                ),
-                new Vector(
-                    Math.round(backgroundPaintingArea.left + backgroundPaintingArea.width),
-                    Math.round(backgroundPaintingArea.height + backgroundPaintingArea.top)
-                ),
-                new Vector(
-                    Math.round(backgroundPaintingArea.left),
-                    Math.round(backgroundPaintingArea.height + backgroundPaintingArea.top)
-                )
-            ];
-    }
+    // Only the non-repeating axes are bounded by the positioned tile.
+    // Repeated pixels can extend from the origin into the entire clip box.
+    const repeatX = repeat === BACKGROUND_REPEAT.REPEAT || repeat === BACKGROUND_REPEAT.REPEAT_X;
+    const repeatY = repeat === BACKGROUND_REPEAT.REPEAT || repeat === BACKGROUND_REPEAT.REPEAT_Y;
+    const left = repeatX ? backgroundPaintingArea.left : backgroundPositioningArea.left + x;
+    const top = repeatY ? backgroundPaintingArea.top : backgroundPositioningArea.top + y;
+    const right = left + (repeatX ? backgroundPaintingArea.width : width);
+    const bottom = top + (repeatY ? backgroundPaintingArea.height : height);
+    return [
+        new Vector(Math.round(left), Math.round(top)),
+        new Vector(Math.round(right), Math.round(top)),
+        new Vector(Math.round(right), Math.round(bottom)),
+        new Vector(Math.round(left), Math.round(bottom))
+    ];
 };

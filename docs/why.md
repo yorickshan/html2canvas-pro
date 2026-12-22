@@ -29,15 +29,15 @@ html2canvas-pro has several advantages over the original html2canvas, including:
 - **CJK text** — correct alphabetic baseline with `letter-spacing`, and `white-space` aware textarea wrapping
 
 ## Developer Experience
-- **Security validation** — Built-in `Validator` API for XSS/SSRF protection
+- **Input validation** — Check capture options, output dimensions and proxy URLs. Use trusted DOM input and validate image destinations on the proxy server.
 - **Performance monitoring** — Built-in `PerformanceMonitor` API for metrics collection
 - **Error, progress & cancellation hooks** — `onError` callback, `onProgress` pipeline milestones and `AbortSignal` cancellation
 - **TypeScript** — First-class type definitions included
 - **Vitest** — Modern test runner for faster testing
 
 ## Performance
-- Deferred CSS parsing with LRU caches
-- Batched, parallel image preloading
+- Per-property LRU caches for computed CSS values
+- Parallel image preloading with up to ten concurrent loads
 - Native canvas filter fast path with a verified SVG fallback
 
 ## Bug Fixes

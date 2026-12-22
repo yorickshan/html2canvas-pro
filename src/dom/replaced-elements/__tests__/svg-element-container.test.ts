@@ -18,6 +18,48 @@ const serialize = (style: string | null): { markup: string; svg: SVGSVGElement }
 };
 
 describe('serializeWithoutBoxOffsets', () => {
+    it('sets pixel dimensions only on the serialized copy', () => {
+        const svg = svgWithStyle('position:absolute;left:15px');
+        svg.setAttribute('width', '80%');
+        const markup = serializeWithoutBoxOffsets(new XMLSerializer(), svg, { width: 123, height: 45 });
+        expect(markup).toContain('width="123px"');
+        expect(markup).toContain('height="45px"');
+        expect(markup).not.toContain('position');
+        expect(svg.getAttribute('width')).toBe('80%');
+        expect(svg.hasAttribute('height')).toBe(false);
+        expect(svg.getAttribute('style')).toBe('position:absolute;left:15px');
+    });
+
+    it('includes local sprite references once, even for nested, cyclic or missing targets', () => {
+        const host = document.createElement('div');
+        host.innerHTML =
+            '<svg><symbol id="mark"><use href="#detail"/></symbol><g id="detail"><use href="#mark"/></g><rect id="unused"/></svg>' +
+            '<svg id="icon"><use href="#mark"/><use xlink:href="#mark"/><use href="#absent"/><use href="other.svg#unused"/></svg>';
+        document.body.appendChild(host);
+        try {
+            const icon = host.querySelector<SVGSVGElement>('#icon')!;
+            const markup = serializeWithoutBoxOffsets(new XMLSerializer(), icon);
+            expect(markup.match(/id="mark"/g)).toHaveLength(1);
+            expect(markup.match(/id="detail"/g)).toHaveLength(1);
+            expect(markup).not.toContain('id="unused"');
+            expect(icon.querySelector('defs')).toBeNull();
+        } finally {
+            host.remove();
+        }
+    });
+
+    it('leaves the source intact if the serializer throws', () => {
+        const svg = svgWithStyle('margin:10px');
+        const serializer = {
+            serializeToString: () => {
+                throw new Error('serialize failed');
+            }
+        };
+        expect(() => serializeWithoutBoxOffsets(serializer, svg, { width: 1, height: 2 })).toThrow('serialize failed');
+        expect(svg.getAttribute('style')).toBe('margin:10px');
+        expect(svg.hasAttribute('width')).toBe(false);
+    });
+
     it('drops the inset declarations', () => {
         const { markup } = serialize('position:absolute;left:-40px;top:-40px;');
 

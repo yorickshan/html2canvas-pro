@@ -15,6 +15,7 @@ export const whiteSpace: IPropertyIdentValueDescriptor<WHITE_SPACE> = {
     prefix: false,
     type: PropertyDescriptorParsingType.IDENT_VALUE,
     parse: (_context: Context, value: string): WHITE_SPACE => {
+        if (value.endsWith(' nowrap')) return WHITE_SPACE.NOWRAP;
         switch (value) {
             case 'pre':
                 return WHITE_SPACE.PRE;

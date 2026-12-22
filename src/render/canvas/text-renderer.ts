@@ -1,3 +1,37 @@
+/** Keep fills, strokes and background-clip masks on the same shaped run. */
+export const drawCursiveRun = (
+    ctx: CanvasRenderingContext2D,
+    text: TextBounds,
+    letterSpacing: number,
+    x: number,
+    y: number,
+    draw: (target: CanvasRenderingContext2D, run: string, left: number, top: number) => void
+): void => {
+    if (typeof ctx.letterSpacing !== 'string') {
+        draw(ctx, text.text, x, y);
+        return;
+    }
+    // Joining scripts need shaping as one word. Some engines suppress
+    // letter spacing for these runs in CSS but still apply it in Canvas.
+    // Match the measured DOM advance without splitting the word.
+    const previous = ctx.letterSpacing;
+    try {
+        ctx.letterSpacing = '0px';
+        const plain = text.bounds.width - ctx.measureText(text.text).width;
+        ctx.letterSpacing = `${letterSpacing}px`;
+        const spaced = text.bounds.width - ctx.measureText(text.text).width;
+        const usePlain = Math.abs(plain) <= Math.abs(spaced);
+        if (usePlain) ctx.letterSpacing = '0px';
+        const delta = usePlain ? plain : spaced;
+        // Keep the right edge fixed for RTL rounding differences. Larger
+        // gaps may be a clipped or ellipsized run with a shorter box.
+        const dx = ctx.direction === 'rtl' && Math.abs(delta) <= Math.max(1, Math.abs(letterSpacing)) ? delta : 0;
+        draw(ctx, text.text, x + dx, y);
+    } finally {
+        ctx.letterSpacing = previous;
+    }
+};
+
 /**
  * Text Renderer
  *
@@ -15,7 +49,7 @@ import { TextContainer } from '../../dom/text-container';
 import { at } from '../../core/util';
 import { CSSParsedDeclaration } from '../../css';
 import { Bounds } from '../../css/layout/bounds';
-import { TextBounds, segmentGraphemes } from '../../css/layout/text';
+import { TextBounds, hasCursiveCharacters, segmentGraphemes } from '../../css/layout/text';
 import { asString } from '../../css/types/color-utilities';
 import { PAINT_ORDER_LAYER } from '../../css/property-descriptors/paint-order';
 import { DIRECTION } from '../../css/property-descriptors/direction';
@@ -66,16 +100,6 @@ const TEXT_OVERFLOW_EPSILON = 1;
 const CJK_CHAR_REGEX = /[\u2E80-\u2FFF\u3000-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF01-\uFFEF]/;
 
 export const hasCJKCharacters = (text: string): boolean => CJK_CHAR_REGEX.test(text);
-
-/**
- * Scripts whose letters join into connected forms (Arabic and its extensions,
- * Syriac, Presentation Forms). Drawing these one grapheme at a time loses the
- * contextual shapes and, because graphemes are in logical order, paints
- * right-to-left words reversed.
- */
-const CURSIVE_CHAR_REGEX = /[\u0600-\u06FF\u0700-\u074F\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
-
-export const hasCursiveCharacters = (text: string): boolean => CURSIVE_CHAR_REGEX.test(text);
 
 /**
  * Chromium-based engines render stroked text with visibly sharper joins when
@@ -132,7 +156,7 @@ export class TextRenderer {
     /**
      * Returns the cached width for a glyph+font pair, measuring via
      * measureText if not yet cached. Only used when letterSpacing !== 0
-     * (the `canRenderWholeText` fast path handles the zero-spacing case).
+     * (the zero-spacing path handles whole words directly).
      */
     private cachedMeasureText(glyph: string, fontString: string): number {
         let cache = this.glyphWidthCache;
@@ -182,9 +206,10 @@ export class TextRenderer {
         const y = text.bounds.top + baseline;
         const fontString = this.ctx.font;
         let left = text.bounds.left;
-        for (const letter of letters) {
+        for (let i = 0; i < letters.length; i++) {
+            const letter = at(letters, i);
             renderFn(letter, left, y);
-            left += this.cachedMeasureText(letter, fontString) + letterSpacing;
+            if (i + 1 < letters.length) left += this.cachedMeasureText(letter, fontString) + letterSpacing;
         }
     }
 
@@ -213,8 +238,8 @@ export class TextRenderer {
                 }
                 renderFn(letter, text.bounds.left, top + baseline);
                 this.ctx.textBaseline = savedBaseline;
-                top += this.cachedMeasureText(letter, fontString) + letterSpacing;
                 i++;
+                if (i < letters.length) top += this.cachedMeasureText(letter, fontString) + letterSpacing;
                 continue;
             }
 
@@ -238,7 +263,7 @@ export class TextRenderer {
             for (let j = runStart; j < i; j++) {
                 const glyph = letters[j] as string;
                 renderFn(glyph, 0, runOffset);
-                runOffset += this.cachedMeasureText(glyph, fontString) + letterSpacing;
+                if (j + 1 < letters.length) runOffset += this.cachedMeasureText(glyph, fontString) + letterSpacing;
             }
             this.ctx.restore();
             top += runOffset;
@@ -256,41 +281,34 @@ export class TextRenderer {
         baseline: number,
         writingMode: WRITING_MODE = WRITING_MODE.HORIZONTAL_TB
     ): void {
-        this.renderFillText(text, letterSpacing, baseline, writingMode);
+        this.paintText('fillText', text, letterSpacing, baseline, writingMode);
     }
 
-    private canRenderWholeText(text: TextBounds, letterSpacing: number, writingMode: WRITING_MODE): boolean {
-        if (isVerticalWritingMode(writingMode)) {
-            return false;
-        }
-        // Cursive scripts are drawn as one string so the canvas shapes and orders them;
-        // letter-spacing is skipped for them, as CSS Text recommends for cursive scripts.
-        return letterSpacing === 0 || hasCursiveCharacters(text.text);
-    }
-
-    private renderFillText(text: TextBounds, letterSpacing: number, baseline: number, writingMode: WRITING_MODE): void {
-        if (this.canRenderWholeText(text, letterSpacing, writingMode)) {
-            this.ctx.fillText(text.text, text.bounds.left, text.bounds.top + baseline);
-        } else {
-            this.iterateLettersWithLetterSpacing(text, letterSpacing, baseline, writingMode, (letter, x, y) => {
-                this.ctx.fillText(letter, x, y);
-            });
-        }
-    }
-
-    private renderStrokeText(
+    private paintText(
+        operation: 'fillText' | 'strokeText',
         text: TextBounds,
         letterSpacing: number,
         baseline: number,
         writingMode: WRITING_MODE
     ): void {
-        if (this.canRenderWholeText(text, letterSpacing, writingMode)) {
-            this.ctx.strokeText(text.text, text.bounds.left, text.bounds.top + baseline);
-        } else {
+        const { ctx } = this;
+        const { left, top } = text.bounds;
+        if (
+            isVerticalWritingMode(writingMode) ||
+            (letterSpacing !== 0 && text.text.length > 1 && !hasCursiveCharacters(text.text))
+        ) {
             this.iterateLettersWithLetterSpacing(text, letterSpacing, baseline, writingMode, (letter, x, y) => {
-                this.ctx.strokeText(letter, x, y);
+                ctx[operation](letter, x, y);
             });
+            return;
         }
+        if (letterSpacing === 0 || text.text.length <= 1) {
+            ctx[operation](text.text, left, top + baseline);
+            return;
+        }
+        drawCursiveRun(ctx, text, letterSpacing, left, top + baseline, (target, run, x, y) => {
+            target[operation](run, x, y);
+        });
     }
 
     private renderTextStrokeWithStyle(text: TextBounds, styles: CSSParsedDeclaration, baseline: number): void {
@@ -301,7 +319,7 @@ export class TextRenderer {
         this.ctx.strokeStyle = asString(styles.webkitTextStrokeColor);
         this.ctx.lineWidth = styles.webkitTextStrokeWidth;
         this.ctx.lineJoin = getTextStrokeLineJoin();
-        this.renderStrokeText(text, styles.letterSpacing, baseline, styles.writingMode);
+        this.paintText('strokeText', text, styles.letterSpacing, baseline, styles.writingMode);
         this.ctx.strokeStyle = '';
         this.ctx.lineWidth = 0;
         this.ctx.lineJoin = 'miter';
@@ -549,7 +567,8 @@ export class TextRenderer {
         return baseline;
     }
 
-    async renderTextNode(text: TextContainer, styles: CSSParsedDeclaration, containerBounds?: Bounds): Promise<void> {
+    renderTextNode(text: TextContainer, styles: CSSParsedDeclaration, containerBounds?: Bounds): void {
+        if (!text.textBounds.length) return;
         // Reset glyph width cache at the start of each text node render —
         // the font may change between nodes.
         this.glyphWidthCache = null;

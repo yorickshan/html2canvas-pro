@@ -4,6 +4,16 @@ import { FEATURES } from '../../core/features';
 import { Context } from '../../core/context';
 import { isVerticalWritingMode } from '../property-descriptors/writing-mode';
 
+/**
+ * Scripts whose letters join into connected forms (Arabic and its extensions,
+ * Syriac, Presentation Forms). Drawing these one grapheme at a time loses the
+ * contextual shapes and, because graphemes are in logical order, paints
+ * right-to-left words reversed.
+ */
+const CURSIVE_CHAR_REGEX = /[\u0600-\u06FF\u0700-\u074F\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+
+export const hasCursiveCharacters = (text: string): boolean => CURSIVE_CHAR_REGEX.test(text);
+
 export class TextBounds {
     readonly text: string;
     readonly bounds: Bounds;
@@ -20,73 +30,73 @@ export const parseTextBounds = (
     styles: CSSParsedDeclaration,
     node: Text
 ): TextBounds[] => {
-    const textList = breakText(value, styles);
     const textBounds: TextBounds[] = [];
-    let offset = 0;
-    textList.forEach((text) => {
-        if (styles.textDecorationLine.length || text.trim().length > 0) {
-            if (FEATURES.SUPPORT_RANGE_BOUNDS) {
-                const clientRects = createRange(node, offset, text.length).getClientRects();
-                if (clientRects.length > 1) {
-                    const subSegments = segmentGraphemes(text);
-                    let subOffset = 0;
-                    subSegments.forEach((subSegment) => {
-                        textBounds.push(
-                            new TextBounds(
-                                subSegment,
-                                Bounds.fromDOMRectList(
-                                    context,
-                                    createRange(node, subOffset + offset, subSegment.length).getClientRects()
-                                )
-                            )
-                        );
-                        subOffset += subSegment.length;
-                    });
-                } else {
-                    textBounds.push(new TextBounds(text, Bounds.fromDOMRectList(context, clientRects)));
-                }
-            } else {
-                const replacementNode = node.splitText(text.length);
-                textBounds.push(new TextBounds(text, getWrapperBounds(context, node)));
-                node = replacementNode;
-            }
-        } else if (!FEATURES.SUPPORT_RANGE_BOUNDS) {
-            node = node.splitText(text.length);
-        }
-        offset += text.length;
-    });
+    const decorated = styles.textDecorationLine.length > 0;
+    // Indentation and whitespace-only nodes are very common in HTML.
+    if (!value || (!decorated && !value.trim())) return textBounds;
+    // Preserve joining forms in horizontal cursive words. In mixed text,
+    // split the non-cursive words below for exact letter positions.
+    const spaced = styles.letterSpacing !== 0;
+    const vertical = isVerticalWritingMode(styles.writingMode);
+    const granularity = vertical || (spaced && !hasCursiveCharacters(value)) ? 'grapheme' : 'word';
+    const segments = getSegmenter(granularity).segment(value);
+    if (!FEATURES.SUPPORT_RANGE_BOUNDS) return measureWithWrappers(context, node, segments, decorated);
+    let range: Range | undefined;
+    for (const { segment: text, index: offset } of segments) {
+        if (!decorated && !text.trim()) continue;
 
+        // Range endpoints and Segmenter indices are both UTF-16 offsets.
+        // getClientRects() returns a snapshot, so the range can be moved
+        // immediately after each measurement without retaining the DOM.
+        range ??= node.ownerDocument.createRange();
+        range.setStart(node, offset);
+        range.setEnd(node, offset + text.length);
+        const rects = range.getClientRects();
+        if (granularity === 'grapheme' || (rects.length <= 1 && (!spaced || hasCursiveCharacters(text)))) {
+            textBounds.push(new TextBounds(text, Bounds.fromDOMRectList(context, rects)));
+        } else {
+            for (const { segment, index } of getSegmenter('grapheme').segment(text)) {
+                range.setStart(node, offset + index);
+                range.setEnd(node, offset + index + segment.length);
+                textBounds.push(new TextBounds(segment, Bounds.fromDOMRectList(context, range.getClientRects())));
+            }
+        }
+    }
     return textBounds;
 };
 
-const getWrapperBounds = (context: Context, node: Text): Bounds => {
-    const ownerDocument = node.ownerDocument;
-    if (ownerDocument) {
-        const wrapper = ownerDocument.createElement('html2canvaswrapper');
-        wrapper.appendChild(node.cloneNode(true));
-        const parentNode = node.parentNode;
-        if (parentNode) {
-            parentNode.replaceChild(wrapper, node);
-            const bounds = parseBounds(context, wrapper);
-            if (wrapper.firstChild) {
-                parentNode.replaceChild(wrapper.firstChild, wrapper);
-            }
-            return bounds;
+// Fallback for environments without range geometry. Insert every fragment
+// in one write before reading layout, then restore the original Text node.
+const measureWithWrappers = (
+    context: Context,
+    node: Text,
+    segments: Iterable<{ segment: string }>,
+    decorated: boolean
+): TextBounds[] => {
+    const doc = node.ownerDocument;
+    const parent = node.parentNode;
+    const replacement = doc.createElement('html2canvaswrapper');
+    const fragments: HTMLElement[] = [];
+    for (const { segment } of segments) {
+        if (!decorated && !segment.trim()) {
+            replacement.appendChild(doc.createTextNode(segment));
+            continue;
         }
+        const wrapper = doc.createElement('html2canvaswrapper');
+        wrapper.textContent = segment;
+        fragments.push(wrapper);
+        replacement.appendChild(wrapper);
     }
 
-    return Bounds.EMPTY;
-};
-
-const createRange = (node: Text, offset: number, length: number): Range => {
-    const ownerDocument = node.ownerDocument;
-    if (!ownerDocument) {
-        throw new Error('Node has no owner document');
+    parent?.replaceChild(replacement, node);
+    try {
+        return fragments.map(
+            (element) =>
+                new TextBounds(element.textContent ?? '', parent ? parseBounds(context, element) : Bounds.EMPTY)
+        );
+    } finally {
+        parent?.replaceChild(node, replacement);
     }
-    const range = ownerDocument.createRange();
-    range.setStart(node, offset);
-    range.setEnd(node, offset + length);
-    return range;
 };
 
 // Segmenter construction is expensive and segmentation is locale-independent
@@ -105,20 +115,4 @@ const getSegmenter = (granularity: 'grapheme' | 'word'): Intl.Segmenter => {
 };
 
 export const segmentGraphemes = (value: string): string[] =>
-    Array.from(getSegmenter('grapheme').segment(value), (s) => s.segment);
-
-const segmentWords = (value: string): string[] => {
-    // Intl.Segmenter's word granularity splits words and whitespace into
-    // separate segments; parseTextBounds measures each segment independently,
-    // which matches the previous LineBreaker + word-separator pipeline's
-    // per-fragment measurement.
-    return Array.from(getSegmenter('word').segment(value), (s) => s.segment);
-};
-
-const breakText = (value: string, styles: CSSParsedDeclaration): string[] => {
-    if (isVerticalWritingMode(styles.writingMode)) {
-        return segmentGraphemes(value);
-    }
-
-    return styles.letterSpacing !== 0 ? segmentGraphemes(value) : segmentWords(value);
-};
+    value.length === 1 ? [value] : Array.from(getSegmenter('grapheme').segment(value), (s) => s.segment);

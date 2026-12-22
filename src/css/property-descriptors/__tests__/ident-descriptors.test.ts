@@ -286,7 +286,7 @@ describe('remaining descriptor metadata', () => {
     });
     it('background-origin', () => {
         expect(backgroundOrigin.name).toBe('background-origin');
-        expect(backgroundOrigin.initialValue).toBe('border-box');
+        expect(backgroundOrigin.initialValue).toBe('padding-box');
     });
     it('background-repeat', () => {
         expect(backgroundRepeat.name).toBe('background-repeat');

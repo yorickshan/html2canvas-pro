@@ -2,6 +2,45 @@ import { strictEqual } from 'assert';
 import { Validator, createDefaultValidator, createStrictValidator } from '../validator';
 
 describe('Validator', () => {
+    describe('render inputs', () => {
+        const validator = createDefaultValidator();
+        it.each(['x', 'y', 'scrollX', 'scrollY'])('accepts negative %s but rejects non-finite coordinates', (key) => {
+            strictEqual(validator.validateOptions({ [key]: -10.5 }).valid, true);
+            strictEqual(validator.validateOptions({ [key]: NaN }).valid, false);
+            strictEqual(validator.validateOptions({ [key]: Infinity }).valid, false);
+        });
+        it.each(['windowWidth', 'windowHeight'])('requires a positive finite %s', (key) => {
+            strictEqual(validator.validateOptions({ [key]: 300 }).valid, true);
+            for (const value of [0, -1, NaN, Infinity, 'bad'])
+                strictEqual(validator.validateOptions({ [key]: value }).valid, false);
+        });
+        it('validates the cache limit and finite timeout before cloning', () => {
+            strictEqual(validator.validateOptions({ maxCacheSize: 2, imageTimeout: 0 }).valid, true);
+            for (const value of [0, 1.5, NaN, Infinity])
+                strictEqual(validator.validateOptions({ maxCacheSize: value }).valid, false);
+            strictEqual(new Validator({ maxImageTimeout: 0 }).validateImageTimeout(Infinity).valid, false);
+        });
+    });
+
+    describe('proxy endpoints', () => {
+        const validator = createDefaultValidator();
+        it('limits proxies to HTTP and HTTPS while keeping image sources independent', () => {
+            for (const src of ['data:image/png;base64,AA==', 'blob:https://example.org/id']) {
+                strictEqual(validator.validateUrl(src, 'proxy').valid, false);
+                strictEqual(validator.validateUrl(src, 'image').valid, true);
+            }
+        });
+        it('normalizes local names and IPv4 mapped addresses before checking the proxy', () => {
+            for (const host of ['localhost.', 'app.localhost', '[::ffff:127.0.0.1]', '[::ffff:c0a8:1]', '250.1.2.3']) {
+                strictEqual(validator.validateUrl(`https://${host}/proxy`, 'proxy').valid, false);
+            }
+            strictEqual(validator.validateUrl('https://10.example.org/proxy', 'proxy').valid, true);
+            const allowed = new Validator({ allowedProxyDomains: ['Example.ORG.'] });
+            strictEqual(allowed.validateUrl('https://img.example.org./proxy', 'proxy').valid, true);
+            strictEqual(allowed.validateUrl('https://notexample.org./proxy', 'proxy').valid, false);
+        });
+    });
+
     describe('URL validation', () => {
         const validator = createDefaultValidator();
 

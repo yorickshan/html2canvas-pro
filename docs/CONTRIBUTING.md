@@ -44,32 +44,30 @@ export const myProperty: IPropertyIdentValueDescriptor<MY_PROPERTY> = {
 };
 ```
 
-Refer to existing descriptors in `src/css/property-descriptors/` for examples of each type:
-- `VALUE` — `font-size.ts`, `opacity.ts`
-- `LIST` — `background-image.ts`, `margin.ts`
-- `IDENT_VALUE` — `display.ts`, `visibility.ts`
-- `TYPE_VALUE` — `background-color.ts` (color type)
-- `TOKEN_VALUE` — `content.ts`
+For examples, see `opacity.ts` (single values), `background-image.ts` (lists),
+`visibility.ts` (keywords), `background-color.ts` (typed values) and
+`margin.ts` (raw tokens).
 
-### Step 2: Register in CSSParsedDeclaration
+### Step 2: Register the property
 
-In `src/css/index.ts`:
+1. Import the descriptor in `src/css/parse.ts` and add a row to
+   `STANDARD_PROPERTIES`. Its entries are the declaration field, descriptor
+   and property name exposed by `CSSStyleDeclaration`.
 
-1. **Import the descriptor:**
    ```typescript
-   import { myProperty } from './property-descriptors/my-property';
+   ['myProperty', myProperty, 'myProperty'],
    ```
 
-2. **Add a typed field** to `CSSParsedDeclaration` (alphabetically):
+2. Import the descriptor in `src/css/index.ts` and declare the matching field
+   on `CSSParsedDeclaration`.
+
    ```typescript
    myProperty!: ReturnType<typeof myProperty.parse>;
    ```
 
-3. **Add a standardProps entry** (the third field is the camelCase CSS property name
-   that CSSStyleDeclaration exposes):
-   ```typescript
-   ['myProperty', myProperty, 'myProperty'],
-   ```
+The cache shares values between captures. Treat cached results as immutable.
+Use `skipCache: true` when parsing registers a resource or depends on the
+current context. Add a test parsing the same value in two contexts.
 
 ### Step 3: Add rendering logic (if needed)
 
@@ -118,6 +116,22 @@ corepack pnpm bench:render         # Timings with local fixtures and a pinned up
 corepack pnpm bench:css-parse      # CSS parse micro-benchmark
 ```
 
+### Comparing two local builds
+
+Build the starting revision and keep its UMD bundle outside `dist/`. The
+next build clears that directory. Run both bundles in the same browser
+on the same fixtures with the current benchmark script.
+
+```bash
+corepack pnpm build
+BENCH_BASELINE=/path/to/previous/html2canvas-pro.js corepack pnpm bench:render
+```
+
+The benchmark interleaves runs and checks canvas dimensions. Use
+`corepack pnpm test:render` for pixel comparisons. Flat colours are exact,
+while gradient cases set a per-channel tolerance for interpolation and
+dithering. Alpha must match in every case.
+
 ### Reftest baselines
 
 Visual baselines live in `tests/results/<test>!Chrome.png` and are asserted
@@ -133,8 +147,12 @@ runner exactly (same distro, architecture, and Playwright-installed fonts):
 bash scripts/recapture-baselines-linux.sh
 # then copy what you need:
 cp 'tmp/reftests/<test>!Chrome.png' tests/results/
-CI=true corepack pnpm install --frozen-lockfile   # restore the host install
 ```
+
+The script builds with the locked Linux dependencies in Docker and copies
+the captures back to `tmp/reftests/`. Your local `node_modules/`, `dist/`
+and `build/` remain unchanged. Docker can reuse the dependency and browser
+layers on subsequent runs.
 
 Requires Docker (OrbStack on Apple Silicon is fine). If you cannot run it,
 open the PR without the baseline and ask the maintainer to capture it — do

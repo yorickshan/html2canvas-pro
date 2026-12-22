@@ -11,7 +11,6 @@ export class IFrameElementContainer extends ElementContainer {
     src: string;
     tree?: ElementContainer;
     backgroundColor: Color;
-    private parseTreeFn?: ParseTreeFunction;
 
     constructor(
         context: Context,
@@ -22,12 +21,11 @@ export class IFrameElementContainer extends ElementContainer {
         super(context, iframe, options);
         this.src = iframe.src;
         this.backgroundColor = this.styles.backgroundColor;
-        this.parseTreeFn = parseTreeFn;
         try {
             const contentWindow = iframe.contentWindow;
             const contentDocument = contentWindow?.document;
-            if (contentWindow && contentDocument && contentDocument.documentElement && this.parseTreeFn) {
-                this.tree = this.parseTreeFn(context, contentDocument.documentElement);
+            if (contentWindow && contentDocument && contentDocument.documentElement && parseTreeFn) {
+                this.tree = parseTreeFn(context, contentDocument.documentElement);
 
                 // http://www.w3.org/TR/css3-background/#special-backgrounds
                 const documentBackgroundColor = parseColor(
@@ -58,5 +56,10 @@ export class IFrameElementContainer extends ElementContainer {
             );
             this.context.onError?.(error);
         }
+    }
+
+    override restoreTree(): void {
+        super.restoreTree();
+        this.tree?.restoreTree();
     }
 }

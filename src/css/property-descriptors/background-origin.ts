@@ -1,5 +1,5 @@
 import { IPropertyListDescriptor, PropertyDescriptorParsingType } from '../property-descriptor';
-import { CSSValue, isIdentToken } from '../syntax/parser';
+import { CSSValue, isIdentToken, nonFunctionArgSeparator } from '../syntax/parser';
 import { Context } from '../../core/context';
 
 export const enum BACKGROUND_ORIGIN {
@@ -12,11 +12,11 @@ export type BackgroundOrigin = BACKGROUND_ORIGIN[];
 
 export const backgroundOrigin: IPropertyListDescriptor<BackgroundOrigin> = {
     name: 'background-origin',
-    initialValue: 'border-box',
+    initialValue: 'padding-box',
     prefix: false,
     type: PropertyDescriptorParsingType.LIST,
     parse: (_context: Context, tokens: CSSValue[]): BackgroundOrigin => {
-        return tokens.map((token) => {
+        return tokens.filter(nonFunctionArgSeparator).map((token) => {
             if (isIdentToken(token)) {
                 switch (token.value) {
                     case 'padding-box':

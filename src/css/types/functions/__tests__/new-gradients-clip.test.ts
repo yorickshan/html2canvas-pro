@@ -5,6 +5,8 @@ import { describe, expect, it } from 'vitest';
 import { CSSImageType, image } from '../../image';
 import { conicGradient, repeatingConicGradient } from '../conic-gradient';
 import { processColorStops } from '../gradient';
+import { linearGradient } from '../linear-gradient';
+import { getAbsoluteValue, getAbsoluteValueForTuple, parsePosition } from '../../length-percentage';
 import { repeatingRadialGradient } from '../repeating-radial-gradient';
 import { radialGradient } from '../radial-gradient';
 import { clipPath } from '../../../property-descriptors/clip-path';
@@ -21,6 +23,76 @@ const context = (() => {
         config
     );
 })();
+
+describe('gradient coordinates and color transitions', () => {
+    const linear = (text: string) => linearGradient(context, Parser.parseValues(text));
+
+    it.each([
+        ['top', 50, 0],
+        ['right', 100, 20],
+        ['bottom left', 0, 40],
+        ['center 5px', 50, 5],
+        ['10% calc(50% + 2px)', 10, 22]
+    ] as const)('resolves both axes of %s', (text, x, y) => {
+        expect(getAbsoluteValueForTuple(parsePosition(Parser.parseValues(text)), 100, 40)).toEqual([x, y]);
+    });
+
+    it('preserves a positioned first stop when there is no radial prelude', () => {
+        const gradient = radialGradient(context, Parser.parseValues('red 0% 25%, blue 25% 50%'));
+        expect(processColorStops(gradient.stops, 100).map((s) => s.stop)).toEqual([0, 0.25, 0.25, 0.5]);
+    });
+
+    it('resolves calc positions and stops against their own dimensions', () => {
+        const gradient = radialGradient(
+            context,
+            Parser.parseValues('at calc(100% - 10px) calc(100% - 5px),red calc(50% - 4px),blue')
+        );
+        expect(getAbsoluteValue(gradient.position[0]!, 100)).toBe(90);
+        expect(getAbsoluteValue(gradient.position[1]!, 40)).toBe(35);
+        expect(processColorStops(gradient.stops, 40)[0]?.stop).toBe(0.4);
+    });
+
+    it('samples the halfway color at the hint without inserting a transparent stop', () => {
+        const gradient = linear('red, 25%, blue');
+        const stops = processColorStops(gradient.stops, 100);
+        expect(stops.find((s) => s.stop === 0.25)?.color).toBe(0x800080ff);
+        expect(stops.every((s) => (s.color & 255) === 255)).toBe(true);
+        expect(processColorStops(linear('red, 50%, blue').stops, 100)).toHaveLength(2);
+    });
+
+    it('keeps the colors on both sides of an endpoint hint', () => {
+        expect(processColorStops(linear('red, 0%, blue').stops, 10).map((s) => s.stop)).toEqual([0, 0, 1]);
+        expect(processColorStops(linear('red, 100%, blue').stops, 10).map((s) => s.stop)).toEqual([0, 1, 1]);
+    });
+
+    it('resolves angle hints before conic interpolation', () => {
+        const gradient = conicGradient(context, Parser.parseValues('red, 90deg, blue'));
+        expect(processColorStops(gradient.stops, 1).find((s) => s.stop === 0.25)?.color).toBe(0x800080ff);
+    });
+
+    it('uses the selected space independently of the direction clause order', () => {
+        const gradient = linear('in oklab to right, red, blue');
+        expect(gradient).toEqual(linear('to right in oklab, red, blue'));
+        expect(gradient.angle).toBeCloseTo(Math.PI / 2);
+        const stops = processColorStops(gradient.stops, 1, gradient.interpolation);
+        expect(stops.find((s) => s.stop === 0.5)?.color).toBe(0x8c53a2ff);
+    });
+
+    it('preserves OKLab components outside the sRGB gamut before interpolation', () => {
+        const gradient = linear('oklch(0.6 0.14 20), oklch(0.5 0.17 240)');
+        expect(gradient.interpolation?.space).toBe('oklab');
+        expect(gradient.stops[1]?.oklab?.[1]).toBeCloseTo(-0.085);
+        expect(linear('in srgb, oklab(0.5 0 0),white').interpolation?.space).toBe('srgb');
+        expect(linear('red,blue').interpolation).toBeUndefined();
+    });
+
+    it('limits interpolation work on long stop lists', () => {
+        const gradient = linear('in oklab, ' + Array(1000).fill('red, blue').join(', '));
+        const stops = processColorStops(gradient.stops, 100, gradient.interpolation);
+        expect(stops.length).toBeLessThanOrEqual(gradient.stops.length + 4096);
+        expect(stops.at(-1)?.color).toBe(0x0000ffff);
+    });
+});
 
 describe('conic-gradient', () => {
     it('parses plain color stops', () => {
@@ -96,31 +168,29 @@ describe('repeating-conic-gradient', () => {
     });
 });
 
-const parseClipToken = (value: string) => new Parser(Parser.parseValues(value) as never).parseComponentValue();
-
 describe('clip-path xywh() and rect()', () => {
     it('parses xywh into an xywh shape', () => {
-        const result = clipPath.parse(context, parseClipToken('xywh(0 0 100% 50%)'));
+        const result = clipPath.parse(context, Parser.parseValues('xywh(0 0 100% 50%)'));
         expect(result.type).toBe(CLIP_PATH_TYPE.XYWH);
     });
 
     it('rejects xywh with fewer than four values', () => {
-        const result = clipPath.parse(context, parseClipToken('xywh(0 0 100%)'));
+        const result = clipPath.parse(context, Parser.parseValues('xywh(0 0 100%)'));
         expect(result.type).toBe(CLIP_PATH_TYPE.NONE);
     });
 
     it('ignores the round clause', () => {
-        const result = clipPath.parse(context, parseClipToken('xywh(10px 20px 30px 40px round 4px)'));
+        const result = clipPath.parse(context, Parser.parseValues('xywh(10px 20px 30px 40px round 4px)'));
         expect(result.type).toBe(CLIP_PATH_TYPE.XYWH);
     });
 
     it('parses rect() into an inset shape', () => {
-        const result = clipPath.parse(context, parseClipToken('rect(10px 20px 30px 40px)'));
+        const result = clipPath.parse(context, Parser.parseValues('rect(10px 20px 30px 40px)'));
         expect(result.type).toBe(CLIP_PATH_TYPE.INSET);
     });
 
     it('resolves rect() auto keywords per edge', () => {
-        const result = clipPath.parse(context, parseClipToken('rect(auto auto auto auto)'));
+        const result = clipPath.parse(context, Parser.parseValues('rect(auto auto auto auto)'));
         expect(result.type).toBe(CLIP_PATH_TYPE.INSET);
         if (result.type === CLIP_PATH_TYPE.INSET) {
             expect(result.top.number).toBe(0);
@@ -131,7 +201,7 @@ describe('clip-path xywh() and rect()', () => {
     });
 
     it('rejects rect() with the wrong value count', () => {
-        const result = clipPath.parse(context, parseClipToken('rect(10px 20px 30px)'));
+        const result = clipPath.parse(context, Parser.parseValues('rect(10px 20px 30px)'));
         expect(result.type).toBe(CLIP_PATH_TYPE.NONE);
     });
 });

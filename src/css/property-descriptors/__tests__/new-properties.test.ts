@@ -81,6 +81,9 @@ describe('mask descriptors', () => {
 
         const none = maskImage.parse(context, Parser.parseValues('none'));
         expect(none).toEqual([]);
+        expect(maskImage.parse(context, Parser.parseValues('none,none'))).toEqual([]);
+        const mixed = maskImage.parse(context, Parser.parseValues('none, linear-gradient(black, black)'));
+        expect(mixed.map((layer) => layer.type)).toEqual([CSSImageType.NONE, CSSImageType.LINEAR_GRADIENT]);
     });
 
     it('parses mask-position/size/repeat like their background counterparts', () => {

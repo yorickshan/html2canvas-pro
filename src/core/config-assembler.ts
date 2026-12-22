@@ -17,6 +17,7 @@ export const coerceNumberOptions = (opts: Partial<Options>): void => {
         'width',
         'height',
         'imageTimeout',
+        'maxCacheSize',
         'x',
         'y',
         'windowWidth',
@@ -95,6 +96,7 @@ export const assembleCloneOptions = (
     ignoreElements: opts.ignoreElements,
     iframeContainer: opts.iframeContainer,
     inlineImages: foreignObjectRendering,
+    imageTimeout: opts.imageTimeout,
     copyStyles: foreignObjectRendering,
     cspNonce: opts.cspNonce ?? config.cspNonce,
     signal: opts.signal

@@ -130,6 +130,44 @@ describe('copySVGStyles', () => {
         expect(target.style.fill).toBe('red');
     });
 
+    it('avoids text-only property reads on shape icons but preserves text and use inheritance', () => {
+        const style = declarationOf('fill:red;font-size:16px;letter-spacing:1px');
+        const read = vi.spyOn(style, 'getPropertyValue');
+        const svg = document.createElementNS(SVG_NS, 'svg');
+        const shape = document.createElementNS(SVG_NS, 'path');
+        svg.appendChild(shape);
+        copySVGStyles(style, shape);
+        copySVGStyles(style, svg);
+        expect(read).not.toHaveBeenCalledWith('letter-spacing');
+        expect(shape.style.fontSize).toBe('16px');
+        const text = document.createElementNS(SVG_NS, 'text');
+        svg.appendChild(text);
+        copySVGStyles(style, svg);
+        expect(read).toHaveBeenCalledWith('letter-spacing');
+        expect(svg.style.letterSpacing).toBe('1px');
+        const use = document.createElementNS(SVG_NS, 'use');
+        copySVGStyles(style, use);
+        expect(use.style.letterSpacing).toBe('1px');
+    });
+
+    it('preserves inherited paint and currentColor on referenced shapes', () => {
+        const target = document.createElementNS(SVG_NS, 'path');
+        target.setAttribute('fill', 'currentColor');
+        target.style.strokeWidth = '5px';
+        const parent = declarationOf('stroke:black;color:black;fill:black;stroke-width:5px');
+        copySVGStyles(
+            declarationOf('stroke:black;color:black;fill:black;stroke-width:5px;opacity:0.5'),
+            target,
+            parent
+        );
+        expect(target.style.fill).toBe('');
+        expect(target.getAttribute('fill')).toBe('currentColor');
+        expect(target.style.color).toBe('');
+        expect(target.style.stroke).toBe('');
+        expect(target.style.strokeWidth).toBe('5px');
+        expect(target.style.opacity).toBe('0.5');
+    });
+
     it('never copies `d` (#2483)', () => {
         expect(SVG_STYLE_PROPERTIES).not.toContain('d');
     });

@@ -10,13 +10,8 @@
 
 import { Bounds } from '../css/layout/bounds';
 import { Context } from '../core/context';
-import {
-    CLONE_READY_TIMEOUT_MS,
-    IFRAME_LOAD_WATCHDOG_MS,
-    IFRAME_READY_POLL_MS,
-    STYLESHEET_READY_POLL_MS,
-    STYLESHEET_READY_TIMEOUT_MS
-} from '../core/constants';
+import { CLONE_READY_TIMEOUT_MS, IFRAME_LOAD_WATCHDOG_MS, IFRAME_READY_POLL_MS } from '../core/constants';
+import { cloneResourcesReady } from './clone-resources';
 import { throwIfAborted, waitWithAbort } from '../core/abort-helper';
 import { IGNORE_ATTRIBUTE } from './slot-cloner';
 
@@ -38,6 +33,7 @@ export interface CloneMountOptions {
      * AbortError instead of waiting out the readiness windows.
      */
     signal?: AbortSignal;
+    imageTimeout?: number;
 }
 
 /**
@@ -58,8 +54,7 @@ const trustedTypePolicies = new WeakMap<TrustedTypesFactoryLike, TrustedTypePoli
 /**
  * Resolve the Trusted Types policy used for writing the clone document.
  * Returns null when Trusted Types are unavailable or the policy could not be
- * created — document.write is not a Trusted Types sink, so the plain string
- * stays functional in both cases.
+ * created. A strict document may reject writes without a policy.
  * @internal – exported for testing only.
  */
 export const resolveTrustedTypesPolicy = (ownerWindow: Window | null): TrustedTypePolicyLike | null => {
@@ -128,224 +123,9 @@ export const createIFrameContainer = (
     return cloneIframeContainer;
 };
 
-const imageReady = (img: HTMLImageElement): Promise<Event | void | string> => {
-    return new Promise((resolve) => {
-        if (img.complete) {
-            resolve();
-            return;
-        }
-        if (!img.src) {
-            resolve();
-            return;
-        }
-        img.onload = resolve;
-        img.onerror = resolve;
-    });
-};
-
-const imagesReady = (document: HTMLDocument): Promise<unknown[]> => {
-    return Promise.all([].slice.call(document.images, 0).map(imageReady));
-};
-
 /**
- * Whether every CSS rule of the sheet (and of the @import chains it pulls
- * in) has been applied. A sheet is "attached" as soon as its rules are
- * readable; an external @import inside it may still be loading, which shows
- * up as an inaccessible CSSImportRule.sheet. `cssRules` can throw for
- * cross-origin sheets without a CORS-approved response — those rules cannot
- * be inspected, so the sheet counts as ready rather than blocking the render
- * forever.
- */
-const isSheetFullyApplied = (sheet: CSSStyleSheet | null, depth = 0): boolean => {
-    if (!sheet || depth > MAX_IMPORT_DEPTH) {
-        return true;
-    }
-    let rules: CSSRuleList | undefined;
-    try {
-        rules = sheet.cssRules;
-    } catch (_e) {
-        // SecurityError: cross-origin sheet. Inspectable or not, the browser
-        // has fetched it by the time cssRules exists.
-        return true;
-    }
-    if (!rules) {
-        return true;
-    }
-    for (let i = 0; i < rules.length; i++) {
-        const rule = rules[i] as (CSSRule & { styleSheet?: CSSStyleSheet | null }) | undefined;
-        if (!rule || !('styleSheet' in rule)) {
-            continue;
-        }
-        // Duck-typed CSSImportRule: `instanceof` breaks across realms (the
-        // clone iframe's rules come from another JS realm), and jsdom never
-        // constructs real CSSImportRule instances either. Per spec only
-        // CSSImportRule declares a styleSheet member, and it stays null
-        // while the imported sheet is still loading — so a null/missing
-        // inner sheet means the chain is in flight.
-        const inner = rule.styleSheet;
-        if (!inner || !isSheetFullyApplied(inner, depth + 1)) {
-            return false;
-        }
-    }
-    return true;
-};
-
-const MAX_IMPORT_DEPTH = 32;
-
-/** Collect every <link> in the document, including links inside shadow roots. */
-const collectLinks = (root: ParentNode, out: HTMLLinkElement[]): void => {
-    const links = root.querySelectorAll('link');
-    for (let i = 0; i < links.length; i++) {
-        const link = links[i];
-        if (link) {
-            out.push(link);
-        }
-    }
-    // Shadow roots are not reachable via querySelectorAll.
-    const ownerDocument = (root as Node).ownerDocument ?? (root as Document);
-    const walker = ownerDocument.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-    let current = walker.nextNode();
-    while (current) {
-        const shadowRoot = (current as Element).shadowRoot;
-        if (shadowRoot) {
-            collectLinks(shadowRoot, out);
-        }
-        current = walker.nextNode();
-    }
-};
-
-/**
- * Wait until every external stylesheet of the clone has been applied or
- * definitively failed, or the readiness budget expires.
- *
- * The clone is mounted by adoptNode() into an already-closed document
- * (close() must precede adoptNode for Chrome uppercase class-name matching,
- * see the mount sequence below), so the cloned <link rel="stylesheet">
- * elements are inserted after the document finished loading: they neither
- * delay the iframe load event nor change readyState, and the iframeLoader
- * readiness poll cannot observe them. On a cold cache the first capture
- * could then measure the clone before its external CSS arrived and render
- * an unstyled layout (issue #245). Inline <style> clones apply
- * synchronously and document-level adopted stylesheets are serialised at
- * clone time, so neither needs this wait.
- *
- * Readiness is polled rather than purely event-driven because a <style>
- * clone serialised from `createStyleClone` re-fetches its external @import
- * rules without firing link load/error events, and shadow-root links are
- * equally event-hostile in some engines. The poll covers both; link events
- * remain as the settle path for plain <link> fetches.
- * @internal – exported for testing only.
- */
-export const stylesheetsReady = (
-    documentClone: Document,
-    logger?: { warn: (msg: string) => void },
-    signal?: AbortSignal,
-    timeoutMs: number = STYLESHEET_READY_TIMEOUT_MS
-): Promise<void> => {
-    if (signal?.aborted) {
-        return Promise.resolve();
-    }
-    const pending: Promise<void>[] = [];
-    const links: HTMLLinkElement[] = [];
-    collectLinks(documentClone, links);
-    for (const link of links) {
-        if (link.sheet) {
-            continue;
-        }
-        // Alternate stylesheets are fetched lazily and may never fire load;
-        // disabled links never apply. Neither affects the rendered layout.
-        const rel = (link.getAttribute('rel') ?? '').trim().toLowerCase().split(/\s+/);
-        if (!rel.includes('stylesheet') || rel.includes('alternate') || link.disabled || !link.getAttribute('href')) {
-            continue;
-        }
-        pending.push(
-            new Promise<void>((resolve) => {
-                const href = link.href;
-                const settle = (): void => {
-                    link.removeEventListener('load', settle);
-                    link.removeEventListener('error', settle);
-                    signal?.removeEventListener('abort', onAbort);
-                    clearInterval(timer);
-                    resolve();
-                };
-                const onAbort = (): void => settle();
-                // The load may have completed between listing the links and
-                // registering the listeners below.
-                if (link.sheet) {
-                    resolve();
-                    return;
-                }
-                link.addEventListener('load', settle);
-                link.addEventListener('error', settle);
-                signal?.addEventListener('abort', onAbort, { once: true });
-                // Poll as a safety net: link load events are reliable for
-                // plain links, but the deadline is enforced here either way.
-                let elapsed = 0;
-                const timer = setInterval(() => {
-                    elapsed += STYLESHEET_READY_POLL_MS;
-                    if (link.sheet) {
-                        settle();
-                    } else if (elapsed >= timeoutMs) {
-                        logger?.warn(
-                            `Stylesheet ${href} did not finish loading within ${
-                                timeoutMs / 1000
-                            }s; continuing with a possibly unstyled clone`
-                        );
-                        settle();
-                    }
-                }, STYLESHEET_READY_POLL_MS);
-            })
-        );
-    }
-    // Style elements re-fetched over external @import: sheet exists, rules
-    // inside it may still be missing. Wait for those chains via polling.
-    const styleElements = documentClone.getElementsByTagName('style');
-    for (let i = 0; i < styleElements.length; i++) {
-        const style = styleElements[i];
-        const sheet = style?.sheet;
-        if (!sheet || !style?.textContent?.includes('@import')) {
-            continue;
-        }
-        if (isSheetFullyApplied(sheet)) {
-            continue;
-        }
-        pending.push(
-            new Promise<void>((resolve) => {
-                let elapsed = 0;
-                const timer = setInterval(() => {
-                    // Abort must not wait out the stylesheet deadline.
-                    if (signal?.aborted) {
-                        clearInterval(timer);
-                        resolve();
-                        return;
-                    }
-                    elapsed += STYLESHEET_READY_POLL_MS;
-                    const currentSheet = style.sheet;
-                    if ((currentSheet && isSheetFullyApplied(currentSheet)) || elapsed >= timeoutMs) {
-                        if (elapsed >= timeoutMs && !isSheetFullyApplied(currentSheet ?? null)) {
-                            logger?.warn(
-                                `@import chain in an inline <style> did not finish loading within ${
-                                    timeoutMs / 1000
-                                }s; continuing with a possibly unstyled clone`
-                            );
-                        }
-                        clearInterval(timer);
-                        resolve();
-                    }
-                }, STYLESHEET_READY_POLL_MS);
-            })
-        );
-    }
-    if (pending.length === 0) {
-        return Promise.resolve();
-    }
-    return Promise.all(pending).then(() => undefined);
-};
-
-/**
- * Wait for the clone iframe's load event, then poll until the mounted clone
- * reports a complete document. The mount is synchronous, so the adopted root
- * is already in place on the first poll tick — see the readiness check below.
+ * Check readiness as soon as load fires. Poll only if the document is still
+ * being populated. The caller separately waits for styles, fonts and images.
  * @internal – exported for testing only.
  */
 export const iframeLoader = (
@@ -380,25 +160,22 @@ export const iframeLoader = (
             reject(new DOMException('The operation was aborted.', 'AbortError'));
         };
 
+        const ready = (): boolean =>
+            documentClone.readyState === 'complete' && !!documentClone.documentElement?.childNodes.length;
+
         cloneWindow.onload = iframe.onload = () => {
             cloneWindow.onload = iframe.onload = null;
+            // An empty body is valid (issue #252). The head alone is enough.
+            if (ready()) {
+                cleanup();
+                resolve(iframe);
+                return;
+            }
             const maxAttempts = Math.ceil(CLONE_READY_TIMEOUT_MS / IFRAME_READY_POLL_MS);
             let attempts = 0;
             interval = setInterval(() => {
                 attempts++;
-                if (signal?.aborted) {
-                    onAbort();
-                    // The adopted clone root replaces the stub <html> synchronously
-                    // before the load event, so it is always populated by the first
-                    // poll tick. Checking <body> instead dated from when the
-                    // pseudo-hide <style> was the body's first child; since it
-                    // moved to <head> (2.6.1) an empty-body clone never satisfied
-                    // that check and every capture of such a document waited out
-                    // the full readiness budget (issue #252).
-                } else if (
-                    documentClone.documentElement.childNodes.length > 0 &&
-                    documentClone.readyState === 'complete'
-                ) {
+                if (ready()) {
                     cleanup();
                     resolve(iframe);
                 } else if (attempts >= maxAttempts) {
@@ -487,52 +264,73 @@ export const addBase = (targetELement: HTMLElement, baseUri: string) => {
     headEle?.insertBefore(baseNode, headEle?.firstChild ?? null);
 };
 
-export const mountCloneInIFrame = (
+// Run synchronously through adoption. The async boundary turns any write or
+// adoption failure into a rejection observed alongside the iframe load.
+const populateClone = async (
+    context: Context,
+    ownerDocument: Document,
+    documentClone: Document,
+    mount: CloneMountOptions,
+    signal: AbortSignal
+): Promise<void> => {
+    const ownerWindow = ownerDocument.defaultView!;
+    const scrollX = ownerWindow.pageXOffset;
+    const scrollY = ownerWindow.pageYOffset;
+    const baseUri = ownerDocument.baseURI;
+    documentClone.open();
+    const rawHTML = serializeDoctype(ownerDocument.doctype) + '<html></html>';
+    try {
+        const policy = resolveTrustedTypesPolicy(ownerWindow);
+        documentClone.write(policy ? policy.createHTML(rawHTML) : rawHTML);
+    } catch {
+        documentClone.write(rawHTML);
+    } finally {
+        restoreOwnerScroll(ownerDocument, scrollX, scrollY);
+    }
+    // Close before adopting the real root. Adopting into an open document
+    // breaks matching of uppercase class names in Chrome.
+    documentClone.close();
+    const adoptedNode = documentClone.adoptNode(mount.documentElement);
+    addBase(adoptedNode, baseUri);
+    documentClone.replaceChild(adoptedNode, documentClone.documentElement);
+    await cloneResourcesReady(documentClone, { logger: context.logger, signal, imageTimeout: mount.imageTimeout });
+};
+
+export const mountCloneInIFrame = async (
     context: Context,
     ownerDocument: Document,
     windowSize: Bounds,
     mount: CloneMountOptions
 ): Promise<HTMLIFrameElement> => {
-    const iframe: HTMLIFrameElement = createIFrameContainer(ownerDocument, windowSize, mount.container);
-
-    if (!iframe.contentWindow) {
-        throw new Error('Unable to find iframe window');
+    const { signal, onclone, clonedReferenceElement: referenceElement } = mount;
+    throwIfAborted(signal);
+    if (!referenceElement) {
+        throw new Error(`Error finding the ${mount.referenceElementName} in the cloned document`);
     }
-
-    const scrollX = (ownerDocument.defaultView as Window).pageXOffset;
-    const scrollY = (ownerDocument.defaultView as Window).pageYOffset;
-
-    const cloneWindow = iframe.contentWindow;
-    const documentClone: Document = cloneWindow.document;
-
-    /* Chrome doesn't detect relative background-images assigned in inline <style> sheets when fetched through getComputedStyle
-     if window url is about:blank, we can assign the url to current by writing onto the document
-     */
-
-    const iframeLoad = iframeLoader(iframe, context.logger, mount.signal).then(async () => {
-        const onclone = mount.onclone;
-
-        const referenceElement = mount.clonedReferenceElement;
-
-        if (typeof referenceElement === 'undefined') {
-            throw new Error(`Error finding the ${mount.referenceElementName} in the cloned document`);
+    const iframe = createIFrameContainer(ownerDocument, windowSize, mount.container);
+    // A failed write, watchdog or cancellation must stop the other waits
+    // as well. The caller only owns the iframe after a successful mount.
+    const controller = new AbortController();
+    const abort = (): void => controller.abort();
+    try {
+        const cloneWindow = iframe.contentWindow;
+        if (!cloneWindow) throw new Error('Unable to find iframe window');
+        const documentClone = cloneWindow.document;
+        signal?.addEventListener('abort', abort, { once: true });
+        throwIfAborted(signal);
+        await Promise.all([
+            iframeLoader(iframe, context.logger, controller.signal),
+            populateClone(context, ownerDocument, documentClone, mount, controller.signal)
+        ]);
+        throwIfAborted(signal);
+        const fontsReady = documentClone.fonts?.ready;
+        if (fontsReady) {
+            await waitWithAbort(fontsReady, signal);
+            throwIfAborted(signal);
         }
 
-        throwIfAborted(mount.signal);
-        await stylesheetWait;
-        throwIfAborted(mount.signal);
-        if (documentClone.fonts && documentClone.fonts.ready) {
-            await waitWithAbort(documentClone.fonts.ready, mount.signal);
-        }
-        throwIfAborted(mount.signal);
-
-        if (/(AppleWebKit)/g.test(navigator.userAgent)) {
-            await waitWithAbort(imagesReady(documentClone), mount.signal);
-            throwIfAborted(mount.signal);
-        }
-
-        // Restore scroll positions only after the stylesheet and font waits
-        // (and the image wait on WebKit). Before that a scroller can still be
+        // Restore scroll positions after styles, fonts and images have
+        // settled. Before that a scroller can still be
         // unstyled (no overflow, no height), and the browser clamps its
         // scrollTop to 0 (issue #259). The window offset comes after, so the
         // requested scrollX/scrollY wins over a restored <html> scroll.
@@ -542,9 +340,9 @@ export const mountCloneInIFrame = (
         if (typeof onclone === 'function') {
             await waitWithAbort(
                 Promise.resolve().then(() => onclone(documentClone, referenceElement)),
-                mount.signal
+                signal
             );
-            throwIfAborted(mount.signal);
+            throwIfAborted(signal);
         }
 
         // onclone can change layout above the viewport and trigger browser scroll
@@ -560,61 +358,11 @@ export const mountCloneInIFrame = (
         }
 
         return iframe;
-    });
-    /**
-     * The base URI used for resolving relative URLs (e.g. background-image) in the clone.
-     * Must come from the source document: the iframe document is about:blank, so
-     * documentClone.baseURI would break getComputedStyle() for relative background URLs.
-     */
-    const baseUri = ownerDocument.baseURI;
-    documentClone.open();
-    // The only dynamic content is the doctype declaration, whose components
-    // pass through sanitizeDoctypePart (markup delimiters stripped); the
-    // remainder is the static '<html></html>' skeleton.
-    const rawHTML = serializeDoctype(ownerDocument.doctype) + '<html></html>';
-    try {
-        const policy = resolveTrustedTypesPolicy(ownerDocument.defaultView);
-        const html = policy ? policy.createHTML(rawHTML) : rawHTML;
-        documentClone.write(html);
-    } catch (_e) {
-        documentClone.write(rawHTML);
-    }
-    // Chrome scrolls the parent document for some reason after the write to the cloned window???
-    restoreOwnerScroll(ownerDocument, scrollX, scrollY);
-    /**
-     * IMPORTANT: documentClone.close() MUST be called BEFORE adoptNode().
-     *
-     * In Chrome, calling adoptNode() while the document is still "open"
-     * (between document.open() and document.close()) causes CSS rules with
-     * uppercase characters in class names (e.g. ".MyClass") to not match
-     * correctly. Chrome's CSS engine only enters a fully-resolved matching
-     * mode once the document is closed.
-     *
-     * Correct order: open() → write() → close() → adoptNode() → replaceChild()
-     *
-     * Timing: close() queues the iframe 'load' event; because JS is single-threaded,
-     * the synchronous adoptNode() and replaceChild() below complete before that
-     * event is dispatched. iframeLoader's setInterval will therefore see the
-     * adopted root already in place on its first tick.
-     */
-    documentClone.close();
-    const adoptedNode = documentClone.adoptNode(mount.documentElement);
-    addBase(adoptedNode, baseUri);
-    documentClone.replaceChild(adoptedNode, documentClone.documentElement);
-
-    // Registered synchronously after the links enter the document and before
-    // any event can dispatch, so a stylesheet that is already cached (or that
-    // 404s immediately) can never slip past the listeners while the iframe
-    // load event is still queued.
-    const stylesheetWait = stylesheetsReady(documentClone, context.logger, mount.signal);
-
-    // The mount owns the iframe it created: when it rejects (load watchdog,
-    // abort, readiness timeout) the container has already been appended to
-    // the document, so it must be removed here — renderElement never receives
-    // the reference and cannot clean it up. A style attribute set before the
-    // removal would be pointless; the node is simply detached.
-    return iframeLoad.catch((error: unknown) => {
-        iframe.parentNode?.removeChild(iframe);
+    } catch (error) {
+        abort();
+        iframe.remove();
         throw error;
-    });
+    } finally {
+        signal?.removeEventListener('abort', abort);
+    }
 };

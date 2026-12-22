@@ -20,6 +20,7 @@ describe('optional filter surface lifecycle', () => {
     });
     afterEach(() => {
         vi.restoreAllMocks();
+        vi.unstubAllGlobals();
         vi.useRealTimers();
     });
 
@@ -54,6 +55,39 @@ describe('optional filter surface lifecycle', () => {
             renderFilterSurface(source, { functions: [{ kind: 'blur', value: 4 }] }, 1, 1)
         ).rejects.toBeInstanceOf(FilterSurfaceError);
         expect(image?.hasAttribute('src')).toBe(false);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it.each([false, true])('waits for the PNG inside an SVG in older WebKit (abort=%s)', async (abort) => {
+        vi.stubGlobal('CanvasRenderingContext2D', class {});
+        const controller = new AbortController();
+        const result = renderFilterSurface(
+            source,
+            { functions: [{ kind: 'blur', value: 2 }] },
+            1,
+            1,
+            controller.signal
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        expect(decode).toHaveBeenCalledOnce();
+        expect(vi.getTimerCount()).toBeGreaterThan(0);
+        if (abort) {
+            controller.abort();
+            await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+        } else {
+            await vi.advanceTimersByTimeAsync(4);
+            await expect(result).resolves.toMatchObject({ width: 10, height: 10 });
+        }
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('cleans up when decode throws synchronously', async () => {
+        decode.mockImplementation(() => {
+            throw new Error('unsupported');
+        });
+        await expect(renderFilterSurface(source, { functions: [{ kind: 'blur', value: 2 }] }, 1, 1)).rejects.toThrow(
+            'decode failed'
+        );
         expect(vi.getTimerCount()).toBe(0);
     });
 

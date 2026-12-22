@@ -7,20 +7,11 @@ import { BoxShadow } from '../../css/property-descriptors/box-shadow';
 import { BORDER_STYLE } from '../../css/property-descriptors/border-style';
 import { Path, transformPath } from '../path';
 import { BACKGROUND_CLIP } from '../../css/property-descriptors/background-clip';
-import { BoundCurves, calculateBorderBoxPath, calculateContentBoxPath, calculatePaddingBoxPath } from '../bound-curves';
-import {
-    CSSImageType,
-    CSSURLImage,
-    CSSLinearGradientImage,
-    CSSRadialGradientImage,
-    CSSConicGradientImage,
-    ICSSImage
-} from '../../css/types/image';
-import { calculateGradientDirection, calculateRadius, processColorStops } from '../../css/types/functions/gradient';
-import { getAbsoluteValue, FIFTY_PERCENT } from '../../css/types/length-percentage';
-import { rasterizeRadialGradient, stackRepeatingStops, toCanvasStops } from './gradient-rasterizer';
+import { BoundCurves, calculateBorderBoxPath, calculatePaddingBoxPath } from '../bound-curves';
+import { CSSImageType, CSSURLImage, isGradient } from '../../css/types/image';
+import { paintGradient } from './gradient-rasterizer';
+import { rasterizeTile } from './tile-pattern';
 import { at } from '../../core/util';
-import { getBackgroundValueForIndex } from '../background';
 import { contentBox } from '../box-sizing';
 import { ReplacedElementContainer } from '../../dom/replaced-elements';
 import {
@@ -58,7 +49,7 @@ import { TextRenderer } from './text-renderer';
 import { Context } from '../../core/context';
 import { BackgroundRenderer } from './background-renderer';
 import { BorderRenderer } from './border-renderer';
-import { BorderImageRenderer, resolveBorderImageOutset, resolveBorderImageWidths } from './border-image-renderer';
+import { BorderImageRenderer, resolveBorderImageOutset } from './border-image-renderer';
 import { EffectsRenderer } from './effects-renderer';
 import { createCanvasPath, formatCanvasPath } from './canvas-path';
 import { OUTLINE_STYLE } from '../../css/property-descriptors/outline';
@@ -524,7 +515,8 @@ export class CanvasRenderer {
                 styles.maskImage,
                 styles,
                 layoutArea,
-                async (url) => await this.context.cache.match(url)
+                async (url) => await this.context.cache.match(url),
+                this.options.scale
             );
         } catch (error) {
             this.context.logger.error(`Error rendering mask-image: ${error instanceof Error ? error.message : error}`);
@@ -610,7 +602,8 @@ export class CanvasRenderer {
                             maskSize: []
                         },
                         { left: 0, top: 0, width: elementBounds.width, height: elementBounds.height },
-                        async (url) => await this.context.cache.match(url)
+                        async (url) => await this.context.cache.match(url),
+                        this.options.scale
                     );
                     ctx.save();
                     try {
@@ -662,34 +655,34 @@ export class CanvasRenderer {
         }
     }
 
-    /**
-     * Helper method to render text with paint order support
-     * Reduces code duplication in line-clamp and normal rendering
-     */
-
-    // Helper method to truncate text and add ellipsis if needed
-
     renderReplacedElement(
         container: ReplacedElementContainer,
         curves: BoundCurves,
         image: HTMLImageElement | HTMLCanvasElement
     ): void {
-        const intrinsicWidth = (image as HTMLImageElement).naturalWidth || container.intrinsicWidth;
-        const intrinsicHeight = (image as HTMLImageElement).naturalHeight || container.intrinsicHeight;
-        if (image && intrinsicWidth > 0 && intrinsicHeight > 0) {
-            const box = contentBox(container);
-            const path = calculatePaddingBoxPath(curves);
-            this.path(path);
-            this.ctx.save();
+        // The cached image is loaded from currentSrc without density metadata.
+        // Fit the element in CSS pixels, then sample the full source bitmap.
+        const sourceWidth = (image as HTMLImageElement).naturalWidth || container.intrinsicWidth;
+        const sourceHeight = (image as HTMLImageElement).naturalHeight || container.intrinsicHeight;
+        const intrinsicWidth = container.intrinsicWidth || sourceWidth;
+        const intrinsicHeight = container.intrinsicHeight || sourceHeight;
+        const box = contentBox(container);
+        const { sx, sy, sw, sh, dx, dy, dw, dh } = calculateObjectFitRendering(
+            intrinsicWidth,
+            intrinsicHeight,
+            box,
+            container.styles.objectFit,
+            container.styles.objectPosition
+        );
+        if (dw <= 0 || dh <= 0) return;
+        const scaleX = sourceWidth / intrinsicWidth;
+        const scaleY = sourceHeight / intrinsicHeight;
+        this.path(calculatePaddingBoxPath(curves));
+        this.ctx.save();
+        try {
             this.ctx.clip();
-            const { sx, sy, sw, sh, dx, dy, dw, dh } = calculateObjectFitRendering(
-                intrinsicWidth,
-                intrinsicHeight,
-                box,
-                container.styles.objectFit,
-                container.styles.objectPosition
-            );
-            this.ctx.drawImage(image, sx, sy, sw, sh, dx, dy, dw, dh);
+            this.ctx.drawImage(image, sx * scaleX, sy * scaleY, sw * scaleX, sh * scaleY, dx, dy, dw, dh);
+        } finally {
             this.ctx.restore();
         }
     }
@@ -700,9 +693,11 @@ export class CanvasRenderer {
         const curves = paint.curves;
         const styles = container.styles;
         // Use content box for text overflow calculation (excludes padding and border)
-        const textBounds = contentBox(container);
-        for (const child of container.textNodes) {
-            await this.textRenderer.renderTextNode(child, styles, textBounds);
+        if (container.textNodes.length) {
+            const textBounds = contentBox(container);
+            for (const child of container.textNodes) {
+                this.textRenderer.renderTextNode(child, styles, textBounds);
+            }
         }
 
         await renderReplacedElements(
@@ -720,7 +715,9 @@ export class CanvasRenderer {
 
         renderFormElements(this.ctx, this.textRenderer, this.path.bind(this), container, styles);
 
-        await renderListMarker(this.ctx, this.context, this.textRenderer, paint, container, styles);
+        if (contains(styles.display, DISPLAY.LIST_ITEM)) {
+            await renderListMarker(this.ctx, this.context, this.textRenderer, paint, container, styles);
+        }
     }
 
     async renderStackContent(stack: StackingContext): Promise<void> {
@@ -873,7 +870,6 @@ export class CanvasRenderer {
         }
         const styles = paint.container.styles;
         const hasBackground = !isTransparent(styles.backgroundColor) || styles.backgroundImage.length;
-        const hasTextClip = hasTextBackgroundClip(styles);
 
         const borders = [
             { style: styles.borderTopStyle, color: styles.borderTopColor, width: styles.borderTopWidth },
@@ -882,37 +878,21 @@ export class CanvasRenderer {
             { style: styles.borderLeftStyle, color: styles.borderLeftColor, width: styles.borderLeftWidth }
         ];
 
-        const backgroundClipValue = getBackgroundValueForIndex(styles.backgroundClip, 0);
-        const backgroundPaintingArea = calculateBackgroundCurvedPaintingArea(backgroundClipValue, paint.curves);
-
-        if (hasBackground || styles.boxShadow.length) {
-            // Handle background-clip: text
-            if (hasTextClip && paint.container.textNodes.length > 0) {
+        if (hasBackground) {
+            if (paint.container.textNodes.length && hasTextBackgroundClip(styles)) {
                 await this.textClipRenderer.render(paint);
             } else {
-                this.ctx.save();
-                try {
-                    this.path(backgroundPaintingArea);
-                    this.ctx.clip();
-
-                    if (!isTransparent(styles.backgroundColor)) {
-                        this.ctx.fillStyle = asString(styles.backgroundColor);
-                        this.ctx.fill();
-                    }
-
-                    await this.backgroundRenderer.renderBackgroundImage(paint.container);
-                } finally {
-                    this.ctx.restore();
-                }
+                await this.backgroundRenderer.renderBackground(paint.container, paint.curves, this.surfaceBudget);
             }
+        }
 
-            for (const shadow of styles.boxShadow.slice(0).reverse()) {
-                if (this.surfaceRoot && !shadow.inset) {
-                    await this.renderSurfaceBoxShadow(paint, shadow);
-                    continue;
-                }
-                await paintBoxShadow(this.ctx, paint, shadow, this.options, this.surfaceBudget);
+        for (let i = styles.boxShadow.length - 1; i >= 0; i--) {
+            const shadow = at(styles.boxShadow, i);
+            if (this.surfaceRoot && !shadow.inset) {
+                await this.renderSurfaceBoxShadow(paint, shadow);
+                continue;
             }
+            await paintBoxShadow(this.ctx, paint, shadow, this.options, this.surfaceBudget);
         }
 
         // Render border-image if present (replaces traditional borders per CSS spec)
@@ -925,42 +905,40 @@ export class CanvasRenderer {
                 Math.max(0, styles.borderBottomWidth),
                 Math.max(0, styles.borderLeftWidth)
             ];
-            let image: HTMLImageElement | HTMLCanvasElement | null = null;
+            const outset = resolveBorderImageOutset(styles.borderImageOutset, borderWidths);
+            const area = bounds.add(-outset.left, -outset.top, outset.left + outset.right, outset.top + outset.bottom);
+            let image: HTMLImageElement | HTMLCanvasElement | undefined;
             if (source.type === CSSImageType.URL) {
                 const url = (source as CSSURLImage).url;
                 try {
-                    image = (await this.context.cache.match(url)) ?? null;
+                    image = await this.context.cache.match(url);
                 } catch (e) {
                     this.context.logger.error(`Error loading border-image ${url}`);
                 }
-            } else {
-                // Gradient sources: rasterise the gradient across the border
-                // image area, then run the same 9-slice pipeline as for images.
-                image = this.rasterizeGradientSource(source, bounds);
+            } else if (isGradient(source)) {
+                const width = Math.ceil(area.width);
+                const height = Math.ceil(area.height);
+                image = rasterizeTile(this.canvas.ownerDocument, width, height, (ctx) =>
+                    paintGradient(ctx, source, { left: 0, top: 0, width, height })
+                );
             }
             if (image) {
-                const outset = resolveBorderImageOutset(styles.borderImageOutset, borderWidths);
-                const area = bounds.add(
-                    -outset.left,
-                    -outset.top,
-                    outset.left + outset.right,
-                    outset.top + outset.bottom
-                );
-                const widths = resolveBorderImageWidths(styles.borderImageWidth, borderWidths, area);
-                this.borderImageRenderer.renderBorderImage(
-                    bounds,
-                    image as HTMLImageElement,
-                    styles.borderImageSlice,
-                    styles.borderImageRepeat,
-                    widths[0],
-                    widths[1],
-                    widths[2],
-                    widths[3],
-                    outset
-                );
+                try {
+                    this.borderImageRenderer.renderBorderImage(
+                        area,
+                        image,
+                        styles.borderImageSlice,
+                        styles.borderImageRepeat,
+                        ...borderWidths,
+                        styles.borderImageWidth
+                    );
+                } finally {
+                    if (!('naturalWidth' in image)) releaseSurface(image);
+                }
+                this.renderOutline(paint);
+                return;
             }
-            // When border-image is present, skip regular border rendering
-            return;
+            // If loading or rasterisation failed, CSS uses the normal borders.
         }
 
         // The iframe bitmap ends at the content box. Draw a uniform frame
@@ -1095,125 +1073,6 @@ export class CanvasRenderer {
     }
 
     /**
-     * Rasterise a gradient border-image-source across the border image area.
-     * CSS allows any <image> as the border-image source; gradients are painted
-     * over the whole border-image box and then sliced by the regular 9-slice
-     * pipeline, matching browser behaviour for `border-image: linear-gradient()`.
-     * Returns null when the gradient could not be painted.
-     */
-    private rasterizeGradientSource(source: ICSSImage, bounds: Bounds): HTMLCanvasElement | null {
-        const width = Math.max(1, Math.ceil(bounds.width));
-        const height = Math.max(1, Math.ceil(bounds.height));
-        const ownerDocument = this.ctx.canvas.ownerDocument ?? document;
-        const canvas = ownerDocument.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-            return null;
-        }
-
-        if (source.type === CSSImageType.LINEAR_GRADIENT || source.type === CSSImageType.REPEATING_LINEAR_GRADIENT) {
-            const gradientImage = source as CSSLinearGradientImage;
-            const [lineLength, x0, y0, x1, y1] = calculateGradientDirection(gradientImage.angle, width, height);
-            const processed = processColorStops(gradientImage.stops, lineLength || width);
-            const repeating = source.type === CSSImageType.REPEATING_LINEAR_GRADIENT;
-            // Repeating gradients stack the one-cycle stop list periodically.
-            const stacked = repeating ? stackRepeatingStops(processed) : null;
-            const gradient = ctx.createLinearGradient(x0, y0, x1, y1);
-            if (stacked) {
-                stacked.forEach((colorStop) => {
-                    gradient.addColorStop(Math.min(1, Math.max(0, colorStop.stop)), colorStop.color);
-                });
-            } else if (repeating) {
-                // Degenerate period repeats nothing — last colour across the box.
-                const lastColor = asString(at(processed, processed.length - 1).color);
-                gradient.addColorStop(0, lastColor);
-                gradient.addColorStop(1, lastColor);
-            } else {
-                toCanvasStops(processed).forEach((colorStop) => {
-                    gradient.addColorStop(colorStop.stop, colorStop.color);
-                });
-            }
-            ctx.fillStyle = gradient;
-            ctx.fillRect(0, 0, width, height);
-            return canvas;
-        }
-        if (source.type === CSSImageType.RADIAL_GRADIENT || source.type === CSSImageType.REPEATING_RADIAL_GRADIENT) {
-            const gradientImage = source as CSSRadialGradientImage;
-            const position = gradientImage.position.length === 0 ? [FIFTY_PERCENT] : gradientImage.position;
-            const cx = getAbsoluteValue(at(position, 0), width);
-            const cy = getAbsoluteValue(at(position, position.length - 1), height);
-            const [rx, ry] = calculateRadius(gradientImage, cx, cy, width, height);
-            if (rx <= 0 || ry <= 0) {
-                return null;
-            }
-            const ownerDocument = this.ctx.canvas.ownerDocument ?? document;
-            const rasterized = rasterizeRadialGradient(
-                ownerDocument,
-                rx,
-                ry,
-                gradientImage.stops,
-                source.type === CSSImageType.REPEATING_RADIAL_GRADIENT
-            );
-            if (!rasterized) {
-                return null;
-            }
-            // Outside the ending shape the gradient continues with its last
-            // colour, so cover the whole border-image box before drawing the
-            // ellipse (drawn at its 2rx × 2ry device box around the centre).
-            ctx.fillStyle = rasterized.lastColor;
-            ctx.fillRect(0, 0, width, height);
-            ctx.drawImage(rasterized.canvas, cx - rx, cy - ry, rx * 2, ry * 2);
-            releaseSurface(rasterized.canvas);
-            return canvas;
-        }
-        if (source.type === CSSImageType.CONIC_GRADIENT || source.type === CSSImageType.REPEATING_CONIC_GRADIENT) {
-            const gradientImage = source as CSSConicGradientImage;
-            // Canvas conic gradients measure angles from the positive x-axis
-            // clockwise; CSS conic gradients start at the 12 o'clock position.
-            const cx = getAbsoluteValue(at(gradientImage.position, 0), width);
-            const cy = getAbsoluteValue(at(gradientImage.position, 1), height);
-            const gradient = ctx.createConicGradient(gradientImage.angle - Math.PI / 2, cx, cy);
-            let stops: Array<{ stop: number; color: string }>;
-            if (source.type === CSSImageType.REPEATING_CONIC_GRADIENT) {
-                // Stack the one-cycle stop list periodically across the full
-                // sweep; the band covering the end extends flat to 1.
-                const processed = processColorStops(gradientImage.stops, 1);
-                const first = at(processed, 0);
-                const last = at(processed, processed.length - 1);
-                const period = Math.max(last.stop - first.stop, 0.01);
-                stops = [];
-                const cycles = Math.ceil(1 / period);
-                for (let k = 0; k < cycles; k++) {
-                    for (const s of processed) {
-                        const stop = k * period + (s.stop - first.stop);
-                        if (stop > 1) break;
-                        stops.push({ stop, color: asString(s.color) });
-                    }
-                }
-                const lastIncluded = at(stops, stops.length - 1);
-                if (lastIncluded && lastIncluded.stop < 1) {
-                    stops.push({ stop: 1, color: lastIncluded.color });
-                }
-            } else {
-                stops = processColorStops(gradientImage.stops, Math.max(width, height)).map((colorStop) => ({
-                    stop: colorStop.stop,
-                    color: asString(colorStop.color)
-                }));
-            }
-            stops.forEach((s) => {
-                gradient.addColorStop(Math.min(1, Math.max(0, s.stop)), s.color);
-            });
-            ctx.fillStyle = gradient;
-            ctx.fillRect(0, 0, width, height);
-            return canvas;
-        }
-        this.context.logger.warn('Unsupported border-image source; only URL and gradient images are supported');
-        return null;
-    }
-
-    /**
      * Filter the already-painted content beneath the element's border box and
      * paint the result back, approximating CSS backdrop-filter for the chain
      * subset the filter surface backends support.
@@ -1307,18 +1166,6 @@ export class CanvasRenderer {
         }
     }
 }
-
-const calculateBackgroundCurvedPaintingArea = (clip: BACKGROUND_CLIP, curves: BoundCurves): Path[] => {
-    switch (clip) {
-        case BACKGROUND_CLIP.BORDER_BOX:
-            return calculateBorderBoxPath(curves);
-        case BACKGROUND_CLIP.CONTENT_BOX:
-            return calculateContentBoxPath(curves);
-        case BACKGROUND_CLIP.PADDING_BOX:
-        default:
-            return calculatePaddingBoxPath(curves);
-    }
-};
 
 /**
  * Check if any background layer uses background-clip: text

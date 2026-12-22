@@ -13,7 +13,8 @@ export const textTransform: IPropertyIdentValueDescriptor<TEXT_TRANSFORM> = {
     prefix: false,
     type: PropertyDescriptorParsingType.IDENT_VALUE,
     parse: (_context: Context, textTransform: string) => {
-        switch (textTransform) {
+        // Casing can be combined with full-width and full-size-kana.
+        switch (textTransform.split(' ', 1)[0]) {
             case 'uppercase':
                 return TEXT_TRANSFORM.UPPERCASE;
             case 'lowercase':

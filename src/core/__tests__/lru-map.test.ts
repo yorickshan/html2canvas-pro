@@ -2,6 +2,31 @@ import { describe, it, expect } from 'vitest';
 import { LRUMap } from '../lru-map';
 
 describe('LRUMap', () => {
+    it('supports undefined keys even when evicting the oldest entry', () => {
+        const cache = new LRUMap<string | undefined, number>(2);
+        cache.set(undefined, 1);
+        cache.set('a', 2);
+        cache.set('b', 3);
+        expect(cache.size).toBe(2);
+        expect(cache.get(undefined)).toBeUndefined();
+        cache.set(undefined, 4);
+        expect(cache.get(undefined)).toBe(4);
+        cache.get('b');
+        cache.get('b');
+        cache.set('c', 5);
+        expect(cache.get(undefined)).toBeUndefined();
+        expect(cache.get('b')).toBe(3);
+    });
+
+    it('promotes keys with undefined values', () => {
+        const cache = new LRUMap<string, number | undefined>(2);
+        cache.set('a', undefined);
+        cache.set('b', 2);
+        cache.get('a');
+        cache.set('c', 3);
+        expect(cache.get('b')).toBeUndefined();
+    });
+
     it('stores and retrieves values', () => {
         const cache = new LRUMap<string, number>(10);
         cache.set('a', 1);

@@ -14,11 +14,10 @@
  * ```
  */
 export class LRUMap<K, V> {
-    private readonly _map: Map<K, V>;
+    private readonly _map = new Map<K, V>();
+    private newest?: K;
 
-    constructor(private readonly maxSize: number) {
-        this._map = new Map();
-    }
+    constructor(private readonly maxSize: number) {}
 
     /**
      * Get a value by key.
@@ -26,13 +25,14 @@ export class LRUMap<K, V> {
      * Returns `undefined` on miss.
      */
     get(key: K): V | undefined {
-        if (!this._map.has(key)) {
-            return undefined;
+        const value = this._map.get(key);
+        // Most adjacent elements share many computed values. Reading the
+        // newest entry already preserves insertion order.
+        if (key !== this.newest && (value !== undefined || this._map.has(key))) {
+            this._map.delete(key);
+            this._map.set(key, value as V);
+            this.newest = key;
         }
-        // Delete-then-set promotes the entry to MRU position.
-        const value = this._map.get(key)!;
-        this._map.delete(key);
-        this._map.set(key, value);
         return value;
     }
 
@@ -43,15 +43,12 @@ export class LRUMap<K, V> {
      * evicted before inserting.
      */
     set(key: K, value: V): void {
-        if (this._map.has(key)) {
-            this._map.delete(key);
-        } else if (this._map.size >= this.maxSize) {
-            const oldestKey = this._map.keys().next().value;
-            if (oldestKey !== undefined) {
-                this._map.delete(oldestKey);
-            }
+        if (!this._map.delete(key) && this._map.size >= this.maxSize) {
+            const oldest = this._map.keys().next();
+            if (!oldest.done) this._map.delete(oldest.value);
         }
         this._map.set(key, value);
+        this.newest = key;
     }
 
     /** Current number of entries. */
@@ -62,5 +59,6 @@ export class LRUMap<K, V> {
     /** Remove all entries. */
     clear(): void {
         this._map.clear();
+        this.newest = undefined;
     }
 }

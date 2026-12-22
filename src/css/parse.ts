@@ -69,8 +69,9 @@ import { wordBreak } from './property-descriptors/word-break';
 import { whiteSpace } from './property-descriptors/white-space';
 import { writingMode } from './property-descriptors/writing-mode';
 import { zIndex } from './property-descriptors/z-index';
-import { isIdentToken, Parser } from './syntax/parser';
-import { Tokenizer } from './syntax/tokenizer';
+import { Parser } from './syntax/parser';
+import { TokenType } from './syntax/token-types';
+import { LRUMap } from '../core/lru-map';
 import { color as colorType } from './types/color';
 import { angle } from './types/angle';
 import { image } from './types/image';
@@ -226,92 +227,72 @@ export const STANDARD_PROPERTIES: [string, CSSPropertyDescriptor<unknown>, strin
     ['webkitBoxReflect', webkitBoxReflect, 'webkitBoxReflect']
 ];
 
-const parseCache = new Map<CSSPropertyDescriptor<any>, Map<string, unknown>>();
+const parseCache = new WeakMap<CSSPropertyDescriptor<unknown>, LRUMap<string, unknown>>();
 
-export const parse = (context: Context, descriptor: CSSPropertyDescriptor<any>, style?: string | null) => {
-    let rawValue = style !== null && typeof style !== 'undefined' ? style.toString() : descriptor.initialValue;
-
-    // A whitespace-only (or empty) computed value makes the tokenizer emit only an
-    // EOF token, which parseComponentValue() turns into a "unexpected EOF" SyntaxError.
-    // Some browsers produce such values for web-component shadow styles (see #225);
-    // fall back to the descriptor's initialValue so capture never crashes on them.
-    if (rawValue.trim() === '') {
-        rawValue = descriptor.initialValue;
-    }
-
-    let valueCache = parseCache.get(descriptor);
-    if (valueCache) {
-        const cached = valueCache.get(rawValue);
-        if (cached !== undefined) {
-            valueCache.delete(rawValue);
-            valueCache.set(rawValue, cached);
-            return cached;
-        }
-    }
-
-    const tokenizer = Tokenizer.get();
-    tokenizer.write(rawValue);
-    const parser = new Parser(tokenizer.read());
-    Tokenizer.release(tokenizer);
-
-    // Use IIFE so TS infers the return type of each branch (no `let result: any`)
-    const result = (() => {
-        switch (descriptor.type) {
-            case PropertyDescriptorParsingType.IDENT_VALUE: {
-                const token = parser.parseComponentValue();
-                return descriptor.parse(context, isIdentToken(token) ? token.value : descriptor.initialValue);
-            }
-            case PropertyDescriptorParsingType.VALUE:
-                return descriptor.parse(context, parser.parseComponentValue());
-            case PropertyDescriptorParsingType.LIST:
-                return descriptor.parse(context, parser.parseComponentValues());
-            case PropertyDescriptorParsingType.TOKEN_VALUE:
-                return parser.parseComponentValue();
-            case PropertyDescriptorParsingType.TYPE_VALUE:
-                switch (descriptor.format) {
-                    case 'angle':
-                        return angle.parse(context, parser.parseComponentValue());
-                    case 'color':
-                        return colorType.parse(context, parser.parseComponentValue());
-                    case 'image':
-                        return image.parse(context, parser.parseComponentValue());
-                    case 'length': {
-                        const length = parser.parseComponentValue();
-                        return isLength(length) ? length : ZERO_LENGTH;
-                    }
-                    case 'length-percentage': {
-                        const value = parser.parseComponentValue();
-                        return isLengthPercentage(value) ? value : ZERO_LENGTH;
-                    }
-                    case 'time':
-                        return time.parse(context, parser.parseComponentValue());
-                }
-        }
-    })();
-
-    if (!valueCache) {
-        valueCache = new Map();
-        parseCache.set(descriptor, valueCache);
-    }
-    // Skip caching for descriptors whose parse() has the critical side effect
-    // of calling context.cache.addImage() which must run on every render pass
-    // (different cache instances per html2canvas call). Two paths:
-    // 1. Per-descriptor skipCache flag (backgroundImage, listStyleImage,
-    //    borderImageSource — all call image.parse() internally).
-    // 2. TYPE_VALUE + format 'image' — the image type descriptor itself,
-    //    which calls addImage() directly.
-    const skipCache =
+export const parse = <T>(context: Context, descriptor: CSSPropertyDescriptor<T>, style?: string | null): T => {
+    // Some engines return whitespace-only computed values in shadow trees
+    // (#225). The strict single-value parser would otherwise encounter EOF.
+    const rawValue = style?.toString().trim() || descriptor.initialValue;
+    // Images register URLs with this render's cache and image-set depends on
+    // this window's DPR. Always run descriptors with side effects.
+    if (
         descriptor.skipCache ||
-        (descriptor.type === PropertyDescriptorParsingType.TYPE_VALUE && descriptor.format === 'image');
-    if (!skipCache) {
-        if (valueCache.size >= PARSE_CACHE_MAX_PER_DESCRIPTOR) {
-            const oldestKey = valueCache.keys().next().value;
-            if (oldestKey !== undefined) {
-                valueCache.delete(oldestKey);
-            }
-        }
-        valueCache.set(rawValue, result);
+        (descriptor.type === PropertyDescriptorParsingType.TYPE_VALUE && descriptor.format === 'image')
+    ) {
+        return parseValue(context, descriptor, rawValue) as T;
     }
 
-    return result;
+    let values = parseCache.get(descriptor);
+    if (!values) {
+        values = new LRUMap(PARSE_CACHE_MAX_PER_DESCRIPTOR);
+        parseCache.set(descriptor, values);
+    } else {
+        const cached = values.get(rawValue);
+        if (cached !== undefined) return cached as T;
+    }
+    const result = parseValue(context, descriptor, rawValue);
+    values.set(rawValue, result);
+    return result as T;
+};
+
+const parseValue = (context: Context, descriptor: CSSPropertyDescriptor<unknown>, rawValue: string): unknown => {
+    // Computed keyword properties may contain several components, e.g.
+    // "layout paint" or "oblique 15deg". Let the descriptor read the whole
+    // value instead of requiring a single identifier.
+    if (descriptor.type === PropertyDescriptorParsingType.IDENT_VALUE) {
+        return descriptor.parse(context, rawValue);
+    }
+    // Image descriptors run on every element. The default keyword needs
+    // only a fresh identifier, with no tokenizer or parser allocation.
+    if (rawValue === 'none') {
+        const token = { type: TokenType.IDENT_TOKEN, value: rawValue } as const;
+        if (descriptor.type === PropertyDescriptorParsingType.VALUE) return descriptor.parse(context, token);
+        if (descriptor.type === PropertyDescriptorParsingType.LIST) return descriptor.parse(context, [token]);
+    }
+    const parser = Parser.create(rawValue);
+    switch (descriptor.type) {
+        case PropertyDescriptorParsingType.VALUE:
+            return descriptor.parse(context, parser.parseComponentValue());
+        case PropertyDescriptorParsingType.LIST:
+            return descriptor.parse(context, parser.parseComponentValues());
+        case PropertyDescriptorParsingType.TOKEN_VALUE:
+            return parser.parseComponentValue();
+        case PropertyDescriptorParsingType.TYPE_VALUE: {
+            const value = parser.parseComponentValue();
+            switch (descriptor.format) {
+                case 'angle':
+                    return angle.parse(context, value);
+                case 'color':
+                    return colorType.parse(context, value);
+                case 'image':
+                    return image.parse(context, value);
+                case 'length':
+                    return isLength(value) ? value : ZERO_LENGTH;
+                case 'length-percentage':
+                    return isLengthPercentage(value) ? value : ZERO_LENGTH;
+                case 'time':
+                    return time.parse(context, value);
+            }
+        }
+    }
 };

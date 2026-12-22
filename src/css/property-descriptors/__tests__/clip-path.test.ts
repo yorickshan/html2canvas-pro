@@ -6,11 +6,19 @@ import { TokenType } from '../../syntax/tokenizer';
 
 /** Helper that runs a CSS value string through the clipPath descriptor. */
 const parse = (css: string): ClipPathValue => {
-    const token = Parser.parseValue(css);
+    const token = Parser.parseValues(css);
     return clipPath.parse(null as any, token);
 };
 
 describe('clip-path property descriptor', () => {
+    it('parses a geometry box on either side of a shape', () => {
+        const clip = parse('inset(5px) content-box');
+        expect(clip.box).toBe('content-box');
+        expect(parse('content-box inset(5px)')).toEqual(clip);
+        expect(parse('padding-box')).toEqual(parse('inset(0) padding-box'));
+        expect(parse('rect(5px 75px 35px 25px)')).toMatchObject({ fromOrigin: true });
+    });
+
     // ------------------------------------------------------------------ none
     describe('none / fallbacks', () => {
         it('should return NONE for "none"', () => {

@@ -3,7 +3,7 @@ import { backgroundImage } from './background-image';
 import { backgroundPosition, type BackgroundPosition } from './background-position';
 import { backgroundRepeat, type BackgroundRepeat } from './background-repeat';
 import { backgroundSize, type BackgroundSize } from './background-size';
-import { ICSSImage } from '../types/image';
+import { CSSImageType, ICSSImage } from '../types/image';
 
 /**
  * CSS Masking (mask-image / mask-position / mask-repeat / mask-size).
@@ -29,7 +29,11 @@ export const maskImage: IPropertyListDescriptor<MaskImage> = {
     prefix: false,
     type: PropertyDescriptorParsingType.LIST,
     skipCache: true,
-    parse: backgroundImage.parse
+    parse: (context, tokens) => {
+        const layers = backgroundImage.parse(context, tokens);
+        // A list containing only "none" has no masking effect.
+        return layers.length && layers.every((layer) => layer.type === CSSImageType.NONE) ? [] : layers;
+    }
 };
 
 export const maskPosition: IPropertyListDescriptor<MaskPosition> = {

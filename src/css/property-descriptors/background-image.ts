@@ -1,5 +1,4 @@
-import { TokenType } from '../syntax/tokenizer';
-import { ICSSImage, image, isSupportedImage } from '../types/image';
+import { CSSImageType, ICSSImage, image, isSupportedImage } from '../types/image';
 import { IPropertyListDescriptor, PropertyDescriptorParsingType } from '../property-descriptor';
 import { CSSValue, nonFunctionArgSeparator } from '../syntax/parser';
 import { Context } from '../../core/context';
@@ -11,18 +10,14 @@ export const backgroundImage: IPropertyListDescriptor<ICSSImage[]> = {
     prefix: false,
     skipCache: true,
     parse: (context: Context, tokens: CSSValue[]) => {
-        if (tokens.length === 0) {
-            return [];
+        // Even a transparent layer occupies a slot in the position, size,
+        // clip and blend-mode lists. Skip allocating for the default "none".
+        if (tokens.length === 1 && !isSupportedImage(tokens[0]!)) return [];
+        const layers: ICSSImage[] = [];
+        for (const value of tokens) {
+            if (!nonFunctionArgSeparator(value)) continue;
+            layers.push(isSupportedImage(value) ? image.parse(context, value) : { type: CSSImageType.NONE });
         }
-
-        const first = tokens[0];
-
-        if (first && first.type === TokenType.IDENT_TOKEN && first.value === 'none') {
-            return [];
-        }
-
-        return tokens
-            .filter((value) => nonFunctionArgSeparator(value) && isSupportedImage(value))
-            .map((value) => image.parse(context, value));
+        return layers;
     }
 };

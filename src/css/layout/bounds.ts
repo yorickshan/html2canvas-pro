@@ -22,31 +22,16 @@ export class Bounds {
     }
 
     static fromDOMRectList(context: Context, domRectList: DOMRectList): Bounds {
-        const rects = Array.from(domRectList);
-
-        // First try to find a rect with non-zero width
-        let domRect = rects.find((rect) => rect.width !== 0);
-
-        // If not found, try to find a rect with non-zero height
-        // This handles cases like inline-flex with single child where width might be 0
-        if (!domRect) {
-            domRect = rects.find((rect) => rect.height !== 0);
+        // Prefer a non-zero width, then height, then the first position.
+        // Most ranges only have one rect, so avoid copying the entire list.
+        let fallback: DOMRect | undefined;
+        for (let i = 0; i < domRectList.length; i++) {
+            const rect = domRectList[i];
+            if (!rect) continue;
+            if (rect.width !== 0) return Bounds.fromClientRect(context, rect);
+            if (!fallback || (fallback.height === 0 && rect.height !== 0)) fallback = rect;
         }
-
-        // If still not found but rects exist, use the first rect
-        // Position info (left, top) might still be valid even if dimensions are 0
-        if (!domRect && rects.length > 0) {
-            domRect = rects[0];
-        }
-
-        return domRect
-            ? new Bounds(
-                  domRect.left + context.windowBounds.left,
-                  domRect.top + context.windowBounds.top,
-                  domRect.width,
-                  domRect.height
-              )
-            : Bounds.EMPTY;
+        return fallback ? Bounds.fromClientRect(context, fallback) : Bounds.EMPTY;
     }
 
     static EMPTY = new Bounds(0, 0, 0, 0);

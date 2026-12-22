@@ -1,8 +1,10 @@
 import { IPropertyListDescriptor, PropertyDescriptorParsingType } from '../property-descriptor';
-import { at } from '../../core/util';
-import { CSSValue, isIdentToken, nonWhiteSpace } from '../syntax/parser';
+import { expandBorderSides } from './border-image-width';
+import { CSSValue, isIdentToken } from '../syntax/parser';
 import { TokenType } from '../syntax/tokenizer';
 import { Context } from '../../core/context';
+
+type SliceUnit = 'number' | 'percent';
 
 export interface BorderImageSlice {
     top: number;
@@ -10,21 +12,10 @@ export interface BorderImageSlice {
     bottom: number;
     left: number;
     fill: boolean;
-    unit: 'number' | 'percent';
+    unit: SliceUnit;
+    // A single unit covers most declarations. Only mixed shorthands need one per side.
+    units?: [SliceUnit, SliceUnit, SliceUnit, SliceUnit];
 }
-
-const fillSides = (sides: number[]): [number, number, number, number] => {
-    const result = [...sides];
-    if (result.length === 1) {
-        const only = at(result, 0);
-        result.push(only, only, only);
-    } else if (result.length === 2) {
-        result.push(at(result, 0), at(result, 1));
-    } else if (result.length === 3) {
-        result.push(at(result, 1));
-    }
-    return [at(result, 0), at(result, 1), at(result, 2), at(result, 3)];
-};
 
 export const borderImageSlice: IPropertyListDescriptor<BorderImageSlice> = {
     name: 'border-image-slice',
@@ -32,27 +23,20 @@ export const borderImageSlice: IPropertyListDescriptor<BorderImageSlice> = {
     prefix: false,
     type: PropertyDescriptorParsingType.LIST,
     parse: (_context: Context, tokens: CSSValue[]): BorderImageSlice => {
-        const filtered = tokens.filter(nonWhiteSpace);
         const values: number[] = [];
+        const units: SliceUnit[] = [];
         let fill = false;
-        let unit: 'number' | 'percent' = 'percent';
-
-        for (const token of filtered) {
-            if (isIdentToken(token) && token.value === 'fill') {
-                fill = true;
-                continue;
-            }
-            if (token.type === TokenType.NUMBER_TOKEN) {
+        for (const token of tokens) {
+            if (isIdentToken(token) && token.value === 'fill') fill = true;
+            if (token.type === TokenType.NUMBER_TOKEN || token.type === TokenType.PERCENTAGE_TOKEN) {
                 values.push(token.number);
-                unit = 'number';
-            } else if (token.type === TokenType.PERCENTAGE_TOKEN) {
-                values.push(token.number);
-                unit = 'percent';
+                units.push(token.type === TokenType.NUMBER_TOKEN ? 'number' : 'percent');
             }
         }
-
-        const [top, right, bottom, left] = fillSides(values.length > 0 ? values : [100]);
-
-        return { top, right, bottom, left, fill, unit };
+        const [top, right, bottom, left] = expandBorderSides(values.length ? values : [100]);
+        const unit = units[0] ?? 'percent';
+        const slice: BorderImageSlice = { top, right, bottom, left, fill, unit };
+        if (units.some((u) => u !== unit)) slice.units = expandBorderSides(units);
+        return slice;
     }
 };

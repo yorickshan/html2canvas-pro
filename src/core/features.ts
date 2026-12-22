@@ -59,10 +59,11 @@ export const createForeignObjectSVG = (
     x: number,
     y: number,
     node: Node
-): SVGForeignObjectElement => {
+): SVGSVGElement => {
+    const ownerDocument = node.ownerDocument ?? document;
     const xmlns = 'http://www.w3.org/2000/svg';
-    const svg = document.createElementNS(xmlns, 'svg');
-    const foreignObject = document.createElementNS(xmlns, 'foreignObject');
+    const svg = ownerDocument.createElementNS(xmlns, 'svg');
+    const foreignObject = ownerDocument.createElementNS(xmlns, 'foreignObject');
     svg.setAttributeNS(null, 'width', width.toString());
     svg.setAttributeNS(null, 'height', height.toString());
 

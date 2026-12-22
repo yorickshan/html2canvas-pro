@@ -234,8 +234,12 @@ function canvasLike(source: HTMLCanvasElement): HTMLCanvasElement {
 
 const decodeSurface = (image: HTMLImageElement, signal?: AbortSignal): Promise<void> =>
     new Promise((resolve, reject) => {
+        let settled = false;
+        let drawTimer: ReturnType<typeof setTimeout> | undefined;
         const finish = (error?: Error) => {
+            settled = true;
             clearTimeout(timer);
+            clearTimeout(drawTimer);
             signal?.removeEventListener('abort', abort);
             if (error) reject(error);
             else resolve();
@@ -243,12 +247,23 @@ const decodeSurface = (image: HTMLImageElement, signal?: AbortSignal): Promise<v
         const abort = () => finish(new DOMException('The operation was aborted.', 'AbortError'));
         const timer = setTimeout(() => finish(new FilterSurfaceError('Filter surface image decode timed out')), 10000);
         signal?.addEventListener('abort', abort, { once: true });
-        if (signal?.aborted) abort();
-        else
-            image.decode().then(
-                () => finish(),
-                () => finish(new FilterSurfaceError('Filter surface image decode failed'))
-            );
+        if (signal?.aborted) return abort();
+
+        const decoded = () => {
+            if (settled) return;
+            // In WKWebView without native Canvas filters, decode() completes
+            // for the outer SVG before its embedded PNG is drawable. A single
+            // microtask or a zero-delay timer can still yield a blank image.
+            const prototype = image.ownerDocument.defaultView?.CanvasRenderingContext2D?.prototype;
+            if (prototype && !('filter' in prototype)) drawTimer = setTimeout(finish, 4);
+            else finish();
+        };
+        const failed = () => finish(new FilterSurfaceError('Filter surface image decode failed'));
+        try {
+            image.decode().then(decoded, failed);
+        } catch {
+            failed();
+        }
     });
 
 // Cache only a capability result, never raster storage. Separate Documents may use

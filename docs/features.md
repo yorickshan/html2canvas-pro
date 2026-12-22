@@ -73,7 +73,7 @@ Below is a list of all the supported CSS properties and values.
    - font-weight
  - height
  - image-rendering (`auto`, `pixelated`, `crisp-edges`, `smooth`)
- - image-set() (**background-image value** — candidate closest to `devicePixelRatio` is selected)
+ - image-set() (backgrounds and masks, with density-aware sizing)
  - isolation (**Stacking-context flag** — blended descendants are structurally scoped; pixel-level group isolation is not composited separately)
  - left
  - letter-spacing
@@ -134,6 +134,24 @@ Below is a list of all the supported CSS properties and values.
 
 ## Recent rendering changes
 
+Gradients support calculated stop positions, transition hints and the
+interpolation spaces supported by `color-mix()`. The renderer approximates
+nonlinear transitions with a bounded set of samples. Colors outside sRGB
+and very short repeating patterns can differ from the browser.
+
+For `image-set()`, the renderer selects the smallest supported resolution at
+or above the device pixel ratio, or the highest available resolution if all
+are lower. A 200-pixel bitmap marked `2x` has a natural width of 100 CSS
+pixels. Selection uses resolution and does not check codec support from
+`type()`. Responsive `<img>` elements keep `srcset` and `sizes` in the
+clone. The renderer uses the resulting natural CSS size for `object-fit`.
+Some engines paint a different size for high-density sources with `none`
+or `scale-down`.
+
+Inline SVGs preserve shape styles and local `<use href="#id">` references,
+including symbols in a separate SVG sprite in the same document. The
+renderer copies referenced graphics into the serialized SVG image.
+
 The renderer uses the laid-out iframe content box, preserves full-resolution bitmaps at high scale, and supports direct captures of open shadow hosts. Flex and grid items respect CSS `order` and stacking levels. Descendants can override inherited `visibility: hidden`. See [configuration](./configuration) for cancellation and error handling.
 
 ## What's new in v2.5
@@ -165,7 +183,7 @@ The renderer uses the laid-out iframe content box, preserves full-resolution bit
 All previously listed unsupported properties are now implemented:
 
  - **background-blend-mode** — Full support for blend modes on background image layers
- - **border-image** — 9-slice border image rendering with stretch/repeat/round
+ - **border-image** — 9-slice border images with `stretch`, `repeat`, `round` and `space`
  - **box-decoration-break** — Parsed (`slice` / `clone`); no visual difference in single-element rendering
  - **box-shadow** — Full support including inset shadows
  - **filter** — CSS filter functions: `blur()`, `brightness()`, `contrast()`, `drop-shadow()`, `grayscale()`, `hue-rotate()`, `invert()`, `opacity()`, `saturate()`, `sepia()`. Eligible layers composite full ordered chains of these functions on a dedicated surface before layer `opacity` (see [filter support](./filter-support.md) for eligibility and the SVG fallback subset).
@@ -346,12 +364,15 @@ await smartCapture(photoGallery, 'photo');
 
 Clip elements to arbitrary shapes using the `clip-path` CSS property. The clip is applied to the element and all its descendants, matching browser behaviour.
 
-**Supported shape functions:**
+Use `border-box`, `padding-box` or `content-box` alone or alongside a shape
+such as `clip-path: inset(4px) content-box`. The default is the border box.
+
+**Supported shape functions**
 
 | Function | Description |
 |---|---|
 | `inset(top [right [bottom [left]]] [round ...])` | Rectangular inset (1–4 values, same shorthand as `margin`). The optional `round` clause is parsed but ignored. |
-| `rect(top right bottom left [round ...])` | Distances from each edge; `auto` resolves to 0 for top/left and full extent for right/bottom. Rendered through the inset path. |
+| `rect(top right bottom left [round ...])` | Edge coordinates measured from the top left of the reference box. For `auto`, the top and left default to zero and the right and bottom default to the full extent. |
 | `xywh(x y width height [round ...])` | Rectangle at `(x, y)` from the top-left corner. The optional `round` clause is parsed but ignored. |
 | `circle([radius] [at cx cy])` | Circle. Radius accepts `<length>`, `<percentage>`, `closest-side`, or `farthest-side`. Center defaults to `50% 50%`. |
 | `ellipse([rx ry] [at cx cy])` | Ellipse with independent horizontal/vertical radii. Same radius keywords as `circle()`. |
@@ -427,7 +448,9 @@ border, and content.
 
 `mask-position`, `mask-size` and `mask-repeat` share the value grammar of their
 `background-*` counterparts. `-webkit-mask-*` aliases work because the browser
-resolves them to the standard properties in computed style.
+resolves them to the standard properties in computed style. Both image and
+gradient masks support positioning, sizing and repetition. A zero-sized
+layer paints no pixels. A list of only `none` values leaves the element unmasked.
 
 **Limitations (current scope):**
 
@@ -531,8 +554,8 @@ coordinates) is composited in the mirrored space.
 the glyphs of its text, with `color: transparent` leaving only the gradient
 text. The background is painted to a device-pixel offscreen surface and clipped
 to a glyph mask built from the same text layout the main renderer uses
-(per-grapheme draws under letter-spacing), then composited 1:1 onto the main
-canvas — sharp at any `devicePixelRatio`.
+and then composited at the output scale. Letter-spaced text keeps joining
+scripts together so Arabic and Persian glyphs retain their contextual forms.
 
 ```html
 <!-- Gradient text -->

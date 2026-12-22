@@ -7,15 +7,10 @@
 import { CSSParsedDeclaration } from '../css';
 import { isHTMLElementNode, isSVGElementNode } from './node-type-guards';
 
-/**
- * Stored original styles for restoration
- */
 export interface OriginalStyles {
-    animationDuration?: string;
-    transform?: string;
-    rotate?: string;
-    translate?: string;
-    scale?: string;
+    // Preserve shorthand declarations and priorities, including the
+    // difference between a missing style attribute and an empty one.
+    inline: string | null;
 }
 
 /**
@@ -55,105 +50,32 @@ export class DOMNormalizer {
      *
      * @param element - Element to normalize
      * @param styles - Parsed CSS styles
-     * @returns Original styles map for restoration
+     * @returns Original inline style for restoration, if anything changed
      */
-    static normalizeElement(element: Element, styles: CSSParsedDeclaration): OriginalStyles {
-        const originalStyles: OriginalStyles = {};
-
-        // Both HTML and SVG containers measure the same way: neutralise the
-        // transform before parseBounds so getBoundingClientRect returns
-        // layout-space coordinates and the paint-time TransformEffect applies
-        // the transform exactly once. SVG elements implement
-        // ElementCSSInlineStyle, so element.style works for them too; skipping
-        // them double-applied outer <svg> transforms (issue #244).
-        if (!isHTMLElementNode(element) && !isSVGElementNode(element)) {
-            return originalStyles;
+    static normalizeElement(element: Element, styles: CSSParsedDeclaration): OriginalStyles | undefined {
+        const transformed = styles.isTransformed();
+        const animated = styles.animationDuration.some((duration) => duration > 0);
+        // The common path needs neither a style snapshot nor a DOM reference.
+        if ((!transformed && !animated) || (!isHTMLElementNode(element) && !isSVGElementNode(element))) {
+            return undefined;
         }
 
-        // Disable animations to capture static state
-        if (styles.animationDuration.some((duration) => duration > 0)) {
-            originalStyles.animationDuration = element.style.animationDuration;
-            element.style.animationDuration = '0s';
-        }
-
-        // Replace the actual transform with an identity translate so that:
-        //   1. getBoundingClientRect() returns layout-space (unscaled/unrotated) coords.
-        //   2. The element still satisfies "transform != none" and therefore keeps
-        //      its role as a containing block for position:absolute / position:fixed
-        //      descendants (CSS Transforms Level 2 §2.3).
-        if (styles.transform !== null) {
-            originalStyles.transform = element.style.transform;
-            element.style.transform = 'translate(0, 0)';
-        }
-
-        // The individual transform properties get the same treatment with
-        // their own identity values:
-        //   rotate: 45deg → 0deg, translate: 10px → 0px, scale: 2 → 1.
-        // Identity (≠ none) keeps the containing-block role where the browser
-        // honors the individual properties.
-        let needsContainingBlockFallback = false;
-
-        if (styles.rotate !== null) {
-            originalStyles.rotate = element.style.rotate;
-            element.style.rotate = '0deg';
-            needsContainingBlockFallback = true;
-        }
-
-        if (styles.translate !== null) {
-            originalStyles.translate = element.style.translate;
-            element.style.translate = '0px';
-            needsContainingBlockFallback = true;
-        }
-
-        if (styles.scale !== null) {
-            originalStyles.scale = element.style.scale;
-            element.style.scale = '1';
-            needsContainingBlockFallback = true;
-        }
-
-        // Individual transform properties are CSS Transforms Level 2 and their
-        // containing-block guarantee is not uniformly implemented across all
-        // browsers. When any of them was the only transform-like property on
-        // this element, also set `transform: translate(0, 0)` so the
-        // containing-block role is reliably established via the well-supported
-        // `transform` property.
-        if (needsContainingBlockFallback && originalStyles.transform === undefined) {
-            originalStyles.transform = element.style.transform;
-            element.style.transform = 'translate(0, 0)';
-        }
-
-        return originalStyles;
+        const original = { inline: element.getAttribute('style') };
+        const style = element.style;
+        if (animated) style.setProperty('animation-duration', '0s', 'important');
+        // Author !important rules must also be neutralised for measurement.
+        // An identity transform keeps the containing block for descendants
+        // even on browsers with partial support for individual transforms.
+        if (transformed) style.setProperty('transform', 'translate(0, 0)', 'important');
+        if (styles.rotate !== null) style.setProperty('rotate', '0deg', 'important');
+        if (styles.translate !== null) style.setProperty('translate', '0px', 'important');
+        if (styles.scale !== null) style.setProperty('scale', '1', 'important');
+        return original;
     }
 
-    /**
-     * Restore element styles after rendering.
-     *
-     * @param element - Element to restore
-     * @param originalStyles - Original styles to restore
-     */
-    static restoreElement(element: Element, originalStyles: OriginalStyles): void {
-        if (!isHTMLElementNode(element) && !isSVGElementNode(element)) {
-            return;
-        }
-
-        if (originalStyles.animationDuration !== undefined) {
-            element.style.animationDuration = originalStyles.animationDuration;
-        }
-
-        if (originalStyles.transform !== undefined) {
-            element.style.transform = originalStyles.transform;
-        }
-
-        if (originalStyles.rotate !== undefined) {
-            element.style.rotate = originalStyles.rotate;
-        }
-
-        if (originalStyles.translate !== undefined) {
-            element.style.translate = originalStyles.translate;
-        }
-
-        if (originalStyles.scale !== undefined) {
-            element.style.scale = originalStyles.scale;
-        }
+    static restoreElement(element: Element, original?: OriginalStyles): void {
+        if (!original) return;
+        if (original.inline === null) element.removeAttribute('style');
+        else element.setAttribute('style', original.inline);
     }
 }

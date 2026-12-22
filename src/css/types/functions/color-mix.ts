@@ -1,4 +1,5 @@
 import { Color, TRANSPARENT_COLOR, color as colorType } from '../color';
+import type { UnprocessedGradientColorStop } from '../image';
 import { Context } from '../../../core/context';
 import { CSSValue, isIdentToken } from '../../syntax/parser';
 import { TokenType } from '../../syntax/tokenizer';
@@ -34,6 +35,11 @@ import { rgbLinear2xyz, rgb2rgbLinear, srgbLinear2rgb, xyz2rgbLinear } from '../
 type SpaceName = 'srgb' | 'srgb-linear' | 'lab' | 'oklab' | 'lch' | 'oklch' | 'hsl' | 'xyz' | 'xyz-d50' | 'xyz-d65';
 
 type HueMethod = 'shorter' | 'longer' | 'increasing' | 'decreasing';
+
+export interface ColorInterpolation {
+    space: SpaceName;
+    hueMethod: HueMethod;
+}
 
 const HUE_DEG_INDEX: Partial<Record<SpaceName, number>> = { lch: 2, oklch: 2, hsl: 0 };
 
@@ -143,16 +149,16 @@ const rgbToHslTurns = (rgb: RGB3): RGB3 => {
 const toCoords = (color: Color, space: SpaceName): RGBA4 => {
     const a = (0xff & color) / 255;
     const rgb = unpackSrgb(color);
+    if (space === 'srgb') return [rgb[0], rgb[1], rgb[2], a];
+    if (space === 'hsl') {
+        const [h, s, l] = rgbToHslTurns(rgb);
+        return [h * 360, s, l, a];
+    }
     const linear = rgb2rgbLinear(rgb);
+    if (space === 'srgb-linear') return [linear[0], linear[1], linear[2], a];
     const xyz = rgbLinear2xyz(linear);
     let coords: RGB3;
     switch (space) {
-        case 'srgb':
-            coords = rgb;
-            break;
-        case 'srgb-linear':
-            coords = linear;
-            break;
         case 'xyz':
         case 'xyz-d65':
             coords = xyz;
@@ -172,11 +178,10 @@ const toCoords = (color: Color, space: SpaceName): RGBA4 => {
         case 'oklch':
             coords = labToLch(xyzD65ToOklab(xyz));
             break;
-        case 'hsl':
-            // hue stored in degrees like the other polar spaces
-            coords = [rgbToHslTurns(rgb)[0] * 360, rgbToHslTurns(rgb)[1], rgbToHslTurns(rgb)[2]];
-            break;
     }
+    // An exact gray has no hue. Matrix roundoff can leave a small chroma
+    // with an arbitrary angle that would otherwise tint the entire blend.
+    if ((space === 'lch' || space === 'oklch') && rgb[0] === rgb[1] && rgb[1] === rgb[2]) coords[1] = 0;
     return [coords[0], coords[1], coords[2], a];
 };
 
@@ -205,7 +210,7 @@ const fromCoords = (coords: RGBA4, space: SpaceName): Color => {
         case 'oklch':
             return packViaXyz(oklab2xyz(lch2lab([c0, c1, c2])), a);
         case 'hsl': {
-            const rgb = hsl2rgb([c0 / 360, c1, c2]);
+            const rgb = hsl2rgb([(((c0 % 360) + 360) % 360) / 360, c1, c2]);
             return packSrgb([rgb[0], rgb[1], rgb[2], a]);
         }
     }
@@ -232,15 +237,18 @@ export const interpolateHue = (
     if (wSum === 0) {
         return h1;
     }
-    let d = (((h2 - h1) % 360) + 360) % 360;
+    let d = (h2 - h1) % 360;
     switch (method) {
         case 'shorter':
             if (d > 180) d -= 360;
+            else if (d < -180) d += 360;
             break;
         case 'longer':
-            if (d < 180) d -= 360;
+            if (d > 0 && d < 180) d -= 360;
+            else if (d > -180 && d <= 0) d += 360;
             break;
         case 'increasing':
+            if (d < 0) d += 360;
             break;
         case 'decreasing':
             if (d > 0) d -= 360;
@@ -299,9 +307,9 @@ const mixCoords = (
 ): ReturnType<typeof toCoords> => {
     const hueIdx = HUE_DEG_INDEX[space];
     // Hue is not premultiplied; every other coordinate is (css-color-4 §12.3).
-    const p1: RGBA4 = [c1[0] * c1[3], c1[1] * c1[3], c1[2] * c1[3], c1[3]];
-    const p2: RGBA4 = [c2[0] * c2[3], c2[1] * c2[3], c2[2] * c2[3], c2[3]];
-    const alpha = w1 * p1[3] + w2 * p2[3];
+    const left = w1 * c1[3];
+    const right = w2 * c2[3];
+    const alpha = left + right;
     if (alpha <= 0) {
         return [0, 0, 0, 0];
     }
@@ -310,7 +318,7 @@ const mixCoords = (
         if (i === hueIdx) {
             continue;
         }
-        out[i] = (w1 * at(p1, i) + w2 * at(p2, i)) / alpha;
+        out[i] = (left * at(c1, i) + right * at(c2, i)) / alpha;
     }
     if (hueIdx !== undefined) {
         let h1 = at(c1, hueIdx);
@@ -323,6 +331,29 @@ const mixCoords = (
         out[hueIdx] = interpolateHue(h1, h2, w1, w2, hueMethod);
     }
     return out;
+};
+
+// Convert each endpoint once even when a gradient needs many samples.
+export const createColorInterpolator = (
+    a: UnprocessedGradientColorStop,
+    b: UnprocessedGradientColorStop,
+    { space, hueMethod }: ColorInterpolation
+) => {
+    const first = space === 'oklab' && a.oklab ? a.oklab : toCoords(a.color, space);
+    const second = space === 'oklab' && b.oklab ? b.oklab : toCoords(b.color, space);
+    return (t: number): Color => fromCoords(mixCoords(first, second, 1 - t, t, space, hueMethod), space);
+};
+
+export const parseColorInterpolation = (header: CSSValue[]): ColorInterpolation | undefined => {
+    const [keyword, name, method, hue] = header;
+    if (!keyword || !isIdentToken(keyword) || keyword.value !== 'in' || !name || !isIdentToken(name)) return;
+    const space = name.value as SpaceName;
+    if (!SUPPORTED_SPACES.includes(space)) return;
+    if (header.length === 2) return { space, hueMethod: 'shorter' };
+    if (header.length !== 4 || !method || !isIdentToken(method) || !hue || !isIdentToken(hue) || hue.value !== 'hue')
+        return;
+    if (!['shorter', 'longer', 'increasing', 'decreasing'].includes(method.value)) return;
+    return { space, hueMethod: method.value as HueMethod };
 };
 
 const computeColorMix = (context: Context, args: CSSValue[]): Color => {
@@ -340,40 +371,9 @@ const computeColorMix = (context: Context, args: CSSValue[]): Color => {
     }
 
     const header = meaningful[0];
-    const inKeyword = header ? header[0] : undefined;
-    const hasInKeyword = inKeyword !== undefined && isIdentToken(inKeyword) && inKeyword.value === 'in';
-    if (!header || header.length < 2 || !hasInKeyword) {
-        throw new Error('color-mix() requires an interpolation space after `in`');
-    }
-    const spaceIdent = header[1];
-    if (!spaceIdent || !isIdentToken(spaceIdent)) {
-        throw new Error('color-mix() space must be an identifier');
-    }
-    const space = spaceIdent.value as SpaceName;
-    if (SUPPORTED_SPACES.indexOf(space) === -1) {
-        throw new Error(`Unsupported color-mix() interpolation space "${space}"`);
-    }
-
-    let hueMethod: HueMethod = 'shorter';
-    const rest = header.slice(2);
-    if (rest.length > 0) {
-        const method = rest[0];
-        const hueKeyword = rest[1];
-        if (
-            !method ||
-            !hueKeyword ||
-            !isIdentToken(method) ||
-            !isIdentToken(hueKeyword) ||
-            hueKeyword.value !== 'hue'
-        ) {
-            throw new Error('Unsupported color-mix() hue method syntax');
-        }
-        if (['shorter', 'longer', 'increasing', 'decreasing'].indexOf(method.value) === -1) {
-            throw new Error(`Unsupported color-mix() hue method "${method.value}"`);
-        }
-        hueMethod = method.value as HueMethod;
-    }
-
+    const interpolation = header && parseColorInterpolation(header);
+    if (!interpolation) throw new Error('Invalid interpolation method in color-mix()');
+    const { space, hueMethod } = interpolation;
     const group1 = meaningful[1];
     const group2 = meaningful[2];
     if (!group1 || !group2) {
@@ -382,33 +382,20 @@ const computeColorMix = (context: Context, args: CSSValue[]): Color => {
     const component1 = parseMixComponent(context, group1);
     const component2 = parseMixComponent(context, group2);
 
-    let p1 = component1.percentage;
-    let p2 = component2.percentage;
-    if (p1 === null && p2 === null) {
-        p1 = 50;
-        p2 = 50;
-    } else if (p1 === null) {
-        p1 = 100 - (p2 ?? 0);
-    } else if (p2 === null) {
-        p2 = 100 - p1;
-    } else {
-        const sum = p1 + p2;
-        if (sum > 0) {
-            p1 = (p1 / sum) * 100;
-            p2 = (p2 / sum) * 100;
-        }
-    }
-    const weight1 = (p1 ?? 0) / 100;
-    const weight2 = (p2 ?? 0) / 100;
-
+    const p1 = component1.percentage ?? 100 - (component2.percentage ?? 50);
+    const p2 = component2.percentage ?? 100 - p1;
+    const sum = p1 + p2;
+    if (sum <= 0 || p1 < 0 || p2 < 0 || p1 > 100 || p2 > 100) return TRANSPARENT_COLOR;
     const mixed = mixCoords(
         toCoords(component1.color, space),
         toCoords(component2.color, space),
-        weight1,
-        weight2,
+        p1 / sum,
+        p2 / sum,
         space,
         hueMethod
     );
+    // Missing weight represents transparency after normalising the colors.
+    if (sum < 100) mixed[3] *= sum / 100;
     return fromCoords(mixed, space);
 };
 

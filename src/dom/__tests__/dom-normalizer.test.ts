@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { strictEqual } from 'assert';
-import { DOMNormalizer, OriginalStyles } from '../dom-normalizer';
+import { DOMNormalizer } from '../dom-normalizer';
 import { CSSParsedDeclaration } from '../../css';
 import { Context } from '../../core/context';
 import { Bounds } from '../../css/layout/bounds';
@@ -54,16 +54,29 @@ describe('DOMNormalizer', () => {
             config
         );
 
-        // Create a mock HTMLElement with style property
-        mockElement = {
-            nodeType: 1, // Node.ELEMENT_NODE
-            tagName: 'DIV',
-            style: {
-                animationDuration: '1s',
-                transform: 'rotate(45deg)',
-                rotate: '45deg'
-            }
-        } as unknown as HTMLElement;
+        mockElement = document.createElement('div');
+        mockElement.style.cssText = 'animation-duration:1s; transform:rotate(45deg); rotate:45deg';
+    });
+
+    it('skips the snapshot for untransformed, static elements', () => {
+        const styles = new CSSParsedDeclaration(context, {} as CSSStyleDeclaration);
+        expect(DOMNormalizer.normalizeElement(mockElement, styles)).toBeUndefined();
+    });
+
+    it('preserves important declarations and an originally missing style attribute', () => {
+        const el = document.createElement('div');
+        const styles = new CSSParsedDeclaration(context, { transform: 'matrix(1,0,0,1,12,0)' } as CSSStyleDeclaration);
+        const first = DOMNormalizer.normalizeElement(el, styles);
+        expect(el.style.getPropertyPriority('transform')).toBe('important');
+        DOMNormalizer.restoreElement(el, first);
+        expect(el.hasAttribute('style')).toBe(false);
+
+        const inline = 'color: red; transform: translateX(12px) !important';
+        el.setAttribute('style', inline);
+        const snapshot = DOMNormalizer.normalizeElement(el, styles);
+        DOMNormalizer.restoreElement(el, snapshot);
+        expect(el.getAttribute('style')).toBe(inline);
+        expect(el.style.getPropertyPriority('transform')).toBe('important');
     });
 
     it('should disable animations on element', () => {
@@ -87,7 +100,7 @@ describe('DOMNormalizer', () => {
 
         DOMNormalizer.normalizeElement(mockElement, styles);
 
-        strictEqual(mockElement.style.transform, 'translate(0, 0)');
+        strictEqual(mockElement.style.transform, 'translate(0px)');
     });
 
     it('should replace rotate with 0deg (preserves containing block, Issue #101)', () => {
@@ -112,7 +125,7 @@ describe('DOMNormalizer', () => {
         DOMNormalizer.normalizeElement(mockElement, styles);
 
         strictEqual(mockElement.style.animationDuration, '0s');
-        strictEqual(mockElement.style.transform, 'translate(0, 0)');
+        strictEqual(mockElement.style.transform, 'translate(0px)');
         strictEqual(mockElement.style.rotate, '0deg');
     });
 
@@ -161,23 +174,15 @@ describe('DOMNormalizer', () => {
     });
 
     it('restoreElement handles empty OriginalStyles without throwing', () => {
-        const emptyStyles: OriginalStyles = {};
-        expect(() => DOMNormalizer.restoreElement(mockElement as Element, emptyStyles)).not.toThrow();
+        expect(() => DOMNormalizer.restoreElement(mockElement)).not.toThrow();
     });
 
     describe('outer <svg> elements (issue #244)', () => {
-        // isSVGElementNode detects SVG by className being an SVGAnimatedString
-        // object; the mock mimics that shape.
-        const makeSvgElement = (): SVGElement =>
-            ({
-                nodeType: 1,
-                tagName: 'svg',
-                className: { baseVal: '', animVal: '' },
-                style: {
-                    animationDuration: '1s',
-                    transform: 'matrix(-1, 0, 0, -1, 0, 0)'
-                }
-            }) as unknown as SVGElement;
+        const makeSvgElement = (): SVGElement => {
+            const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            svg.style.cssText = 'animation-duration:1s; transform:matrix(-1, 0, 0, -1, 0, 0)';
+            return svg;
+        };
 
         it('normalizes the transform of an outer svg element', () => {
             const svg = makeSvgElement();
@@ -189,8 +194,8 @@ describe('DOMNormalizer', () => {
 
             const original = DOMNormalizer.normalizeElement(svg, styles);
 
-            strictEqual(svg.style.transform, 'translate(0, 0)');
-            strictEqual(original.transform, 'matrix(-1, 0, 0, -1, 0, 0)');
+            strictEqual(svg.style.transform, 'translate(0px)');
+            expect(original?.inline).toContain('matrix(-1, 0, 0, -1, 0, 0)');
         });
 
         it('restores the original svg transform', () => {
@@ -238,8 +243,11 @@ describe('DOMNormalizer translate/scale normalization', () => {
         );
     };
 
-    const makeElement = (inlineStyle: Record<string, string>): HTMLElement =>
-        ({ nodeType: 1, tagName: 'DIV', style: { transform: '', ...inlineStyle } }) as unknown as HTMLElement;
+    const makeElement = (inlineStyle: Record<string, string>): HTMLElement => {
+        const el = document.createElement('div');
+        Object.assign(el.style, inlineStyle);
+        return el;
+    };
 
     it('neutralizes translate with its identity value and forces the containing block', () => {
         const el = makeElement({ translate: '30px' });
@@ -248,7 +256,7 @@ describe('DOMNormalizer translate/scale normalization', () => {
         const original = DOMNormalizer.normalizeElement(el, styles);
 
         expect(el.style.translate).toBe('0px');
-        expect(el.style.transform).toBe('translate(0, 0)');
+        expect(el.style.transform).toBe('translate(0px)');
         DOMNormalizer.restoreElement(el, original);
         expect(el.style.translate).toBe('30px');
         expect(el.style.transform).toBe('');
@@ -261,7 +269,7 @@ describe('DOMNormalizer translate/scale normalization', () => {
         const original = DOMNormalizer.normalizeElement(el, styles);
 
         expect(el.style.scale).toBe('1');
-        expect(el.style.transform).toBe('translate(0, 0)');
+        expect(el.style.transform).toBe('translate(0px)');
         DOMNormalizer.restoreElement(el, original);
         expect(el.style.scale).toBe('2');
         expect(el.style.transform).toBe('');
@@ -276,7 +284,7 @@ describe('DOMNormalizer translate/scale normalization', () => {
 
         const original = DOMNormalizer.normalizeElement(el, styles);
 
-        expect(el.style.transform).toBe('translate(0, 0)');
+        expect(el.style.transform).toBe('translate(0px)');
         expect(el.style.translate).toBe('0px');
         DOMNormalizer.restoreElement(el, original);
         expect(el.style.transform).toBe('rotate(10deg)');

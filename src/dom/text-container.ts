@@ -8,13 +8,20 @@ export class TextContainer {
     textBounds: TextBounds[];
 
     constructor(context: Context, node: Text, styles: CSSParsedDeclaration) {
-        this.text = transform(node.data, styles.textTransform);
-        // Range offsets below are based on transformed text; keep the node in sync
-        // when casing changes string length, for example "ß".toUpperCase() === "SS".
-        if (this.text.length !== node.data.length) {
-            node.data = this.text;
+        const original = node.data;
+        this.text = transform(original, styles.textTransform);
+        if (this.text.length === original.length) {
+            this.textBounds = parseTextBounds(context, this.text, styles, node);
+            return;
         }
-        this.textBounds = parseTextBounds(context, this.text, styles, node);
+        // Range offsets are in the transformed string (e.g. ß becomes SS).
+        // Keep the change local to measurement, including on retained clones.
+        try {
+            node.data = this.text;
+            this.textBounds = parseTextBounds(context, this.text, styles, node);
+        } finally {
+            node.data = original;
+        }
     }
 }
 

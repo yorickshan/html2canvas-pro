@@ -166,6 +166,18 @@ describe('TextClipRenderer', () => {
         expect([left, top, compW, compH]).toEqual([10, 20, 200, 50]);
     });
 
+    it.each([2, -2])('keeps Arabic words joined when painting a mask with spacing %s', async (letterSpacing) => {
+        const { contexts } = setupMockContexts();
+        const { renderer } = createRenderer();
+        await renderer.render(
+            makePaint(200, 50, { fragments: ['مرحبا'], styles: { letterSpacing, webkitTextStrokeWidth: 1 } })
+        );
+        const mask = contexts[1]!;
+        expect(mask.fillText).toHaveBeenCalledOnce();
+        expect(mask.strokeText).toHaveBeenCalledOnce();
+        expect(mask.fillText).toHaveBeenCalledWith('مرحبا', expect.any(Number), expect.any(Number));
+    });
+
     it('draws letter-spaced fragments to the mask instead of the background canvas', async () => {
         const { contexts } = setupMockContexts();
         const { renderer, ctx } = createRenderer();

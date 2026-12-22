@@ -14,10 +14,10 @@ export const contain: IPropertyIdentValueDescriptor<CONTAIN> = {
     type: PropertyDescriptorParsingType.IDENT_VALUE,
     parse: (_context: Context, value: string): CONTAIN => {
         // The computed value can be a space-separated list (strict, content,
-        // size paint, …). Only the paint-affecting keywords isolate the
+        // size paint, …). Layout and paint containment isolate the
         // element's painting into its own stacking context; `size` and
         // `style` alone do not. Layout/size effects are already correct in
         // the clone because the browser lays it out.
-        return /\b(paint|strict|content)\b/.test(value) ? CONTAIN.PAINT_ISOLATION : CONTAIN.NONE;
+        return /\b(layout|paint|strict|content)\b/.test(value) ? CONTAIN.PAINT_ISOLATION : CONTAIN.NONE;
     }
 };

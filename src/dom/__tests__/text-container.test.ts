@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { Context } from '../../core/context';
 import { TextContainer } from '../text-container';
+import { TEXT_TRANSFORM } from '../../css/property-descriptors/text-transform';
 import { Html2CanvasConfig } from '../../config';
 import { Bounds } from '../../css/layout/bounds';
 import { CSSParsedDeclaration } from '../../css/index';
@@ -61,6 +62,19 @@ describe('TextContainer', () => {
         const styles = new CSSParsedDeclaration(createMockContext(), createMockCSSStyleDeclaration());
         const container = new TextContainer(createMockContext(), textNode, styles);
         expect(container.text).toBe('');
+    });
+
+    it('preserves the original node after measuring a length-changing transform', () => {
+        const parent = document.createElement('span');
+        const textNode = document.createTextNode('Straße');
+        parent.appendChild(textNode);
+        const context = createMockContext();
+        const styles = new CSSParsedDeclaration(context, createMockCSSStyleDeclaration());
+        styles.textTransform = TEXT_TRANSFORM.UPPERCASE;
+        const text = new TextContainer(context, textNode, styles);
+        expect(text.text).toBe('STRASSE');
+        expect(parent.firstChild).toBe(textNode);
+        expect(textNode.data).toBe('Straße');
     });
 
     it('has textBounds array', () => {

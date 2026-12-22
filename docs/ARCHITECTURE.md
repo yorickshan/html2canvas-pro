@@ -6,28 +6,35 @@ html2canvas-pro is a pure TypeScript DOM-to-Canvas rendering engine. It takes a 
 element and produces an `<canvas>` that visually matches it — no external dependencies.
 
 ```
-DOM Clone → CSS Parse → Layout → Stacking Context → Canvas Render
+DOM clone → CSS and layout → Image preload → Stacking contexts → Canvas rendering
 ```
 
 ## Rendering Pipeline
 
 ### Phase 1: DOM Cloning (`src/dom/`)
 
-`DocumentCloner` (`document-cloner.ts`) deep-clones the source DOM tree into a hidden
-`<iframe>`. This is necessary because:
+`DocumentCloner` copies the source tree and the current CSS rules, including
+changes made through the CSSOM. `iframe-mount.ts` adopts the result into a
+hidden document so the browser can resolve styles and measure layout.
+Canvas readback still depends on the origin and CORS status of the images.
 
-1. **getComputedStyle** returns resolved values — the clone must exist in a real document.
-2. **Cross-origin isolation** — the iframe `about:blank` origin prevents taint.
-3. **CSS resolution** — inline `<style>` sheets are inlined as `textContent` for
-   reliable `getComputedStyle` results.
+`clone-resources.ts` watches stylesheets, imports, images, list markers and
+embedded documents as soon as the clone is mounted. The iframe load event and
+resource waits run in parallel. A ready document can proceed immediately.
+Polling handles delayed readiness and the timeouts bound stalled resources.
+Once fonts are ready, the mount restores scroll offsets and awaits `onclone`.
+An abort or failed mount detaches listeners and removes the iframe.
 
 **Slot / Shadow DOM** handling is delegated to `SlotCloner` (`slot-cloner.ts`), which
 manages `<slot>` assignment, fallback content, and shadow-root cloning (including custom
 elements' shadow roots and attributes). When the target element lives inside a shadow root,
 the temporary iframe is created inside that shadow root so scoped styles apply.
 
-`dom-normalizer.ts` optionally normalizes the cloned DOM before capture (disables
-animations, resets transforms). Enabled by default; disable with `normalizeDom: false`.
+`dom-normalizer.ts` temporarily disables animations and replaces active
+transforms with identity values during measurement. It saves the original
+inline declarations and their priorities only for elements it changes.
+Cleanup restores them even when parsing fails or the caller retains the
+iframe. Set `normalizeDom: false` to skip this step.
 
 ### Phase 2: CSS Parsing (`src/css/`)
 
@@ -37,17 +44,15 @@ animations, resets transforms). Enabled by default; disable with `normalizeDom: 
 tokenization algorithm. It consumes raw CSS strings as Unicode code points and produces
 `CSSToken[]` streams.
 
-**Key design decisions:**
-- Written as a character-by-character state machine (~800 lines) — no regex.
-- Object pool (`Tokenizer.get()` / `Tokenizer.release()`, max 40) avoids allocation overhead.
-- Singleton token constants (e.g., `COMMA_TOKEN`, `COLON_TOKEN`) eliminate allocations for
-  single-character tokens.
+The tokenizer reads code points directly from the source string and handles
+consecutive comments iteratively. The pool retains up to 40 tokenizer
+instances. Releasing a tokenizer drops its input, including long data URLs.
 
 #### Parser
 
 `Parser` (`syntax/parser.ts`) consumes `CSSToken[]` and produces `CSSValue[]`
 (component values). It handles nesting: blocks `{}` `[]` `()`, function tokens, and
-comma-separated lists.
+comma-separated lists. A cursor advances through the input array, keeping long functions free of repeated array shifts.
 
 #### Property Descriptors
 
@@ -56,20 +61,18 @@ conforms to one of five parsing types defined in `property-descriptor.ts`:
 
 | Type | Use Case | Example |
 |------|----------|---------|
-| `VALUE` | Single component value | `font-size`, `opacity` |
-| `LIST` | Comma/space-separated values | `background-image`, `margin` |
-| `IDENT_VALUE` | Keyword only | `display`, `visibility` |
+| `VALUE` | Single component value | `opacity` |
+| `LIST` | Comma/space-separated values | `background-image`, `display` |
+| `IDENT_VALUE` | Computed keyword string | `contain`, `visibility` |
 | `TYPE_VALUE` | Typed value (angle, color, image, length, time) | `background-color` |
-| `TOKEN_VALUE` | Raw token passthrough | `content` |
-
-Each descriptor exports a `parse(context, token)` function that transforms the parsed value
-into a typed internal representation.
+| `TOKEN_VALUE` | Raw token passthrough | `margin-top` |
 
 #### CSSParsedDeclaration
 
-`CSSParsedDeclaration` (`css/index.ts`) is the central registry class (~105 typed fields).
-It maps CSS property names to their descriptors via a `standardProps` array and lazily
-parses each property on construction.
+`STANDARD_PROPERTIES` in `css/parse.ts` associates each field with its
+descriptor and computed property name. The `CSSParsedDeclaration` constructor
+in `css/index.ts` populates the typed fields and handles special cases such
+as overflow and text decoration.
 
 **Grouped facades** (`css/grouped/`) provide structured access:
 - `styles.border.topColor` — alternative to `styles.borderTopColor`
@@ -79,13 +82,18 @@ parses each property on construction.
 
 The flat API remains fully supported for backward compatibility.
 
-**Parse cache**: A two-level `Map<descriptor, Map<rawValue, result>>` with LRU eviction
-(max 200 entries per descriptor). Cache hits avoid repeated tokenization and parsing.
+A `WeakMap` gives each descriptor an LRU cache of up to 200 computed strings.
+Only pure results may be shared between contexts. Image descriptors bypass
+the cache so each capture registers its own URLs and selects `image-set()`
+candidates for its own device pixel ratio. The selected density belongs to
+the CSS layer, so the same URL can appear at different natural sizes.
 
 ### Phase 3: Layout (`src/css/layout/`)
 
-`Bounds` class computes element dimensions and positions. Text layout (`text.ts`)
-handles line breaking, word breaking, and text measurement using `FontMetrics`.
+`Bounds` records dimensions and positions. `text.ts` uses `Intl.Segmenter`
+indices as DOM offsets. It creates a single `Range` on demand per text node,
+remeasuring wrapped words by grapheme. Undecorated whitespace needs no
+measurement.
 
 The parser converts visual rectangles back to layout coordinates under CSS `zoom`. Each child inherits the accumulated scale and origin. Paint-time transforms then apply each zoom once. A hidden ancestor may contain a visible child, so traversal only prunes subtrees excluded by display or opacity.
 
@@ -141,20 +149,38 @@ SVG backend (blur + single drop-shadow subset) on the same surface. Unsupported 
 
 #### Backgrounds (`background-renderer.ts`)
 
-Handles:
-- Solid background colors
-- URL-based background images (with resize + pattern creation)
-- Linear, radial and conic gradients (rendered via offscreen canvases + `createPattern`)
-- Repeating variants of all three gradient types
-- Background blend modes (via `globalCompositeOperation`)
+Layers paint back to front. Shorter lists of positions, sizes, clips,
+origins and blend modes cycle by layer index, including `none` slots. The
+last layer determines the colour clip. Blended backgrounds use a separate
+surface so the page behind the element cannot affect their colours.
 
-**Pattern cache**: Instance-level LRU cache (max 50) for `CanvasPattern` objects,
-keyed by `URL + size + imageRendering`.
+`gradient-rasterizer.ts` paints linear, radial and conic gradients for
+backgrounds, borders and masks. It resolves implied positions, clips
+out-of-range stops at the interpolated colour and preserves the starting
+offset of repeating gradients. Solid fills bypass gradient creation.
+
+For [transition hints](https://www.w3.org/TR/css-images-3/#coloring-gradient-line)
+and [interpolation spaces](https://www.w3.org/TR/css-images-4/#coloring-gradient-line),
+the stop processor samples the curve before it reaches Canvas. It shares
+the color conversion code with `color-mix()` and limits the number of extra
+samples per gradient. OKLab and OKLCH stops retain their original components
+for OKLab interpolation. The output canvas still uses sRGB.
+
+`tile-pattern.ts` bounds temporary raster sizes and releases each canvas
+after `createPattern` takes a snapshot. The renderer keeps up to 50 small
+patterns. Keys include the full gradient or URL, dimensions and any URL
+smoothing and repeat settings. Large patterns bypass the cache. Backgrounds
+and masks draw non-repeated bitmaps directly. Repeated tiles retain source
+detail up to the output scale.
 
 #### Borders (`border-renderer.ts`)
 
 Renders solid, dashed, dotted, and double borders per side.
-Border-image uses `border-image-renderer.ts` which implements 9-slice scaling.
+For `border-image`, `border-image-renderer.ts` slices the source into nine
+regions and scales each edge to the border thickness. It centres repeated
+tiles and distributes gaps for `space`. If a region needs more than 1,024
+draw calls, it fills with a bounded canvas pattern. Gradients use the same
+slice coordinates even when the backing store is scaled down.
 
 #### Box shadows (`box-shadow-*.ts`)
 
@@ -165,11 +191,14 @@ Shadows participate in filter-surface rasterization when the layer is eligible.
 
 #### Text (`text-renderer.ts`)
 
-`text-renderer.ts` paints text runs: grapheme segmentation, letter-spacing, direction,
-writing-mode baselines (CJK stays on the alphabetic baseline), and `webkit-text-stroke`
-via `paint-order`. `font-utils.ts` measures baselines; text decoration lines
-(underline/overline/line-through with style, thickness, and offset) live in
-`text/text-decoration-renderer.ts`.
+`text-renderer.ts` paints horizontal and vertical text, including strokes,
+shadows and `paint-order`. Spaced graphemes keep their measured positions.
+Joining scripts such as Arabic stay in runs so the browser can shape the
+glyphs. When the canvas supports [letter spacing](https://developer.mozilla.org/en-US/docs/Web/API/CanvasRenderingContext2D/letterSpacing),
+the renderer compares the spaced and unspaced advances with the DOM width.
+Glyph masks use the same decision for `background-clip: text`.
+`font-utils.ts` measures baselines. `text/text-decoration-renderer.ts`
+draws underlines, overlines and line-throughs.
 
 #### Content (`content-renderer.ts`)
 
@@ -178,6 +207,12 @@ Helper functions extracted from `CanvasRenderer`:
 - `renderFormElements` — checkboxes, radio buttons, text inputs
 - `renderListMarker` — geometric markers for `disc` / `circle` / `square` plus
   `list-style-image` images (contained in the 1em marker box) and `list-style-type` markers
+
+The clone retains `srcset` and `sizes` so the browser can lay out responsive
+images at their natural CSS dimensions. `object-fit.ts` computes the
+[concrete object size](https://www.w3.org/TR/css-images-3/#the-object-fit),
+positions it in the content box and clips the result. The renderer converts
+the source rectangle from CSS pixels to cached bitmap pixels before drawing.
 
 #### Effects (`effects-renderer.ts`)
 
@@ -192,7 +227,7 @@ Every CSS property is self-contained in a descriptor file. Adding a new property
 1. Create `src/css/property-descriptors/<name>.ts` with the descriptor
 2. Import it in `src/css/index.ts`
 3. Add a typed field to `CSSParsedDeclaration`
-4. Add a `[field, descriptor, cssPropName]` tuple to `standardProps`
+4. Add a `[field, descriptor, cssPropName]` tuple to `STANDARD_PROPERTIES`
 5. If rendering is needed, add a handler
 
 ### Structural Typing for Grouped Facades
@@ -204,33 +239,40 @@ at compile time.
 
 ### LRU Cache Eviction
 
-Both the CSS parse cache and background pattern cache use `Map` insertion-order for
-LRU: on cache hit, delete+re-set to move the entry to the end; on overflow, delete
-the first key (oldest entry).
+Both CSS values and background patterns use `LRUMap`. A hit on the most
+recent key leaves the map untouched. Other hits move the entry to the end,
+and overflow evicts the first key.
 
 ### Image cache lifetime
 
-A shared cache stores image promises and counts active renders. Each render collects its own URLs and keeps its own callbacks. Eviction pauses from parsing through painting. Cleanup after success, cancellation or failure releases that render’s claim. When the last render finishes, the cache drops the least recently used entries until it fits `maxCacheSize`.
+Each capture collects unique URLs in its own queue and runs up to ten
+loads at a time. A worker takes another URL as soon as its last image
+settles. A load includes the origin check, optional proxy transfer and
+bitmap decode. Timeouts cancel outstanding requests and clear handlers.
 
-## File Size Reference
+A shared cache stores image promises and counts active renders. Eviction
+pauses from parsing through painting. Each render reports a failed resource
+once. A later capture can retry the URL. Cancellation stops scheduling and
+waiting for that render while other captures can still use in-flight loads.
+When the last consumer of a pending entry detaches, its load is cancelled.
+When the last render finishes, the cache trims to `maxCacheSize`.
 
-| File | Lines | Purpose |
-|------|-------|---------|
-| `canvas-renderer.ts` | ~1100 | Main canvas renderer orchestration |
-| `text-renderer.ts` | ~720 | Text run painting (CJK, writing modes, stroke) |
-| `background-renderer.ts` | ~630 | Background rendering + all gradient types + pattern cache |
-| `stacking-context.ts` | ~470 | Stacking context tree + effects |
-| `content-renderer.ts` | ~420 | Replaced/form/list-item rendering |
-| `document-cloner.ts` | ~410 | DOM cloning (slot, pseudo-element and iframe-mount logic extracted) |
-| `bound-curves.ts` | ~390 | Border-radius curves per box edge |
-| `css/index.ts` | ~350 | `CSSParsedDeclaration` registry |
-| `text-clip-renderer.ts` | ~320 | `background-clip: text` device-pixel glyph-mask surfaces |
-| `filter-surface.ts` | ~310 | Filter/opacity surface compositing |
-| `border-image-renderer.ts` | ~280 | 9-slice border-image rendering |
-| `iframe-mount.ts` | ~280 | Temporary iframe creation and mounting (incl. Shadow DOM) |
-| `effects.ts` | ~280 | Effect type system |
-| `mask-renderer.ts` | ~230 | `mask-image` alpha-surface rasterization |
-| `border-renderer.ts` | ~225 | Border rendering |
-| `box-shadow-painter.ts` | ~220 | Box shadow painting |
-| `slot-cloner.ts` | ~205 | Shadow DOM / Slot cloning |
-| `dom-normalizer.ts` | ~130 | Pre-capture DOM normalization |
+## Module guide
+
+| Module | Responsibility |
+| --- | --- |
+| `core/render-element.ts` | Capture lifecycle, progress and cleanup |
+| `core/cache-storage.ts` | Deferred image loading, timeouts and shared entries |
+| `dom/document-cloner.ts`, `dom/slot-cloner.ts` | DOM, shadow roots, slots and pseudo-elements |
+| `dom/iframe-mount.ts`, `dom/clone-resources.ts` | Temporary document and resource readiness |
+| `dom/node-parser.ts`, `dom/dom-normalizer.ts` | Element containers, transforms and restoration |
+| `css/parse.ts`, `css/index.ts` | Property registry, value caching and typed declarations |
+| `render/stacking-context.ts`, `render/effects.ts` | Paint order and effects |
+| `render/bound-curves.ts` | Border-radius curves per box edge |
+| `canvas-renderer.ts`, `content-renderer.ts` | Canvas pass, replaced elements, form controls and list markers |
+| `text-renderer.ts`, `text-clip-renderer.ts` | Text runs and glyph masks |
+| `background-renderer.ts`, `gradient-rasterizer.ts`, `tile-pattern.ts` | Background layers, gradients and tiling |
+| `border-renderer.ts`, `border-image-renderer.ts` | Borders and nine-slice images |
+| `filter-surface.ts`, `mask-renderer.ts`, `box-shadow-painter.ts` | Surface effects, alpha masks and shadows |
+
+Files without a directory prefix live under `src/render/canvas/`.

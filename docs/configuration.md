@@ -66,23 +66,31 @@ Options that control how images are processed and loaded.
 | customIsSameOrigin | `null` | Custom function to determine if an image URL is same-origin. Accepts two parameters: `(src: string, oldFn: (src: string) => boolean) => boolean \| Promise<boolean>` where `src` is the image URL and `oldFn` is the default same-origin check function | See examples below |
 | imageSmoothing | `true` | Whether to apply smoothing to images. Set to `false` for pixel-perfect rendering of pixel art, sprites, and low-res images. Also respects CSS `image-rendering` property | `false` |
 | imageSmoothingQuality | browser default | Quality level for image smoothing when `imageSmoothing` is enabled: `'low'`, `'medium'`, or `'high'`. Higher quality may be slower for large images | `'high'` |
-| imageTimeout | `15000` | Timeout for loading an image (in milliseconds). Set to `0` to disable timeout | `30000` |
+| imageTimeout | `15000` | Image load deadline in milliseconds, including the origin check, proxy transfer and decoding. Set `0` to disable it | `30000` |
 | maxCacheSize | `100` | Positive integer limiting retained images. Active renders can exceed this until the last one finishes painting. Values above `10000` trigger a warning | `500` |
 | proxy | `null` | Optional [proxy](./proxy) for cross-origin images. With the default `allowTaint: false`, the library tries CORS when no proxy is configured | `"https://proxy.example.com/"` |
 | useCORS | `false` | Prefer CORS over a configured proxy when supported | `true` |
 
+### Resource lifetime
+
+The default renderer deduplicates image URLs within a capture. A successful
+load is ready for drawing after decoding. An image timeout stops the pending
+load, including a proxy request. Aborting a capture stops that capture's
+queue and releases pending downloads. When two captures share an image,
+its request continues until the last consumer cancels or the image settles.
+
 ## Rendering Control
 
-The default validator checks the output size after measuring the element and applying `scale` (the device pixel ratio by default). It rejects results above 32,767 pixels per side or 268,435,456 pixels in total. Devices can impose lower limits. Reduce the scale or capture smaller regions if a bitmap is too large.
+The default validator checks the output size after measuring the element and applying `scale` (the device pixel ratio by default). It rejects results above 32,767 pixels per side or 268,435,456 pixels in total. Crop and scroll offsets must be finite. Viewport dimensions must also be positive. Devices can impose lower limits. Reduce the scale or capture smaller regions if a bitmap is too large.
 
 When supplying `canvas`, allocate its backing dimensions before capture. Both renderers restore the caller’s drawing state. They preserve pixels outside the area they paint.
 
 | Option Name | Default | Description | Example |
 | ----------- | :-----: | ----------- | ------- |
-| foreignObjectRendering | `false` | **Experimental.** Use the SVG foreignObject pipeline instead of the default Canvas 2D renderer. Bypasses html2canvas-pro's own CSS rendering work and cannot abort mid-render; only prefer it for legacy Safari workarounds | `true` |
+| foreignObjectRendering | `false` | **Experimental.** Use the SVG foreignObject pipeline instead of the default Canvas 2D renderer. The browser paints the serialized SVG. Cancellation stops the wait for the image. Use this mode for legacy Safari workarounds | `true` |
 | ignoreElements | `(element) => false` | Predicate function which removes the matching elements from the render | `(el) => el.classList.contains('no-capture')` |
 | iframeContainer | `null` | Custom parent node for the temporary iframe container. Useful for Shadow DOM scenarios. If not provided, will auto-detect Shadow Root or use `document.body` | `document.querySelector('#my-shadow-host').shadowRoot` |
-| onclone | `null` | Callback function which is called when the Document has been cloned for rendering, can be used to modify the contents that will be rendered without affecting the original source document. Since v2.5.3 the callback runs **after the clone's external stylesheets, web fonts and (on WebKit) images have finished loading**, so computed styles queried inside the callback reflect the final layout | `(doc) => doc.querySelector('.date').textContent = new Date().toISOString()` |
+| onclone | `null` | Modify the cloned document before measurement. The renderer waits for stylesheets, images and fonts first, subject to resource timeouts. It also awaits a promise returned by the callback | `(doc) => doc.querySelector('.date').textContent = new Date().toISOString()` |
 | x | `Element` x-offset | Crop canvas x-coordinate | `10` |
 | y | `Element` y-offset | Crop canvas y-coordinate | `20` |
 | scrollX | `Element` scrollX | The x-scroll position to use when rendering element (for example if the Element uses `position: fixed`) | `0` |
@@ -107,7 +115,7 @@ If you wish to exclude certain `Element`s from getting rendered, you can add a `
 | Option Name | Default | Description | Example |
 | ----------- | :-----: | ----------- | ------- |
 | cspNonce | `null` | Content-Security-Policy nonce for inline styles | `document.querySelector("script[nonce]").nonce` |
-| normalizeDom | `true` | Normalize the cloned DOM before capture (disable animations, replace active transforms with identity values while measuring). Set to `false` to preserve the original DOM state | `false` |
+| normalizeDom | `true` | Normalize the cloned DOM before capture (disable animations, replace active transforms with identity values while measuring). Set to `false` to skip normalization in the clone | `false` |
 | skipValidation | `false` | Skip the built-in input validation (not recommended) | `true` |
 | enablePerformanceMonitoring | `false` | Enable performance metrics collection and log a timing summary. Defaults to the `logging` option value when not specified | `true` |
 | signal | `null` | `AbortSignal` to cancel an in-progress render | `new AbortController().signal` |
@@ -136,7 +144,7 @@ try {
 }
 ```
 
-Image and proxy loads report a failure once per resource. Unreadable iframe content also triggers `onError`. Rendering continues after these notifications. Font loading is awaited separately and individual font failures do not trigger the callback. Aborting stops the wait for clone readiness, images, fonts or an asynchronous `onclone` callback. Pass the same signal to your own asynchronous work to stop it too.
+Image and proxy loads report a failure once per resource in each capture. A later capture using a shared cache can retry failed URLs. Unreadable iframe content also triggers `onError`. Rendering continues after these notifications. Font loading is awaited separately and individual font failures do not trigger the callback. Aborting stops the wait for clone readiness, images, fonts or an asynchronous `onclone` callback. Pass the same signal to your own asynchronous work to stop it too.
 
 ### Progress Callback
 
@@ -149,17 +157,17 @@ html2canvas(element, {
     onProgress: (phase, progress) => {
         console.log(`${phase}: ${progress}%`);
         // clone 10 → clone 30 → parse 50 →
-        // preload 50…60 (one event per settled image batch) →
+        // preload 50…60 (up to ten parallel loads) →
         // layout 60 → render 90 → render 100
     }
 });
 ```
 
-`phase` is one of `'clone'`, `'parse'`, `'preload'`, `'layout'` or `'render'`;
-`progress` is a coarse 0–100 estimate. Image preloading reports one event per
-settled batch across the 50–60 range, so captures with many images show
-incremental progress. Callback exceptions are caught and logged — a broken
-handler never fails the capture.
+`phase` is one of `'clone'`, `'parse'`, `'preload'`, `'layout'` or `'render'`.
+`progress` is a coarse 0–100 estimate. With images to preload, the default
+renderer reports progress at the start, every ten settled URLs and the end
+of the queue. Each freed slot can start another image immediately. A failed
+callback is logged and the capture continues.
 
 ### CSP Nonce
 
@@ -313,7 +321,7 @@ html2canvas(document.getElementById('capture'), {
 html2canvas-pro keeps existing usage working where possible:
 
 - **Element input**: In addition to real `HTMLElement` instances, any object with `ownerDocument` and `ownerDocument.defaultView` is accepted (e.g. element-like mocks or cross-realm references). Validation still requires the element to be attached to a document and window.
-- **Numeric options**: Options that expect numbers (`scale`, `width`, `height`, `imageTimeout`, `x`, `y`, `windowWidth`, `windowHeight`, `scrollX`, `scrollY`) accept string numbers and are coerced before validation.
+- **Numeric options**: Options that expect numbers (`scale`, `width`, `height`, `imageTimeout`, `maxCacheSize`, `x`, `y`, `windowWidth`, `windowHeight`, `scrollX`, `scrollY`) accept string numbers and are coerced before validation.
 - **Minimal window**: If the element’s `defaultView` does not provide `innerWidth`, `innerHeight`, `pageXOffset`, or `pageYOffset`, sensible defaults (e.g. 800×600, scroll 0) are used.
 - **Runtime config**: `html2canvas.setCspNonce(nonce)` and the global `setDefaultConfig` / `getDefaultConfig` functions were removed in v2.1.0. Pass `cspNonce` via the Options object and create a `Html2CanvasConfig` instance per call instead.
 - **DOM normalization**: The default remains `normalizeDom: true` (disable animations / reset transforms during capture). Set `normalizeDom: false` only if you need to preserve the original DOM state.

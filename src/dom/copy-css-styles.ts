@@ -48,7 +48,7 @@ export const copyCSSStyles = <T extends HTMLElement | SVGElement>(style: CSSStyl
  * Longhands are preferred over shorthands so the copied values round-trip
  * in every engine. `d` stays excluded (#2483), as in copyCSSStyles.
  */
-export const SVG_STYLE_PROPERTIES: readonly string[] = [
+const SVG_GRAPHICS_PROPERTIES: readonly string[] = [
     // paint
     'color',
     'fill',
@@ -114,9 +114,14 @@ export const SVG_STYLE_PROPERTIES: readonly string[] = [
     'ry',
     'width',
     'height',
-    // text
+    // Font-relative units can also affect geometry and stroke widths.
     'font-family',
-    'font-size',
+    'font-size'
+];
+
+export const SVG_STYLE_PROPERTIES: readonly string[] = [
+    ...SVG_GRAPHICS_PROPERTIES,
+    // text
     'font-size-adjust',
     'font-style',
     'font-weight',
@@ -149,24 +154,69 @@ export const SVG_STYLE_PROPERTIES: readonly string[] = [
     'unicode-bidi'
 ];
 
+// Leaf shapes and SVGs made entirely of those shapes cannot render
+// text. Keep the full set on text, <use> and containers with other
+// descendants where those properties can be inherited.
+const SVG_SHAPES = new Set(['circle', 'ellipse', 'line', 'path', 'polygon', 'polyline', 'rect']);
+
+const isShapeOnly = (target: SVGElement): boolean => {
+    if (SVG_SHAPES.has(target.localName)) return true;
+    if (target.localName !== 'svg' || !target.firstElementChild) return false;
+    for (let child: Element | null = target.firstElementChild; child; child = child.nextElementSibling) {
+        if (!SVG_SHAPES.has(child.localName)) return false;
+    }
+    return true;
+};
+
+// <use> instances inherit paint from the instance, not the <defs> tree.
+// Inline only the values the referenced graphics actually change.
+const SVG_INHERITED_PAINT = new Set([
+    'color',
+    'fill',
+    'fill-opacity',
+    'fill-rule',
+    'stroke',
+    'stroke-width',
+    'stroke-opacity',
+    'stroke-linecap',
+    'stroke-linejoin',
+    'stroke-miterlimit',
+    'stroke-dasharray',
+    'stroke-dashoffset',
+    'paint-order',
+    'visibility',
+    'marker-start',
+    'marker-mid',
+    'marker-end'
+]);
+
 /**
  * Copies only SVG_STYLE_PROPERTIES onto an SVG element clone. The values
  * are appended to the clone's own inline declarations (rather than replacing
  * them as copyCSSStyles does), so they win where both are set and nothing the
  * original's style attribute declared is lost.
  */
-export const copySVGStyles = <T extends SVGElement>(style: CSSStyleDeclaration, target: T): T => {
+export const copySVGStyles = <T extends SVGElement>(
+    style: CSSStyleDeclaration,
+    target: T,
+    referenceParent?: CSSStyleDeclaration
+): T => {
     const parts: string[] = [];
-    for (const property of SVG_STYLE_PROPERTIES) {
+    const properties = isShapeOnly(target) ? SVG_GRAPHICS_PROPERTIES : SVG_STYLE_PROPERTIES;
+    for (const property of properties) {
         const value = style.getPropertyValue(property);
-        if (value) {
-            parts.push(`${property}:${value}`);
+        if (!value) continue;
+        if (referenceParent && SVG_INHERITED_PAINT.has(property)) {
+            const specified = target.style.getPropertyValue(property) || target.getAttribute(property);
+            if (!specified && value === referenceParent.getPropertyValue(property)) continue;
+            if (specified?.toLowerCase() === 'currentcolor' && value === style.color) continue;
         }
+        parts.push(`${property}:${value}`);
     }
     if (parts.length > 0) {
         const inline = target.style.cssText.trim();
         const separator = inline === '' || inline.endsWith(';') ? '' : ';';
-        target.style.cssText = `${inline}${separator}${parts.join(';')};`;
+        target.setAttribute('style', `${inline}${separator}${parts.join(';')};`);
     }
     return target;
 };

@@ -11,6 +11,6 @@ export class ImageElementContainer extends ElementContainer {
         this.src = img.currentSrc || img.src;
         this.intrinsicWidth = img.naturalWidth;
         this.intrinsicHeight = img.naturalHeight;
-        this.context.cache.addImage(this.src);
+        if (this.src) this.context.cache.addImage(this.src);
     }
 }

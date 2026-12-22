@@ -22,7 +22,6 @@ import {
     HYPHEN_MINUS,
     GREATER_THAN_SIGN,
     FULL_STOP,
-    SOLIDUS,
     COLON,
     SEMICOLON,
     LESS_THAN_SIGN,
@@ -150,40 +149,33 @@ export class Tokenizer {
         }
     }
 
-    private _value: number[];
-    /**
-     * Read cursor into `_value`. Consumption advances the cursor instead of
-     * shifting the array — `Array.shift()` per code point makes tokenising a
-     * long value O(n²) (a 200 KB inline data-URI background alone would cost
-     * billions of operations, and background-image values are never parse-
-     * cached). `write()` compacts already-consumed prefix bytes.
-     */
-    private _cursor: number;
-
-    constructor() {
-        this._value = [];
-        this._cursor = 0;
-    }
+    // Keep a UTF-16 offset into the original string. This avoids creating a
+    // character array and a second code-point array for every inline image.
+    private _value = '';
+    private _cursor = 0;
 
     private _reset(): void {
-        this._value = [];
+        this._value = '';
         this._cursor = 0;
     }
 
     write(chunk: string): void {
-        if (this._cursor > 0) {
-            this._value = this._value.slice(this._cursor);
-            this._cursor = 0;
-        }
-        this._value = this._value.concat([...chunk].map((char) => char.codePointAt(0) as number));
+        this._value = this._value.slice(this._cursor) + chunk;
+        this._cursor = 0;
     }
 
     read(): CSSToken[] {
-        const tokens = [];
-        let token = this.consumeToken();
-        while (token !== EOF_TOKEN) {
+        const tokens: CSSToken[] = [];
+        while (this._cursor < this._value.length) {
+            // Skip consecutive comments iteratively, including comments ending in multiple stars.
+            if (this._value.startsWith('/*', this._cursor)) {
+                const end = this._value.indexOf('*/', this._cursor + 2);
+                this._cursor = end < 0 ? this._value.length : end + 2;
+                continue;
+            }
+            const token = this.consumeToken();
+            if (token === EOF_TOKEN) break;
             tokens.push(token);
-            token = this.consumeToken();
         }
         return tokens;
     }
@@ -258,23 +250,6 @@ export class Tokenizer {
                 if (isNumberStart(codePoint, this.peekCodePoint(0), this.peekCodePoint(1))) {
                     this.reconsumeCodePoint(codePoint);
                     return this.consumeNumericToken();
-                }
-                break;
-            case SOLIDUS:
-                if (this.peekCodePoint(0) === ASTERISK) {
-                    this.consumeCodePoint();
-                    while (true) {
-                        let c = this.consumeCodePoint();
-                        if (c === ASTERISK) {
-                            c = this.consumeCodePoint();
-                            if (c === SOLIDUS) {
-                                return this.consumeToken();
-                            }
-                        }
-                        if (c === EOF) {
-                            return this.consumeToken();
-                        }
-                    }
                 }
                 break;
             case COLON:
@@ -373,28 +348,22 @@ export class Tokenizer {
     }
 
     private consumeCodePoint(): number {
-        const value = this._value[this._cursor];
-
-        if (value === undefined) {
-            return -1;
-        }
-        this._cursor++;
-        return value;
+        const point = this._value.codePointAt(this._cursor);
+        if (point === undefined) return EOF;
+        this._cursor += point > 0xffff ? 2 : 1;
+        return point;
     }
 
-    private reconsumeCodePoint(codePoint: number) {
-        // Reconsuming always rewinds the code point that was just consumed;
-        // the defensive splice covers hypothetical out-of-order callers.
-        if (this._cursor > 0 && this._value[this._cursor - 1] === codePoint) {
-            this._cursor--;
-        } else {
-            this._value.splice(this._cursor, 0, codePoint);
-        }
+    private reconsumeCodePoint(point: number): void {
+        if (point !== EOF) this._cursor -= point > 0xffff ? 2 : 1;
     }
 
     private peekCodePoint(delta: number): number {
-        const codePoint = this._value[this._cursor + delta];
-        return codePoint !== undefined ? codePoint : -1;
+        let index = this._cursor;
+        for (let i = 0; i < delta; i++) {
+            index += (this._value.codePointAt(index) ?? EOF) > 0xffff ? 2 : 1;
+        }
+        return this._value.codePointAt(index) ?? EOF;
     }
 
     private consumeUnicodeRangeToken(): UnicodeRangeToken {
@@ -412,6 +381,7 @@ export class Tokenizer {
         }
 
         if (questionMarks) {
+            this.reconsumeCodePoint(codePoint);
             const start = parseInt(
                 String.fromCodePoint(...digits.map((digit) => (digit === QUESTION_MARK ? ZERO : digit))),
                 16
@@ -431,10 +401,12 @@ export class Tokenizer {
                 endDigits.push(codePoint);
                 codePoint = this.consumeCodePoint();
             }
+            this.reconsumeCodePoint(codePoint);
             const end = parseInt(String.fromCodePoint(...endDigits), 16);
 
             return { type: TokenType.UNICODE_RANGE_TOKEN, start, end };
         } else {
+            this.reconsumeCodePoint(codePoint);
             return { type: TokenType.UNICODE_RANGE_TOKEN, start, end: start };
         }
     }
@@ -453,7 +425,6 @@ export class Tokenizer {
     }
 
     private consumeUrlToken(): StringValueToken | Token {
-        const value = [];
         this.consumeWhiteSpace();
 
         if (this.peekCodePoint(0) === EOF) {
@@ -476,35 +447,38 @@ export class Tokenizer {
             return BAD_URL_TOKEN;
         }
 
+        // Slice runs without escapes directly, regardless of URL length.
+        // Spreading a large data URL into String.fromCodePoint can exceed
+        // the engine's maximum argument count.
+        let value = '';
+        let start = this._cursor;
         while (true) {
+            const end = this._cursor;
             const codePoint = this.consumeCodePoint();
-            if (codePoint === EOF || codePoint === RIGHT_PARENTHESIS) {
-                return { type: TokenType.URL_TOKEN, value: String.fromCodePoint(...value) };
-            } else if (isWhiteSpace(codePoint)) {
-                this.consumeWhiteSpace();
-                if (this.peekCodePoint(0) === EOF || this.peekCodePoint(0) === RIGHT_PARENTHESIS) {
+            if (codePoint === EOF || codePoint === RIGHT_PARENTHESIS || isWhiteSpace(codePoint)) {
+                if (isWhiteSpace(codePoint)) {
+                    this.consumeWhiteSpace();
+                    if (this.peekCodePoint(0) !== EOF && this.peekCodePoint(0) !== RIGHT_PARENTHESIS) {
+                        this.consumeBadUrlRemnants();
+                        return BAD_URL_TOKEN;
+                    }
                     this.consumeCodePoint();
-                    return { type: TokenType.URL_TOKEN, value: String.fromCodePoint(...value) };
                 }
-                this.consumeBadUrlRemnants();
-                return BAD_URL_TOKEN;
-            } else if (
+                return { type: TokenType.URL_TOKEN, value: value + this._value.slice(start, end) };
+            }
+            if (
                 codePoint === QUOTATION_MARK ||
                 codePoint === APOSTROPHE ||
                 codePoint === LEFT_PARENTHESIS ||
-                isNonPrintableCodePoint(codePoint)
+                isNonPrintableCodePoint(codePoint) ||
+                (codePoint === REVERSE_SOLIDUS && !isValidEscape(codePoint, this.peekCodePoint(0)))
             ) {
                 this.consumeBadUrlRemnants();
                 return BAD_URL_TOKEN;
-            } else if (codePoint === REVERSE_SOLIDUS) {
-                if (isValidEscape(codePoint, this.peekCodePoint(0))) {
-                    value.push(this.consumeEscapedCodePoint());
-                } else {
-                    this.consumeBadUrlRemnants();
-                    return BAD_URL_TOKEN;
-                }
-            } else {
-                value.push(codePoint);
+            }
+            if (codePoint === REVERSE_SOLIDUS) {
+                value += this._value.slice(start, end) + String.fromCodePoint(this.consumeEscapedCodePoint());
+                start = this._cursor;
             }
         }
     }
@@ -528,56 +502,29 @@ export class Tokenizer {
         }
     }
 
-    private consumeStringSlice(count: number): string {
-        const SLICE_STACK_SIZE = 50000;
-        let value = '';
-        const end = this._cursor + count;
-        let from = this._cursor;
-        while (from < end) {
-            const to = Math.min(end, from + SLICE_STACK_SIZE);
-            value += String.fromCodePoint(...this._value.slice(from, to));
-            from = to;
-        }
-        // Drop the terminator (the closing quote, or the backslash when the
-        // caller continues with consumeEscapedCodePoint).
-        this._cursor = end + 1;
-
-        return value;
-    }
-
     private consumeStringToken(endingCodePoint: number): StringValueToken | Token {
         let value = '';
-        let i = 0;
-
-        do {
-            const codePoint = this._value[this._cursor + i];
-            if (codePoint === EOF || codePoint === undefined || codePoint === endingCodePoint) {
-                value += this.consumeStringSlice(i);
-                return { type: TokenType.STRING_TOKEN, value };
+        let start = this._cursor;
+        while (true) {
+            const end = this._cursor;
+            const point = this.consumeCodePoint();
+            if (point === EOF || point === endingCodePoint) {
+                return { type: TokenType.STRING_TOKEN, value: value + this._value.slice(start, end) };
             }
-
-            if (codePoint === LINE_FEED) {
-                this._cursor += i;
+            if (point === LINE_FEED) {
+                this.reconsumeCodePoint(point);
                 return BAD_STRING_TOKEN;
             }
-
-            if (codePoint === REVERSE_SOLIDUS) {
-                const next = this._value[this._cursor + i + 1];
-                if (next !== EOF && next !== undefined) {
-                    if (next === LINE_FEED) {
-                        value += this.consumeStringSlice(i);
-                        i = -1;
-                        this._cursor++;
-                    } else if (isValidEscape(codePoint, next)) {
-                        value += this.consumeStringSlice(i);
-                        value += String.fromCodePoint(this.consumeEscapedCodePoint());
-                        i = -1;
-                    }
+            if (point === REVERSE_SOLIDUS && this.peekCodePoint(0) !== EOF) {
+                value += this._value.slice(start, end);
+                if (this.peekCodePoint(0) === LINE_FEED) {
+                    this.consumeCodePoint();
+                } else {
+                    value += String.fromCodePoint(this.consumeEscapedCodePoint());
                 }
+                start = this._cursor;
             }
-
-            i++;
-        } while (true);
+        }
     }
 
     private consumeNumber(): [number, number] {
@@ -665,15 +612,17 @@ export class Tokenizer {
 
     private consumeName(): string {
         let result = '';
+        let start = this._cursor;
         while (true) {
+            const end = this._cursor;
             const codePoint = this.consumeCodePoint();
-            if (isNameCodePoint(codePoint)) {
-                result += String.fromCodePoint(codePoint);
-            } else if (isValidEscape(codePoint, this.peekCodePoint(0))) {
-                result += String.fromCodePoint(this.consumeEscapedCodePoint());
+            if (isNameCodePoint(codePoint)) continue;
+            if (isValidEscape(codePoint, this.peekCodePoint(0))) {
+                result += this._value.slice(start, end) + String.fromCodePoint(this.consumeEscapedCodePoint());
+                start = this._cursor;
             } else {
                 this.reconsumeCodePoint(codePoint);
-                return result;
+                return result + this._value.slice(start, end);
             }
         }
     }

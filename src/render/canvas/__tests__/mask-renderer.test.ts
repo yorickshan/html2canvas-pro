@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createMockContext } from '../../__mocks__/canvas';
 import { paintMaskLayers, type MaskLayerStyles } from '../mask-renderer';
 import { BACKGROUND_REPEAT } from '../../../css/property-descriptors/background-repeat';
 import {
@@ -9,14 +10,7 @@ import {
 } from '../../../css/types/image';
 import { FIFTY_PERCENT, ZERO_LENGTH } from '../../../css/types/length-percentage';
 
-const ctx = () => {
-    return {
-        drawImage: vi.fn(),
-        fillRect: vi.fn(),
-        createLinearGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
-        fillStyle: ''
-    } as unknown as CanvasRenderingContext2D;
-};
+const ctx = createMockContext;
 
 const styles = (overrides: Partial<MaskLayerStyles> = {}): MaskLayerStyles => ({
     maskPosition: [[ZERO_LENGTH, ZERO_LENGTH]],
@@ -26,6 +20,8 @@ const styles = (overrides: Partial<MaskLayerStyles> = {}): MaskLayerStyles => ({
 });
 
 describe('paintMaskLayers', () => {
+    afterEach(() => vi.restoreAllMocks());
+
     it('draws a URL image once for no-repeat with natural sizing', async () => {
         const c = ctx();
         const img = { naturalWidth: 64, naturalHeight: 32, width: 64, height: 32 } as HTMLImageElement;
@@ -39,6 +35,19 @@ describe('paintMaskLayers', () => {
         expect(c.drawImage).toHaveBeenCalledWith(img, 0, 0, 64, 32);
     });
 
+    it('uses the selected image-set density for centred natural sizing', async () => {
+        const c = ctx();
+        const img = { width: 80, height: 40 } as HTMLImageElement;
+        await paintMaskLayers(
+            c,
+            [{ url: 'mask', type: CSSImageType.URL, resolution: 2 } as CSSURLImage],
+            styles({ maskPosition: [[FIFTY_PERCENT, FIFTY_PERCENT]] }),
+            { left: 0, top: 0, width: 100, height: 40 },
+            async () => img
+        );
+        expect(c.drawImage).toHaveBeenCalledWith(img, 30, 10, 40, 20);
+    });
+
     it('tiles repeating images across the whole area', async () => {
         const c = ctx();
         const img = { naturalWidth: 50, naturalHeight: 50, width: 50, height: 50 } as HTMLImageElement;
@@ -49,8 +58,40 @@ describe('paintMaskLayers', () => {
             { left: 0, top: 0, width: 200, height: 100 },
             async () => img
         );
-        // 200x50 tiles: 4 columns × 2 rows, plus the tile-before offsets.
-        expect((c.drawImage as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThanOrEqual(8);
+        expect(c.drawImage).not.toHaveBeenCalled();
+        expect(c.createPattern).toHaveBeenCalledWith(img, 'repeat');
+        expect(c.fillRect).toHaveBeenCalledWith(-0, -0, 200, 100);
+        expect(c.restore).toHaveBeenCalledOnce();
+    });
+
+    it('skips zero-sized tiles and bounds work for very small URL tiles', async () => {
+        const c = ctx();
+        const img = { width: 100, height: 50 } as HTMLImageElement;
+        const layer = { url: 'logo.png', type: CSSImageType.URL } as CSSURLImage;
+        const tiny = { ...FIFTY_PERCENT, number: 0.001 };
+        Object.defineProperty(c, 'canvas', { value: document.createElement('canvas') });
+        const tile = createMockContext();
+        vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => tile);
+        await paintMaskLayers(
+            c,
+            [layer, layer],
+            styles({
+                maskSize: [
+                    [ZERO_LENGTH, ZERO_LENGTH],
+                    [tiny, tiny]
+                ],
+                maskRepeat: [BACKGROUND_REPEAT.REPEAT_X],
+                maskPosition: []
+            }),
+            { left: 0, top: 0, width: 100, height: 100 },
+            async () => img
+        );
+        expect(c.createPattern).toHaveBeenCalledExactlyOnceWith(expect.any(HTMLCanvasElement), 'repeat-x');
+        expect(tile.drawImage).toHaveBeenCalledWith(img, 0, 0, 0.001, 0.001);
+        const pattern = vi.mocked(c.createPattern).mock.results[0]!.value as CanvasPattern;
+        expect(pattern.setTransform).toHaveBeenCalledWith({ a: 0.001, d: 0.001 });
+        expect(c.fillRect).toHaveBeenCalledOnce();
+        expect(c.drawImage).not.toHaveBeenCalled();
     });
 
     it('scales percentage mask-size', async () => {
@@ -75,7 +116,7 @@ describe('paintMaskLayers', () => {
                     type: CSSImageType.LINEAR_GRADIENT,
                     angle: 0,
                     stops: [
-                        { color: 0x000000ff, stop: { type: 16, number: 0, flags: 4 } },
+                        { color: 0, stop: ZERO_LENGTH },
                         { color: 0xffffffff, stop: null }
                     ]
                 } as CSSLinearGradientImage
@@ -101,28 +142,35 @@ describe('paintMaskLayers', () => {
         expect(c.drawImage).toHaveBeenCalledWith(img, 100, 0, 100, 100);
     });
 
-    it('paints the last colour underlay before the ellipse for radial masks', async () => {
-        // Outside the ending shape a radial gradient continues with its last
-        // colour, so the whole positioning area keeps that alpha.
-        const rasterizedCanvases: Array<{ width: number; height: number }> = [];
-        const ownerDocument = {
-            createElement: (): HTMLCanvasElement => {
-                const canvas = {
-                    width: 0,
-                    height: 0,
-                    getContext: () => ({
-                        createRadialGradient: () => ({ addColorStop: () => undefined }),
-                        scale: () => undefined,
-                        fillRect: () => undefined,
-                        fillStyle: ''
-                    })
-                };
-                rasterizedCanvases.push(canvas);
-                return canvas as unknown as HTMLCanvasElement;
-            }
-        };
-        const c = ctx() as CanvasRenderingContext2D & { canvas: { ownerDocument: unknown } };
-        (c as { canvas: unknown }).canvas = { ownerDocument };
+    it('keeps the size and position index after a none layer, clipping oversized gradients', async () => {
+        const c = ctx();
+        const twice = { ...FIFTY_PERCENT, number: 200 };
+        const gradient = {
+            type: CSSImageType.LINEAR_GRADIENT,
+            angle: 0,
+            stops: [
+                { color: 0xff, stop: null },
+                { color: 0xff, stop: null }
+            ]
+        } as CSSLinearGradientImage;
+        await paintMaskLayers(
+            c,
+            [{ type: CSSImageType.NONE }, gradient],
+            styles({
+                maskSize: [[ZERO_LENGTH], [twice, FIFTY_PERCENT]],
+                maskPosition: [[FIFTY_PERCENT, FIFTY_PERCENT]]
+            }),
+            { left: 20, top: 10, width: 80, height: 40 },
+            async () => undefined
+        );
+        expect(c.rect).toHaveBeenCalledWith(20, 10, 80, 40);
+        expect(c.clip).toHaveBeenCalledOnce();
+        expect(c.fillRect).toHaveBeenCalledWith(-20, 20, 160, 20);
+        expect(c.restore).toHaveBeenCalledOnce();
+    });
+
+    it('paints radial masks once so transparent centres stay clear', async () => {
+        const c = createMockContext();
         await paintMaskLayers(
             c,
             [
@@ -132,7 +180,7 @@ describe('paintMaskLayers', () => {
                     size: 0 /* CLOSEST_SIDE */,
                     position: [],
                     stops: [
-                        { color: 0x000000ff, stop: { type: 16, number: 0, flags: 4 } },
+                        { color: 0, stop: ZERO_LENGTH },
                         { color: 0xffffffff, stop: null }
                     ]
                 } as unknown as CSSRadialGradientImage
@@ -141,11 +189,10 @@ describe('paintMaskLayers', () => {
             { left: 0, top: 0, width: 200, height: 100 },
             async () => undefined
         );
-        // CLOSEST_SIDE circle at the area centre: rx = ry = 50.
-        // Underlay first across the whole area in the last colour…
-        expect(c.fillStyle).toBe('rgb(255,255,255)');
-        expect(c.fillRect).toHaveBeenCalledWith(0, 0, 200, 100);
-        // …then the ellipse canvas drawn at its 2rx × 2ry box around the centre.
-        expect(c.drawImage).toHaveBeenCalledWith(rasterizedCanvases[0], 50, 0, 100, 100);
+        expect(c.createRadialGradient).toHaveBeenCalledWith(0, 0, 0, 0, 0, 50);
+        expect(c.translate).toHaveBeenCalledWith(100, 50);
+        expect(c.fillRect).toHaveBeenCalledTimes(1);
+        expect(c.fillRect).toHaveBeenCalledWith(-100, -50, 200, 100);
+        expect(c.drawImage).not.toHaveBeenCalled();
     });
 });

@@ -1,15 +1,16 @@
-import { CSSValue, parseFunctionArgs } from '../../syntax/parser';
+import { CSSValue } from '../../syntax/parser';
 import { TokenType } from '../../syntax/tokenizer';
 import { isAngle, angle as angleType, parseNamedSide, deg } from '../angle';
 import { CSSImageType, CSSLinearGradientImage, GradientCorner, UnprocessedGradientColorStop } from '../image';
-import { parseColorStop } from './gradient';
+import { appendColorStop, parseGradientArgs } from './gradient';
 import { Context } from '../../../core/context';
 
 export const linearGradient = (context: Context, tokens: CSSValue[]): CSSLinearGradientImage => {
     let angle: number | GradientCorner = deg(180);
     const stops: UnprocessedGradientColorStop[] = [];
 
-    parseFunctionArgs(tokens).forEach((arg, i) => {
+    const { args, interpolation } = parseGradientArgs(tokens);
+    args.forEach((arg, i) => {
         if (i === 0) {
             const firstToken = arg[0];
             if (firstToken && firstToken.type === TokenType.IDENT_TOKEN && firstToken.value === 'to') {
@@ -20,9 +21,8 @@ export const linearGradient = (context: Context, tokens: CSSValue[]): CSSLinearG
                 return;
             }
         }
-        const colorStop = parseColorStop(context, arg);
-        stops.push(colorStop);
+        appendColorStop(context, stops, arg);
     });
 
-    return { angle, stops, type: CSSImageType.LINEAR_GRADIENT };
+    return { ...(interpolation && { interpolation }), angle, stops, type: CSSImageType.LINEAR_GRADIENT };
 };

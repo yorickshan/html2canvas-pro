@@ -127,12 +127,9 @@ export class PerformanceMonitor {
     measure<T>(name: string, fn: () => T, metadata?: Record<string, unknown>): T {
         this.start(name, metadata);
         try {
-            const result = fn();
+            return fn();
+        } finally {
             this.end(name);
-            return result;
-        } catch (error) {
-            this.end(name);
-            throw error;
         }
     }
 
@@ -147,12 +144,9 @@ export class PerformanceMonitor {
     async measureAsync<T>(name: string, fn: () => Promise<T>, metadata?: Record<string, unknown>): Promise<T> {
         this.start(name, metadata);
         try {
-            const result = await fn();
+            return await fn();
+        } finally {
             this.end(name);
-            return result;
-        } catch (error) {
-            this.end(name);
-            throw error;
         }
     }
 

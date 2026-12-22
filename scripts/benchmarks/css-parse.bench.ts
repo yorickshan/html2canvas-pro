@@ -2,9 +2,11 @@
  * CSS Property Parsing Benchmarks
  *
  * Measures performance of the CSS tokenizer, parser, and property parsing pipeline.
- * Run with: npx tsx scripts/benchmarks/css-parse.bench.ts
+ * Run with pnpm bench:css-parse
  */
 
+import assert from 'node:assert/strict';
+import { Parser } from '../../src/css/syntax/parser';
 import { JSDOM } from 'jsdom';
 import { Context } from '../../src/core/context';
 import { CSSParsedDeclaration } from '../../src/css/index';
@@ -23,7 +25,7 @@ interface BenchmarkResult {
 
 const run = (name: string, fn: () => void, iterations: number): BenchmarkResult => {
     // Warmup
-    for (let i = 0; i < Math.min(iterations, 10); i++) {
+    for (let i = 0; i < Math.min(iterations, 500); i++) {
         fn();
     }
 
@@ -136,33 +138,16 @@ const createMockDeclaration = (overrides: Record<string, string> = {}): CSSStyle
         counterReset: 'none'
     };
 
-    const merged = { ...defaults, ...overrides };
-    const keys = Object.keys(merged);
-
-    return {
-        getPropertyValue: (prop: string) => merged[prop] ?? '',
-        getPropertyPriority: () => '',
-        item: (i: number) => keys[i] ?? '',
-        get length() {
-            return keys.length;
-        },
-        display: merged.display,
-        cssFloat: merged.cssFloat,
-        textDecorationColor: merged.textDecorationColor,
-        textDecorationLine: merged.textDecorationLine,
-        color: merged.color,
-        overflow: merged.overflow,
-        content: merged.content,
-        quotes: merged.quotes,
-        counterIncrement: merged.counterIncrement,
-        counterReset: merged.counterReset
-    } as unknown as CSSStyleDeclaration;
+    // CSSParsedDeclaration reads camelCase fields directly, including the
+    // overridden values in the complex and mixed fixtures.
+    return { ...defaults, ...overrides } as unknown as CSSStyleDeclaration;
 };
 
 // Create a minimal Context mock
 const config = new Html2CanvasConfig({ window: win as unknown as Window });
 const bounds = new Bounds(0, 0, 800, 600);
-const context = new Context({ logging: false, cache: undefined, allowTaint: false }, bounds, config);
+const context = new Context({ logging: false, imageTimeout: 0, useCORS: false, allowTaint: false }, bounds, config);
+context.cache.startDefer();
 
 // ---------------------------------------------------------------------------
 // Benchmarks
@@ -176,21 +161,16 @@ console.log('================================\n');
     console.log('1. CSSParsedDeclaration (typical block element):');
     const decl = createMockDeclaration();
 
-    const ITERATIONS = 1000;
-    let result: CSSParsedDeclaration | undefined;
+    const ITERATIONS = 5000;
     logResult(
         run(
-            '  cold (no cache)',
+            '  typical (warm)',
             () => {
-                result = new CSSParsedDeclaration(context, decl);
+                new CSSParsedDeclaration(context, decl);
             },
             ITERATIONS
         )
     );
-
-    // Keep reference to prevent optimization
-    void result;
-    result = undefined;
 }
 
 // Benchmark 2: display:none fast path
@@ -214,13 +194,17 @@ console.log('================================\n');
 {
     console.log('\n3. CSSParsedDeclaration (complex properties):');
     const complex = createMockDeclaration({
-        backgroundImage: 'url("https://example.com/image.jpg"), linear-gradient(45deg, red, blue)',
+        backgroundImage: 'url("blob:https://example.com/image.jpg"), linear-gradient(45deg, red, blue)',
         transform: 'matrix(0.866025, 0.5, -0.5, 0.866025, 100, 50)',
         boxShadow: '0 2px 4px rgba(0,0,0,0.1), 0 8px 16px rgba(0,0,0,0.1)',
         clipPath: 'polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%)'
     });
 
-    const ITERATIONS = 1000;
+    const sample = new CSSParsedDeclaration(context, complex);
+    assert.equal(sample.backgroundImage.length, 2);
+    assert.equal(sample.boxShadow.length, 2);
+    assert.equal(sample.transform?.[4], 100);
+    const ITERATIONS = 5000;
     logResult(
         run(
             '  complex values',
@@ -232,29 +216,16 @@ console.log('================================\n');
     );
 }
 
-// Benchmark 4: Parse cache hit rate (repeated identical declarations)
+// A long function exercises token consumption independently of the property cache.
 {
-    console.log('\n4. Parse cache effectiveness (repeated declarations):');
-    const decl = createMockDeclaration();
-
-    // Parse once to warm cache
-    new CSSParsedDeclaration(context, decl);
-
-    const ITERATIONS = 10000;
-    logResult(
-        run(
-            '  cached (same declaration)',
-            () => {
-                new CSSParsedDeclaration(context, decl);
-            },
-            ITERATIONS
-        )
-    );
+    console.log('\n4. Long CSS function:');
+    const gradient = 'linear-gradient(' + Array.from({ length: 1000 }, (_, i) => `red ${i}px`).join(', ') + ')';
+    logResult(run('  1000 color stops', () => Parser.parseValue(gradient), 100));
 }
 
 // Benchmark 5: Mix of different elements (simulates real page)
 {
-    console.log('\n5. Mixed workload (simulates 1000-element page):');
+    console.log('\n5. Mixed workload (cycling through five declarations):');
 
     const elementTypes: CSSStyleDeclaration[] = [
         createMockDeclaration(),
@@ -263,11 +234,11 @@ console.log('================================\n');
         createMockDeclaration({
             backgroundColor: 'rgb(255, 255, 255)',
             boxShadow: '0 1px 3px rgba(0,0,0,0.12)',
-            borderRadius: '4px'
+            borderTopLeftRadius: '4px'
         }),
         createMockDeclaration({
             position: 'absolute',
-            transform: 'translateX(-50%)',
+            transform: 'matrix(1, 0, 0, 1, -50, 0)',
             zIndex: '10'
         })
     ];
@@ -278,7 +249,7 @@ console.log('================================\n');
         run(
             '  mixed 5 element types',
             () => {
-                new CSSParsedDeclaration(context, elementTypes[idx % elementTypes.length]);
+                new CSSParsedDeclaration(context, elementTypes[idx % elementTypes.length]!);
                 idx++;
             },
             ITERATIONS

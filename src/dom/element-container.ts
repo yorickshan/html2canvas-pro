@@ -1,7 +1,6 @@
 import { CSSParsedDeclaration } from '../css/index';
 import { TextContainer } from './text-container';
 import { Bounds, parseBounds } from '../css/layout/bounds';
-import { isHTMLElementNode, isSVGElementNode } from './node-type-guards';
 import { Context } from '../core/context';
 import { DebuggerType, isDebugging } from '../core/debugger';
 import { DOMNormalizer, OriginalStyles } from './dom-normalizer';
@@ -53,9 +52,9 @@ export class ElementContainer {
         // Outer <svg> elements normalize like HTML containers: their CSS
         // transform must not survive bounds measurement, or the paint-time
         // TransformEffect applies it a second time (issue #244).
-        if (shouldNormalize && (isHTMLElementNode(element) || isSVGElementNode(element))) {
+        if (shouldNormalize) {
             this.originalStyles = DOMNormalizer.normalizeElement(element, this.styles);
-            this.originalElement = element;
+            if (this.originalStyles) this.originalElement = element;
         }
 
         this.bounds = parseBounds(this.context, element);

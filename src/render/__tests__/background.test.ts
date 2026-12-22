@@ -284,8 +284,8 @@ describe('background rendering calculations', () => {
             expect(getBackgroundValueForIndex(['a', 'b'], 0)).toBe('a');
         });
 
-        it('falls back to the first value for out-of-range layers', () => {
-            expect(getBackgroundValueForIndex(['a', 'b'], 5)).toBe('a');
+        it('cycles shorter lists across all layers', () => {
+            expect(getBackgroundValueForIndex(['a', 'b'], 5)).toBe('b');
         });
     });
 
@@ -400,13 +400,13 @@ describe('background rendering calculations', () => {
             expect(path).toEqual([new Vector(22, 32), new Vector(98, 32), new Vector(98, 58), new Vector(22, 58)]);
         });
 
-        it('clamps zero computed sizes to at least one pixel', () => {
+        it('preserves zero sizes so the renderer can skip invisible tiles', () => {
             const element = container(BOX, {
                 backgroundSize: [parseSizeLayer('0%')]
             });
 
             const [, offsetX, offsetY, width, height] = calculateBackgroundRendering(element, 0, [null, null, null]);
-            expect(width).toBe(1);
+            expect(width).toBe(0);
             expect(height).toBe(50);
             expect(offsetX).toBe(10);
             expect(offsetY).toBe(20);

@@ -124,6 +124,7 @@ export const renderElement = async (
     );
 
     emitProgress(opts.onProgress, context, ProgressPhase.CLONE, 10);
+    throwIfAborted(signal);
 
     perfMonitor.start('clone');
     const documentCloner = new DocumentCloner(context, element, cloneOptions);
@@ -195,10 +196,8 @@ export const renderElement = async (
 
             emitProgress(opts.onProgress, context, ProgressPhase.PARSE, 50);
 
-            // Batch-preload all collected images in parallel before rendering,
-            // reporting progress across the 50→60 range. The abort signal
-            // stops the wait as soon as it fires instead of after the
-            // slowest batch's images settle.
+            // Preload up to ten images at a time and report progress across
+            // the 50→60 range. Cancellation stops scheduling and waiting.
             perfMonitor.start('preload');
             await context.cache.preloadAll(
                 10,

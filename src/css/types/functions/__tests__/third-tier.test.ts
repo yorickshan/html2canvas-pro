@@ -124,6 +124,28 @@ describe('-webkit-box-reflect', () => {
 });
 
 describe('image-set', () => {
+    it('handles string URLs, type hints and unsorted dpi and dpcm candidates', () => {
+        const tokens = Parser.parseValues('"high.png" 288dpi, "medium.png" type("image/png") 80dpcm, url(low.png) 1x');
+        expect(imageSet(createContext(2), tokens)).toEqual({
+            type: CSSImageType.URL,
+            url: 'medium.png',
+            resolution: (80 * 2.54) / 96
+        });
+        expect(imageSet(createContext(2.5), tokens)).toEqual({
+            type: CSSImageType.URL,
+            url: 'high.png',
+            resolution: 3
+        });
+    });
+
+    it('skips unsupported functions without scheduling their URLs', () => {
+        const tokens = Parser.parseValues('unsupported(url(a.png)) 1x, url(b.png) 2x, url(c.png) 2x');
+        expect(imageSet(createContext(1), tokens)).toEqual({ type: CSSImageType.URL, url: 'b.png', resolution: 2 });
+        expect(imageSet(createContext(1), Parser.parseValues('unsupported(x) 1x'))).toEqual({
+            type: CSSImageType.NONE
+        });
+    });
+
     it('selects the candidate matching the device pixel ratio', () => {
         const dpr1 = createContext(1);
         const image = imageSet(dpr1, Parser.parseValues('url(a.png) 1x, url(b.png) 2x'));
@@ -131,18 +153,18 @@ describe('image-set', () => {
 
         const dpr2 = createContext(2);
         const hi = imageSet(dpr2, Parser.parseValues('url(a.png) 1x, url(b.png) 2x'));
-        expect(hi).toEqual({ type: 0, url: 'b.png' });
+        expect(hi).toEqual({ type: 0, url: 'b.png', resolution: 2 });
     });
 
     it('falls back to the largest candidate when none satisfies the DPR', () => {
         const dpr3 = createContext(3);
         const image = imageSet(dpr3, Parser.parseValues('url(a.png) 1x, url(b.png) 2x'));
-        expect(image).toEqual({ type: 0, url: 'b.png' });
+        expect(image).toEqual({ type: 0, url: 'b.png', resolution: 2 });
     });
 
     it('parses dppx serialisation from computed styles', () => {
         const dpr2 = createContext(2);
         const image = imageSet(dpr2, Parser.parseValues('url("a.png") 1dppx, url("b.png") 2dppx'));
-        expect(image).toEqual({ type: 0, url: 'b.png' });
+        expect(image).toEqual({ type: 0, url: 'b.png', resolution: 2 });
     });
 });

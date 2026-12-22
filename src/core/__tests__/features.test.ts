@@ -16,11 +16,18 @@ describe('FEATURES', () => {
 });
 
 describe('createForeignObjectSVG', () => {
+    it('creates the SVG in the source document', () => {
+        const doc = document.implementation.createHTMLDocument('other');
+        const element = doc.createElement('div');
+        const svg = createForeignObjectSVG(10, 20, 0, 0, element);
+        expect(svg.ownerDocument).toBe(doc);
+        expect(element.ownerDocument).toBe(doc);
+    });
+
     it('returns an SVG element with a foreignObject child', () => {
         const div = document.createElement('div');
         const result = createForeignObjectSVG(100, 50, 0, 0, div);
         expect(result).toBeDefined();
-        // Despite the return type annotation, the function returns the SVG root element
         expect(result.tagName).toBe('svg');
         expect(result.namespaceURI).toBe('http://www.w3.org/2000/svg');
         expect(result.childNodes.length).toBeGreaterThan(0);

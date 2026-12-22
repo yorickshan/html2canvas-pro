@@ -1,3 +1,4 @@
+import { Parser } from '../parser';
 import { deepEqual } from 'assert';
 import { FLAG_ID, FLAG_INTEGER, FLAG_NUMBER, FLAG_UNRESTRICTED, Tokenizer, TokenType } from '../tokenizer';
 
@@ -8,6 +9,50 @@ const tokenize = (value: string) => {
 };
 
 describe('tokenizer', () => {
+    it('handles long quoted and unquoted URLs without spreading the payload onto the call stack', () => {
+        const value = 'data:image/png;base64,' + 'a'.repeat(250000);
+        for (const url of [`url(${value})`, `url("${value}")`]) {
+            expect(Parser.parseValue(url)).toEqual({ type: TokenType.URL_TOKEN, value });
+        }
+    });
+
+    it('preserves non-BMP code points next to escapes and delimiters', () => {
+        expect(tokenize(String.raw`🚀\1F642 x,"🌏\22 x",url(🌞\20 x)`)).toEqual([
+            { type: TokenType.IDENT_TOKEN, value: '🚀🙂x' },
+            { type: TokenType.COMMA_TOKEN },
+            { type: TokenType.STRING_TOKEN, value: '🌏"x' },
+            { type: TokenType.COMMA_TOKEN },
+            { type: TokenType.URL_TOKEN, value: '🌞 x' }
+        ]);
+    });
+
+    it('retains separators after unicode ranges', () => {
+        expect(tokenize('U+1F6??,U+00A0-00FF,U+26;')).toEqual([
+            { type: TokenType.UNICODE_RANGE_TOKEN, start: 0x1f600, end: 0x1f6ff },
+            { type: TokenType.COMMA_TOKEN },
+            { type: TokenType.UNICODE_RANGE_TOKEN, start: 0xa0, end: 0xff },
+            { type: TokenType.COMMA_TOKEN },
+            { type: TokenType.UNICODE_RANGE_TOKEN, start: 0x26, end: 0x26 },
+            { type: TokenType.SEMICOLON_TOKEN }
+        ]);
+    });
+
+    it('skips adjacent comments iteratively and consumes unterminated ones to EOF', () => {
+        expect(tokenize('/***/'.repeat(20000) + 'done/*')).toEqual([{ type: TokenType.IDENT_TOKEN, value: 'done' }]);
+    });
+
+    it('allows the same token stream to be parsed repeatedly without mutation', () => {
+        const tokens = Object.freeze(tokenize('foo(10px, [15%]) 20px'));
+        const first = new Parser(tokens).parseComponentValues();
+        expect(first).toHaveLength(3);
+        expect(new Parser(tokens).parseComponentValues()).toEqual(first);
+    });
+
+    it('resets the pooled tokenizer after invalid single-value input', () => {
+        expect(() => Parser.parseValue('foo bar')).toThrow(SyntaxError);
+        expect(Parser.parseValue('ok')).toEqual({ type: TokenType.IDENT_TOKEN, value: 'ok' });
+    });
+
     describe('<ident>', () => {
         it('auto', () => deepEqual(tokenize('auto'), [{ type: TokenType.IDENT_TOKEN, value: 'auto' }]));
         it('url', () => deepEqual(tokenize('url'), [{ type: TokenType.IDENT_TOKEN, value: 'url' }]));

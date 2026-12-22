@@ -1,6 +1,8 @@
 import { CSSValue } from '../syntax/parser';
 import { TokenType } from '../syntax/tokenizer';
 import { Color } from './color';
+import type { RGBA4 } from './color-math';
+import type { ColorInterpolation } from './functions/color-mix';
 import { linearGradient } from './functions/linear-gradient';
 import { prefixLinearGradient } from './functions/-prefix-linear-gradient';
 import { ITypeDescriptor } from '../type-descriptor';
@@ -21,7 +23,8 @@ export const enum CSSImageType {
     REPEATING_LINEAR_GRADIENT,
     REPEATING_RADIAL_GRADIENT,
     CONIC_GRADIENT,
-    REPEATING_CONIC_GRADIENT
+    REPEATING_CONIC_GRADIENT,
+    NONE
 }
 
 export const isLinearGradient = (background: ICSSImage): background is CSSLinearGradientImage => {
@@ -48,9 +51,23 @@ export const isRepeatingConicGradient = (background: ICSSImage): background is C
     return background.type === CSSImageType.REPEATING_CONIC_GRADIENT;
 };
 
+export type CSSGradientImage = CSSLinearGradientImage | CSSRadialGradientImage | CSSConicGradientImage;
+
+export const isGradient = (image: ICSSImage): image is CSSGradientImage =>
+    isLinearGradient(image) ||
+    isRepeatingLinearGradient(image) ||
+    isRadialGradient(image) ||
+    isRepeatingRadialGradient(image) ||
+    isConicGradient(image) ||
+    isRepeatingConicGradient(image);
+
 export interface UnprocessedGradientColorStop {
     color: Color;
     stop: LengthPercentage | null;
+    /** A standalone position between two colors controls the halfway point. */
+    hint?: true;
+    /** Keep OKLab coordinates through interpolation, including colors outside sRGB. */
+    oklab?: RGBA4;
 }
 
 export interface GradientColorStop {
@@ -64,6 +81,8 @@ export interface ICSSImage {
 
 export interface CSSURLImage extends ICSSImage {
     url: string;
+    /** Source pixels per CSS pixel for a selected image-set() URL. */
+    resolution?: number;
     type: CSSImageType.URL;
 }
 
@@ -72,6 +91,7 @@ export interface CSSURLImage extends ICSSImage {
 export type GradientCorner = [LengthPercentage, LengthPercentage];
 
 interface ICSSGradientImage extends ICSSImage {
+    interpolation?: ColorInterpolation;
     stops: UnprocessedGradientColorStop[];
 }
 
@@ -121,11 +141,10 @@ export const image: ITypeDescriptor<ICSSImage> = {
         }
 
         if (value.type === TokenType.FUNCTION) {
-            const imageFunction = SUPPORTED_IMAGE_FUNCTIONS[value.name];
-            if (typeof imageFunction === 'undefined') {
+            if (!isSupportedImage(value)) {
                 throw new Error(`Attempting to parse an unsupported image function "${value.name}"`);
             }
-            return imageFunction(context, value.values);
+            return SUPPORTED_IMAGE_FUNCTIONS[value.name]!(context, value.values);
         }
 
         throw new Error(`Unsupported image type ${value.type}`);
@@ -134,8 +153,9 @@ export const image: ITypeDescriptor<ICSSImage> = {
 
 export function isSupportedImage(value: CSSValue): boolean {
     return (
-        !(value.type === TokenType.IDENT_TOKEN && value.value === 'none') &&
-        (value.type !== TokenType.FUNCTION || !!SUPPORTED_IMAGE_FUNCTIONS[value.name])
+        value.type === TokenType.URL_TOKEN ||
+        (value.type === TokenType.FUNCTION &&
+            Object.prototype.hasOwnProperty.call(SUPPORTED_IMAGE_FUNCTIONS, value.name))
     );
 }
 

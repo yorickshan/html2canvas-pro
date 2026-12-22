@@ -241,6 +241,42 @@ describe('renderTextWithLetterSpacing', () => {
         deepStrictEqual(fillCalls, [{ text: '\u0645\u0631\u062d\u0628\u0627', x: 10, y: 42 }]);
     });
 
+    it.each([
+        [50, '0px', 10],
+        [60, '2px', 10],
+        [60.5, '2px', 10.5]
+    ] as const)('matches the DOM advance of a %spx joined word', (width, spacing, x) => {
+        const painted: unknown[] = [];
+        const ctx = {
+            direction: 'rtl',
+            letterSpacing: '1px',
+            measureText() {
+                return { width: this.letterSpacing === '2px' ? 60 : 50 };
+            },
+            fillText(text: string, left: number, top: number) {
+                painted.push([text, left, top, this.letterSpacing]);
+            }
+        };
+        const renderer = new TextRenderer({ ctx: ctx as unknown as CanvasRenderingContext2D, options: { scale: 1 } });
+        const text = new TextBounds('مرحبا', new Bounds(10, 20, width, 30));
+        renderer.renderTextWithLetterSpacing(text, 2, 22);
+        deepStrictEqual(painted, [[text.text, x, 42, spacing]]);
+        strictEqual(ctx.letterSpacing, '1px');
+    });
+
+    it('skips glyph metrics for a single letter with spacing', () => {
+        const painted: string[] = [];
+        const ctx = {
+            fillText: (text: string) => painted.push(text),
+            measureText: () => {
+                throw new Error('no advance needed');
+            }
+        };
+        const renderer = new TextRenderer({ ctx: ctx as unknown as CanvasRenderingContext2D, options: { scale: 1 } });
+        renderer.renderTextWithLetterSpacing(new TextBounds('中', new Bounds(1, 2, 20, 20)), 2, 12);
+        deepStrictEqual(painted, ['中']);
+    });
+
     it('should handle negative letterSpacing correctly', () => {
         const fillCalls: Array<{ text: string; x: number }> = [];
 

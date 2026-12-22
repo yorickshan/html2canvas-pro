@@ -191,7 +191,7 @@ describe('BackgroundRenderer', () => {
                     backgroundImage: [urlImage('http://localhost/img.png')],
                     backgroundSize: [parseSizeLayer('50% 50%')],
                     backgroundPosition: [parsePositionLayer('10px 20px')],
-                    backgroundRepeat: [BACKGROUND_REPEAT.NO_REPEAT]
+                    backgroundRepeat: [BACKGROUND_REPEAT.REPEAT]
                 })
             );
 
@@ -202,9 +202,9 @@ describe('BackgroundRenderer', () => {
                 HTMLCanvasElement,
                 string
             ];
-            expect(patternSource.width).toBe(50);
-            expect(patternSource.height).toBe(25);
-            expect(repeatMode).toBe('no-repeat');
+            expect(patternSource.width).toBe(0);
+            expect(patternSource.height).toBe(0);
+            expect(repeatMode).toBe('repeat');
 
             // the image was drawn into the resize canvas
             const resizeCtx = createdContexts[0] as CanvasRenderingContext2D;
@@ -217,8 +217,46 @@ describe('BackgroundRenderer', () => {
             expect(ctx.fill).toHaveBeenCalledTimes(1);
         });
 
+        it('draws a single image-set layer at its CSS size and position without a scratch bitmap', async () => {
+            const image = { width: 80, height: 40 } as HTMLImageElement;
+            cache.match.mockResolvedValue(image);
+            const { renderer, ctx } = createRenderer();
+            await renderer.renderBackgroundImage(
+                container({
+                    backgroundImage: [{ ...urlImage('a.png'), resolution: 2 }],
+                    backgroundPosition: [parsePositionLayer('50% 50%')],
+                    backgroundRepeat: [BACKGROUND_REPEAT.NO_REPEAT]
+                })
+            );
+            expect(createdContexts).toHaveLength(0);
+            expect(ctx.createPattern).not.toHaveBeenCalled();
+            expect(ctx.drawImage).toHaveBeenCalledWith(image, 30, 15, 40, 20);
+            expect(ctx.restore).toHaveBeenCalledOnce();
+        });
+
+        it('honours explicit sizing and restores smoothing when a single draw fails', async () => {
+            const image = { width: 80, height: 40 } as HTMLImageElement;
+            cache.match.mockResolvedValue(image);
+            const { renderer, ctx } = createRenderer();
+            vi.mocked(ctx.drawImage).mockImplementationOnce(() => {
+                throw new Error('draw failed');
+            });
+            await expect(
+                renderer.renderBackgroundImage(
+                    container({
+                        backgroundImage: [{ ...urlImage('a.png'), resolution: 2 }],
+                        backgroundSize: [parseSizeLayer('50% 50%')],
+                        backgroundRepeat: [BACKGROUND_REPEAT.NO_REPEAT],
+                        imageRendering: IMAGE_RENDERING.PIXELATED
+                    })
+                )
+            ).rejects.toThrow('draw failed');
+            expect(ctx.drawImage).toHaveBeenCalledWith(image, 0, 0, 50, 25);
+            expect(ctx.save).toHaveBeenCalledOnce();
+            expect(ctx.restore).toHaveBeenCalledOnce();
+        });
+
         it.each([
-            [BACKGROUND_REPEAT.NO_REPEAT, 'no-repeat'],
             [BACKGROUND_REPEAT.REPEAT, 'repeat'],
             [BACKGROUND_REPEAT.REPEAT_X, 'repeat-x'],
             [BACKGROUND_REPEAT.REPEAT_Y, 'repeat-y']
@@ -240,9 +278,7 @@ describe('BackgroundRenderer', () => {
             );
             // auto size with 1x1 intrinsic dimensions renders at 1x1
             expect(ctx.createPattern).toHaveBeenCalledTimes(1);
-            const pattern = vi.mocked(ctx.createPattern).mock.calls[0]![0] as HTMLImageElement | undefined;
-            expect(pattern?.width).toBe(1);
-            expect(pattern?.height).toBe(1);
+            expect(createdContexts[0]?.drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, 1, 1, 0, 0, 1, 1);
         });
 
         it('reuses the cached pattern for identical rendering parameters', async () => {
@@ -256,6 +292,24 @@ describe('BackgroundRenderer', () => {
             await renderer.renderBackgroundImage(container(styles));
             expect(ctx.createPattern).toHaveBeenCalledTimes(1);
             expect(ctx.fill).toHaveBeenCalledTimes(2);
+        });
+
+        it('resamples a covering image only once and keeps fractional repeats on wider elements', async () => {
+            const image = { width: 200, height: 100 } as HTMLImageElement;
+            cache.match.mockResolvedValue(image);
+            const { renderer, ctx } = createRenderer();
+            const layout = container({
+                backgroundImage: [urlImage('cover.png')],
+                backgroundSize: [parseSizeLayer('100.75px 50px')]
+            });
+            await renderer.renderBackgroundImage(layout);
+            expect(createdContexts[0]?.scale).not.toHaveBeenCalled();
+            expect(createdContexts[0]?.drawImage).toHaveBeenCalledWith(image, 0, 0, 200, 100, 0, 0, 100.75, 50);
+
+            layout.bounds = new Bounds(0, 0, 500, 50);
+            await renderer.renderBackgroundImage(layout);
+            expect(ctx.createPattern).toHaveBeenCalledTimes(2);
+            expect(createdContexts[1]?.scale).toHaveBeenCalledWith(100 / 100.75, 1);
         });
 
         it('creates a new pattern when image-rendering changes', async () => {
@@ -367,8 +421,9 @@ describe('BackgroundRenderer', () => {
                 HTMLCanvasElement,
                 string
             ];
-            expect(patternSource.width).toBe(100);
-            expect(patternSource.height).toBe(50);
+            // CanvasPattern retains its snapshot after we release the bitmap.
+            expect(patternSource.width).toBe(0);
+            expect(patternSource.height).toBe(0);
             expect(repeatMode).toBe('repeat');
             expect(ctx.fill).toHaveBeenCalledTimes(1);
         });
@@ -392,17 +447,15 @@ describe('BackgroundRenderer', () => {
             expect(ctx.createPattern).toHaveBeenCalledTimes(2);
         });
 
-        it('clamps zero-sized areas to one pixel and still paints', async () => {
+        it('does not allocate or paint a zero-sized tile', async () => {
             const { renderer, ctx } = createRenderer();
             const gradient = linearGradientImage('red', 'blue');
             const element = container({ backgroundImage: [gradient] });
             (element as { bounds: Bounds }).bounds = new Bounds(0, 0, 0, 0);
             await renderer.renderBackgroundImage(element);
-            expect(ctx.createPattern).toHaveBeenCalledTimes(1);
-            const [patternSource] = vi.mocked(ctx.createPattern).mock.calls[0]! as unknown as [HTMLImageElement];
-            expect(patternSource.width).toBe(1);
-            expect(patternSource.height).toBe(1);
-            expect(ctx.fill).toHaveBeenCalledTimes(1);
+            expect(ctx.createPattern).not.toHaveBeenCalled();
+            expect(createdContexts).toHaveLength(0);
+            expect(ctx.fill).not.toHaveBeenCalled();
         });
     });
 
@@ -450,42 +503,20 @@ describe('BackgroundRenderer', () => {
     });
 
     describe('radial gradients', () => {
-        it('paints an ellipse pattern clipped to the background area', async () => {
+        it('draws an ellipse at output scale without a backing canvas', async () => {
             const { renderer, ctx } = createRenderer();
-            const fillStyles: unknown[] = [];
-            vi.spyOn(ctx, 'fillStyle', 'set').mockImplementation((value) => {
-                fillStyles.push(value);
-            });
             await renderer.renderBackgroundImage(container({ backgroundImage: [radialGradientImage()] }));
-
-            const offCtx = createdContexts[0] as CanvasRenderingContext2D;
-            // center at 50%/50% of 100x50; the farthest-corner ellipse passes through the
-            // corner while keeping the farthest-side aspect ratio (ry = rx / 2)
             const rx = Math.sqrt(5000);
-            const ry = rx * 0.5;
-            expect(offCtx.createRadialGradient).toHaveBeenCalledWith(rx, rx, 0, rx, rx, rx);
-            expect(offCtx.scale).toHaveBeenCalledWith(1, 0.5);
-            expect(offCtx.fillRect).toHaveBeenCalledWith(0, 0, rx * 2, rx * 2);
-
-            expect(ctx.createPattern).toHaveBeenCalledTimes(1);
-            const [patternSource, repeatMode] = vi.mocked(ctx.createPattern).mock.calls[0]! as [
-                HTMLCanvasElement,
-                string
-            ];
-            expect(patternSource.width).toBe(Math.ceil(rx * 2));
-            expect(patternSource.height).toBe(Math.ceil(ry * 2));
-            expect(repeatMode).toBe('no-repeat');
-
-            // outside the ending shape is painted with the last stop colour, then the
-            // ellipse pattern is laid on top
-            expect(fillStyles).toContain('rgb(0,0,255)');
-            expect(ctx.clip).toHaveBeenCalledTimes(1);
-            expect(ctx.save).toHaveBeenCalledTimes(1);
+            expect(ctx.createRadialGradient).toHaveBeenCalledWith(0, 0, 0, 0, 0, rx);
+            expect(ctx.translate).toHaveBeenCalledWith(50, 25);
+            expect(ctx.scale).toHaveBeenCalledWith(1, 0.5);
+            expect(ctx.createPattern).not.toHaveBeenCalled();
+            expect(ctx.fill).toHaveBeenCalledTimes(1);
+            expect(ctx.fillRect).not.toHaveBeenCalled();
             expect(ctx.restore).toHaveBeenCalledTimes(1);
-            expect(ctx.fillRect).toHaveBeenCalledWith(0, 0, rx * 2, ry * 2);
         });
 
-        it('clamps a zero radius gradient to a minimum size without scaling', async () => {
+        it('fills a zero-radius circle with its last colour', async () => {
             const { renderer, ctx } = createRenderer();
             const centerPosition = parsePositionLayer('50px 50px');
             await renderer.renderBackgroundImage(
@@ -501,11 +532,8 @@ describe('BackgroundRenderer', () => {
                 })
             );
 
-            const offCtx = createdContexts[0] as CanvasRenderingContext2D;
-            expect(offCtx.createRadialGradient).toHaveBeenCalledWith(0.01, 0.01, 0, 0.01, 0.01, 0.01);
-            expect(offCtx.scale).not.toHaveBeenCalled();
-            expect(offCtx.fillRect).toHaveBeenCalledWith(0, 0, 0.02, 0.02);
-            expect(ctx.clip).toHaveBeenCalledTimes(1);
+            expect(ctx.createRadialGradient).not.toHaveBeenCalled();
+            expect(ctx.fillStyle).toBe('rgb(0,0,255)');
             expect(ctx.fill).toHaveBeenCalledTimes(1);
         });
     });
@@ -515,24 +543,54 @@ describe('BackgroundRenderer', () => {
             backgroundImage: [linearGradientImage('red', 'blue'), linearGradientImage('green', 'yellow')]
         };
 
-        it('applies the layer blend mode around non-first layers', async () => {
+        it('uses the top layer’s own blend mode when painting back to front', async () => {
             const { renderer, ctx } = createRenderer();
             await renderer.renderBackgroundImage(
-                container({ ...twoLayers, backgroundBlendMode: ['normal', 'multiply'] })
+                container({ ...twoLayers, backgroundBlendMode: ['multiply', 'normal'] })
             );
 
-            // layers render back-to-front: the second iteration is a non-first layer
             expect(ctx.save).toHaveBeenCalledTimes(1);
             expect(ctx.restore).toHaveBeenCalledTimes(1);
             expect(ctx.globalCompositeOperation).toBe('multiply');
             expect(ctx.createPattern).toHaveBeenCalledTimes(2);
         });
 
-        it('falls back to the first blend mode when the layer has none', async () => {
+        it('cycles a single blend mode across layers', async () => {
             const { renderer, ctx } = createRenderer();
             await renderer.renderBackgroundImage(container({ ...twoLayers, backgroundBlendMode: ['multiply'] }));
             expect(ctx.save).toHaveBeenCalledTimes(1);
             expect(ctx.globalCompositeOperation).toBe('multiply');
+        });
+
+        it('blends a single image with the background colour', async () => {
+            const { renderer, ctx } = createRenderer();
+            await renderer.renderBackgroundImage(
+                container({
+                    backgroundImage: [linearGradientImage('blue', 'blue')],
+                    backgroundColor: parseColor('red'),
+                    backgroundBlendMode: ['multiply']
+                })
+            );
+            expect(ctx.globalCompositeOperation).toBe('multiply');
+            expect(ctx.createPattern).not.toHaveBeenCalled();
+            expect(ctx.restore).toHaveBeenCalledTimes(1);
+        });
+
+        it('restores the blend mode even if painting fails', async () => {
+            const { renderer, ctx } = createRenderer();
+            vi.mocked(ctx.fill).mockImplementationOnce(() => {
+                throw new Error('paint failed');
+            });
+            await expect(
+                renderer.renderBackgroundImage(
+                    container({
+                        backgroundImage: [linearGradientImage('blue', 'blue')],
+                        backgroundColor: parseColor('red'),
+                        backgroundBlendMode: ['multiply']
+                    })
+                )
+            ).rejects.toThrow('paint failed');
+            expect(ctx.restore).toHaveBeenCalledTimes(1);
         });
 
         it('does not save the context for normal blending', async () => {

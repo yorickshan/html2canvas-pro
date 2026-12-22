@@ -1,9 +1,11 @@
 import { deepStrictEqual } from 'assert';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMockContext } from '../../__mocks__/canvas';
 import { BorderImageRenderer, resolveBorderImageOutset, resolveBorderImageWidths } from '../border-image-renderer';
 import { BORDER_IMAGE_REPEAT } from '../../../css/property-descriptors/border-image-repeat';
-import type { BorderImageSlice } from '../../../css/property-descriptors/border-image-slice';
+import { borderImageSlice, type BorderImageSlice } from '../../../css/property-descriptors/border-image-slice';
+import { Parser } from '../../../css/syntax/parser';
+import { Context } from '../../../core/context';
 import { Bounds } from '../../../css/layout/bounds';
 
 const ctx = () =>
@@ -69,6 +71,7 @@ describe('resolveBorderImageOutset', () => {
 });
 
 describe('BorderImageRenderer.renderBorderImage', () => {
+    afterEach(() => vi.restoreAllMocks());
     // 25×30 box with 10px borders: the top edge destination is 5 wide × 10
     // tall — narrower than it is tall, which is what used to mis-route the
     // tiling direction through the dw >= dh heuristic.
@@ -83,7 +86,9 @@ describe('BorderImageRenderer.renderBorderImage', () => {
             (call: unknown[]) => (call as number[]).slice(1) // drop the image argument
         );
 
-    it('tiles narrow top/bottom edges horizontally by edge identity, not aspect', () => {
+    const both = (mode: BORDER_IMAGE_REPEAT) => ({ horizontal: mode, vertical: mode });
+
+    it('scales a narrow top edge by its height and centres the overflow horizontally', () => {
         const c = ctx();
         new BorderImageRenderer(c).renderBorderImage(
             bounds,
@@ -92,61 +97,143 @@ describe('BorderImageRenderer.renderBorderImage', () => {
             { horizontal: BORDER_IMAGE_REPEAT.REPEAT, vertical: BORDER_IMAGE_REPEAT.STRETCH },
             ...borders
         );
-        // Center-column strips only (sx=2, sw=4): excludes the 2px corners
-        // at sx 0/6 and the left/right edges (sy=2).
-        const topEdge = callsOf(c).filter(
-            ([sx, sy, sw, sh, , dy]) => sx === 2 && sy === 0 && sw === 4 && sh === 2 && dy === 0
-        );
-        // Two tiles of the full 4px source width at y=0 — the old heuristic
-        // produced a single vertical tile at squeezed width.
-        deepStrictEqual(
-            topEdge.map(([sx, , sw, , dx, , dw]) => [sx, sw, dx, dw]),
-            [
-                [2, 4, 10, 4],
-                [2, 4, 14, 4]
-            ]
-        );
+        // The 4x2 source fits the 10px thickness at 20x10. Only the middle
+        // 5px are visible through the edge clip, even on a taller-than-wide edge.
+        const topEdge = callsOf(c).filter(([sx, sy]) => sx === 2 && sy === 0);
+        deepStrictEqual(topEdge, [[2, 0, 4, 2, 2.5, 0, 20, 10]]);
+        expect(c.rect).toHaveBeenCalledWith(10, 0, 5, 10);
     });
 
-    it('crops rather than squeezes the overflowing last repeat tile', () => {
+    it('crops both partial end tiles without squeezing them', () => {
         const c = ctx();
+        const source = image(24, 24);
         new BorderImageRenderer(c).renderBorderImage(
             bounds,
-            img,
-            slice(25),
-            { horizontal: BORDER_IMAGE_REPEAT.REPEAT, vertical: BORDER_IMAGE_REPEAT.REPEAT },
+            source,
+            { ...slice(10), unit: 'number' },
+            both(BORDER_IMAGE_REPEAT.REPEAT),
             ...borders
         );
-        const topEdge = callsOf(c).filter(
-            ([sx, sy, sw, sh, , dy]) => sx === 2 && sy === 0 && sw === 4 && sh === 2 && dy === 0
-        );
-        // Both tiles keep the full 4px destination width; the rect clip
-        // crops the second one at the 5px-wide edge.
-        expect(topEdge.every(([, , , , , , dw]) => dw === 4)).toBe(true);
+        const topEdge = callsOf(c).filter(([sx, sy]) => sx === 10 && sy === 0);
+        expect(topEdge.map((call) => call.slice(4))).toEqual([
+            [6.5, 0, 4, 10],
+            [10.5, 0, 4, 10],
+            [14.5, 0, 4, 10]
+        ]);
     });
 
-    it('tiles the filled center region per the repeat keywords', () => {
+    it('tiles the filled centre with the scales of the adjacent edges', () => {
         const c = ctx();
         new BorderImageRenderer(c).renderBorderImage(
-            bounds,
+            new Bounds(0, 0, 70, 60),
             img,
             slice(25, true),
-            { horizontal: BORDER_IMAGE_REPEAT.REPEAT, vertical: BORDER_IMAGE_REPEAT.REPEAT },
+            both(BORDER_IMAGE_REPEAT.REPEAT),
             ...borders
         );
-        // Center source 4×4, destination 5×10: ceil(5/4)=2 columns ×
-        // ceil(10/4)=3 rows = 6 tiles, each at source size. The sx=2/sw=4
-        // guard excludes the left/right edge strips.
-        const center = callsOf(c).filter(([sx, sy, sw, sh]) => sx === 2 && sy === 2 && sw === 4 && sh === 4);
-        expect(center.length).toBe(6);
-        deepStrictEqual(
-            center.map(([, , , , dx]) => dx).sort((a, b) => (a ?? 0) - (b ?? 0)),
-            [10, 10, 10, 14, 14, 14]
+        const center = callsOf(c).filter(([sx, sy]) => sx === 2 && sy === 2);
+        expect(center.map((call) => call.slice(4))).toEqual(
+            [0, 20, 40].flatMap((y) => [5, 25, 45].map((x) => [x, y, 20, 20]))
         );
-        deepStrictEqual(
-            center.map(([, , , , , dy]) => dy).sort((a, b) => (a ?? 0) - (b ?? 0)),
-            [10, 10, 14, 14, 18, 18]
+    });
+
+    it('distributes space around whole tiles and leaves narrow regions empty', () => {
+        const c = ctx();
+        new BorderImageRenderer(c).renderBorderImage(
+            new Bounds(0, 0, 75, 30),
+            img,
+            slice(25, true),
+            both(BORDER_IMAGE_REPEAT.SPACE),
+            ...borders
         );
+        const edges = callsOf(c).filter(([sx]) => sx === 2);
+        expect(edges.map((call) => call.slice(4))).toEqual([
+            [15, 0, 20, 10],
+            [40, 0, 20, 10],
+            [15, 20, 20, 10],
+            [40, 20, 20, 10]
+        ]);
+        expect(c.drawImage).toHaveBeenCalledTimes(8);
+    });
+
+    it('rounds to a whole number of equally sized tiles', () => {
+        const c = ctx();
+        new BorderImageRenderer(c).renderBorderImage(
+            new Bounds(0, 0, 74, 30),
+            img,
+            slice(25),
+            both(BORDER_IMAGE_REPEAT.ROUND),
+            ...borders
+        );
+        const topEdge = callsOf(c).filter(([sx, sy]) => sx === 2 && sy === 0);
+        expect(topEdge.map((call) => call.slice(4))).toEqual([
+            [10, 0, 18, 10],
+            [28, 0, 18, 10],
+            [46, 0, 18, 10]
+        ]);
+    });
+
+    it('resolves mixed slice units and intrinsic auto widths on the correct axes', () => {
+        const c = ctx();
+        const parsed = borderImageSlice.parse({} as Context, Parser.parseValues('2 20% 3 fill'));
+        const auto = { kind: 'auto' };
+        new BorderImageRenderer(c).renderBorderImage(
+            bounds,
+            image(20, 10),
+            parsed,
+            both(BORDER_IMAGE_REPEAT.STRETCH),
+            ...borders,
+            { top: auto, right: auto, bottom: auto, left: auto }
+        );
+        expect(c.drawImage).toHaveBeenCalledWith(expect.anything(), 4, 2, 12, 5, 4, 2, 17, 25);
+    });
+
+    it('reduces overlapping widths proportionally on every side', () => {
+        const c = ctx();
+        new BorderImageRenderer(c).renderBorderImage(
+            new Bounds(0, 0, 10, 30),
+            img,
+            slice(25),
+            both(BORDER_IMAGE_REPEAT.STRETCH),
+            ...borders
+        );
+        expect(c.drawImage).toHaveBeenCalledWith(img, 0, 0, 2, 2, 0, 0, 5, 5);
+        expect(c.drawImage).toHaveBeenCalledWith(img, 6, 6, 2, 2, 5, 25, 5, 5);
+    });
+
+    it.each([BORDER_IMAGE_REPEAT.REPEAT, BORDER_IMAGE_REPEAT.ROUND, BORDER_IMAGE_REPEAT.SPACE])(
+        'bounds draw calls for nearly touching slices in repeat mode %s',
+        (mode) => {
+            const c = ctx();
+            Object.defineProperty(c.canvas, 'ownerDocument', { value: document });
+            const tile = ctx();
+            vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(tile);
+            new BorderImageRenderer(c).renderBorderImage(bounds, img, slice(49.99999, true), both(mode), ...borders);
+            expect(c.drawImage).toHaveBeenCalledTimes(4);
+            expect(tile.drawImage).toHaveBeenCalledTimes(5);
+            expect(c.fillRect).toHaveBeenCalledTimes(5);
+            expect(c.save).toHaveBeenCalledTimes(5);
+            expect(c.restore).toHaveBeenCalledTimes(5);
+        }
+    );
+
+    it('restores the clip when a repeated tile cannot be drawn', () => {
+        const c = ctx();
+        vi.mocked(c.drawImage)
+            .mockImplementationOnce(() => {})
+            .mockImplementationOnce(() => {
+                throw new Error('tile failed');
+            });
+        expect(() =>
+            new BorderImageRenderer(c).renderBorderImage(
+                bounds,
+                img,
+                slice(25),
+                both(BORDER_IMAGE_REPEAT.REPEAT),
+                ...borders
+            )
+        ).toThrow('tile failed');
+        expect(c.restore).toHaveBeenCalledOnce();
     });
 
     it('stretches the filled center region for the default repeat', () => {

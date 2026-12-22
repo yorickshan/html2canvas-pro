@@ -43,6 +43,11 @@ describe('color-mix()', () => {
         expectCloseTo(parse('color-mix(in srgb, red 30%, blue 90%)'), [64, 0, 191, 255]);
     });
 
+    it('applies missing weight to the alpha after normalisation', () => {
+        expectCloseTo(parse('color-mix(in srgb, red 20%, blue 30%)'), [102, 0, 153, 128]);
+        expectCloseTo(parse('color-mix(in srgb, red 0%, blue 0%)'), [0, 0, 0, 0]);
+    });
+
     it('premultiplies by alpha', () => {
         // red with alpha 0 mixed with blue: result keeps blue channels at
         // full intensity and lands on 0.5 alpha
@@ -94,6 +99,13 @@ describe('color-mix()', () => {
 });
 
 describe('interpolateHue (css-color-4 §12.4)', () => {
+    it('takes a full turn for identical hues on the longer arc and preserves the sign of a half turn', () => {
+        expect(interpolateHue(0, 0, 0.5, 0.5, 'longer')).toBe(180);
+        expect(interpolateHue(180, 0, 0.5, 0.5, 'shorter')).toBe(90);
+        expect(interpolateHue(180, 0, 0.5, 0.5, 'longer')).toBe(90);
+        expect(interpolateHue(270, 0, 0.5, 0.5, 'increasing')).toBe(315);
+    });
+
     it('interpolates along the shorter arc by default', () => {
         expect(interpolateHue(0, 90, 0.5, 0.5)).toBeCloseTo(45, 5);
         // 350 → 10 wraps through 0

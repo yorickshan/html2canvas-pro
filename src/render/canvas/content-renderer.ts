@@ -27,13 +27,11 @@ import { TextRenderer } from './text-renderer';
 import { measureFontMetrics } from './font-utils';
 import { IMAGE_RENDERING } from '../../css/property-descriptors/image-rendering';
 import { TEXT_ALIGN } from '../../css/property-descriptors/text-align';
-import { DISPLAY } from '../../css/property-descriptors/display';
 import { LIST_STYLE_TYPE } from '../../css/property-descriptors/list-style-type';
 import { CSSImageType, CSSURLImage } from '../../css/types/image';
 import { getAbsoluteValue } from '../../css/types/length-percentage';
 import { computeLineHeight } from '../../css/property-descriptors/line-height';
 import { WHITE_SPACE } from '../../css/property-descriptors/white-space';
-import { contains } from '../../core/bitwise';
 import type { RenderConfigurations } from './canvas-renderer';
 import { releaseSurface } from './filter-surface';
 import { CSSParsedDeclaration } from '../../css/index';
@@ -65,10 +63,11 @@ export async function renderReplacedElements(
     ) => void
 ): Promise<void> {
     if (container instanceof ImageElementContainer) {
+        const prevSmoothing = ctx.imageSmoothingEnabled;
         try {
             const image = await context.cache.match(container.src);
+            if (!image) return;
 
-            const prevSmoothing = ctx.imageSmoothingEnabled;
             if (
                 styles.imageRendering === IMAGE_RENDERING.PIXELATED ||
                 styles.imageRendering === IMAGE_RENDERING.CRISP_EDGES
@@ -78,11 +77,12 @@ export async function renderReplacedElements(
                 ctx.imageSmoothingEnabled = true;
             }
 
-            renderReplacedElementFn(container, curves, image!);
-            ctx.imageSmoothingEnabled = prevSmoothing;
+            renderReplacedElementFn(container, curves, image);
         } catch (e) {
             // Load failures are reported to onError once, by the cache.
-            context.logger.error(`Error loading image ${container.src}`);
+            context.logger.error(`Error rendering image ${container.src.slice(0, 255)}`);
+        } finally {
+            ctx.imageSmoothingEnabled = prevSmoothing;
         }
     }
 
@@ -93,7 +93,7 @@ export async function renderReplacedElements(
     if (container instanceof SVGElementContainer) {
         try {
             const image = await context.cache.match(container.svg);
-            renderReplacedElementFn(container, curves, image!);
+            if (image) renderReplacedElementFn(container, curves, image);
         } catch (e) {
             // Load failures are reported to onError once, by the cache.
             context.logger.error(`Error loading svg ${container.svg.substring(0, 255)}`);
@@ -302,22 +302,19 @@ export async function renderListMarker(
     container: ElementContainer,
     styles: CSSParsedDeclaration
 ): Promise<void> {
-    if (!contains(container.styles.display, DISPLAY.LIST_ITEM)) {
-        return;
-    }
-
     if (container.styles.listStyleImage !== null) {
         const img = container.styles.listStyleImage;
         if (img.type === CSSImageType.URL) {
             const url = (img as CSSURLImage).url;
             try {
                 const image = await context.cache.match(url);
+                if (!image) return;
                 // Browsers contain the image inside a 1em marker box and
                 // centre it on the first line's midline — matching the
                 // geometric markers below.
                 const fontSize = getAbsoluteValue(styles.fontSize, 0);
-                const naturalWidth = (image as HTMLImageElement)?.naturalWidth || image!.width;
-                const naturalHeight = (image as HTMLImageElement)?.naturalHeight || image!.height;
+                const naturalWidth = (image as HTMLImageElement).naturalWidth || image.width;
+                const naturalHeight = (image as HTMLImageElement).naturalHeight || image.height;
                 if (naturalWidth <= 0 || naturalHeight <= 0) {
                     return;
                 }
@@ -329,7 +326,7 @@ export async function renderListMarker(
                     getAbsoluteValue(container.styles.paddingTop, container.bounds.width) +
                     computeLineHeight(styles.lineHeight, styles.fontSize.number) / 2;
                 ctx.drawImage(
-                    image!,
+                    image,
                     container.bounds.left - (markerWidth + 10),
                     markerCenterY - markerHeight / 2,
                     markerWidth,

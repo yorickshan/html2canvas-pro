@@ -25,16 +25,18 @@ export interface CSSFunction {
 export type CSSValue = CSSFunction | CSSToken | CSSBlock;
 
 export class Parser {
-    private _tokens: CSSToken[];
+    private cursor = 0;
 
-    constructor(tokens: CSSToken[]) {
-        this._tokens = tokens;
-    }
+    constructor(private readonly tokens: readonly CSSToken[]) {}
 
     static create(value: string): Parser {
-        const tokenizer = new Tokenizer();
-        tokenizer.write(value);
-        return new Parser(tokenizer.read());
+        const tokenizer = Tokenizer.get();
+        try {
+            tokenizer.write(value);
+            return new Parser(tokenizer.read());
+        } finally {
+            Tokenizer.release(tokenizer);
+        }
     }
 
     static parseValue(value: string): CSSValue {
@@ -55,8 +57,7 @@ export class Parser {
             throw new SyntaxError(`Error parsing CSS component value, unexpected EOF`);
         }
 
-        this.reconsumeToken(token);
-        const value = this.consumeComponentValue();
+        const value = this.consumeComponentValue(token);
 
         do {
             token = this.consumeToken();
@@ -80,9 +81,7 @@ export class Parser {
         }
     }
 
-    private consumeComponentValue(): CSSValue {
-        const token = this.consumeToken();
-
+    private consumeComponentValue(token = this.consumeToken()): CSSValue {
         switch (token.type) {
             case TokenType.LEFT_CURLY_BRACKET_TOKEN:
             case TokenType.LEFT_SQUARE_BRACKET_TOKEN:
@@ -104,8 +103,7 @@ export class Parser {
                 return block;
             }
 
-            this.reconsumeToken(token);
-            block.values.push(this.consumeComponentValue());
+            block.values.push(this.consumeComponentValue(token));
             token = this.consumeToken();
         }
     }
@@ -123,18 +121,14 @@ export class Parser {
                 return cssFunction;
             }
 
-            this.reconsumeToken(token);
-            cssFunction.values.push(this.consumeComponentValue());
+            cssFunction.values.push(this.consumeComponentValue(token));
         }
     }
 
     private consumeToken(): CSSToken {
-        const token = this._tokens.shift();
-        return typeof token === 'undefined' ? EOF_TOKEN : token;
-    }
-
-    private reconsumeToken(token: CSSToken): void {
-        this._tokens.unshift(token);
+        // Avoid shifting and reinserting the remaining stream for every
+        // nested component of a long gradient or polygon.
+        return this.tokens[this.cursor++] ?? EOF_TOKEN;
     }
 }
 

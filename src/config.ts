@@ -53,7 +53,7 @@ export class Html2CanvasConfig {
      * Extracts window from element's owner document
      */
     static fromElement(element: HTMLElement, options: Partial<ConfigOptions> = {}): Html2CanvasConfig {
-        const ownerDocument = element.ownerDocument;
+        const ownerDocument = element?.ownerDocument;
 
         if (!ownerDocument) {
             throw new Error('Element is not attached to a document');

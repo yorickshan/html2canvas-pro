@@ -22,6 +22,28 @@ const createCloner = (element: HTMLElement, context: Context) => {
 };
 
 describe('DocumentCloner special clones', () => {
+    it('uses live stylesheet rules once and does not resurrect deleted rules', () => {
+        const style = document.createElement('style');
+        style.textContent = '.obsolete { color: red } .retained { color: blue }';
+        document.head.append(style);
+        try {
+            style.sheet!.deleteRule(0);
+            const cloner = createCloner(document.body, createContext());
+            const clone = cloner.cloneNode(style, false);
+            expect(clone.textContent).not.toContain('obsolete');
+            expect(clone.textContent?.match(/retained/g)).toHaveLength(1);
+        } finally {
+            style.remove();
+        }
+    });
+
+    it('preserves the source text when no parsed stylesheet is available', () => {
+        const style = document.createElement('style');
+        style.textContent = '.foo { color: red }';
+        const cloner = createCloner(document.body, createContext());
+        expect(cloner.cloneNode(style, false).textContent).toBe(style.textContent);
+    });
+
     it('creates a style clone carrying the parsed cssRules text', () => {
         const context = createContext();
         const style = document.createElement('style');

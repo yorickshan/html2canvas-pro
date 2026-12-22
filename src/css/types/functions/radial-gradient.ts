@@ -1,4 +1,4 @@
-import { CSSValue, isIdentToken, parseFunctionArgs } from '../../syntax/parser';
+import { CSSValue, isIdentToken } from '../../syntax/parser';
 import {
     CSSImageType,
     CSSRadialExtent,
@@ -7,15 +7,8 @@ import {
     CSSRadialSize,
     UnprocessedGradientColorStop
 } from '../image';
-import { parseColorStop } from './gradient';
-import {
-    FIFTY_PERCENT,
-    HUNDRED_PERCENT,
-    isLengthPercentage,
-    LengthPercentage,
-    ZERO_LENGTH
-} from '../length-percentage';
-import { isLength } from '../length';
+import { appendColorStop, parseGradientArgs, parseGradientPosition } from './gradient';
+import { LengthPercentage, parseOptionalCalcOrLength } from '../length-percentage';
 import { Context } from '../../../core/context';
 export const CLOSEST_SIDE = 'closest-side';
 export const FARTHEST_SIDE = 'farthest-side';
@@ -30,72 +23,60 @@ export const radialGradient = (context: Context, tokens: CSSValue[]): CSSRadialG
     let shape: CSSRadialShape = CSSRadialShape.ELLIPSE;
     let size: CSSRadialSize = CSSRadialExtent.FARTHEST_CORNER;
     const stops: UnprocessedGradientColorStop[] = [];
-    const position: LengthPercentage[] = [];
-    parseFunctionArgs(tokens).forEach((arg, i) => {
-        let isColorStop = true;
+    let position: LengthPercentage[] = [];
+    const { args, interpolation } = parseGradientArgs(tokens);
+    args.forEach((arg, i) => {
         if (i === 0) {
-            let isAtPosition = false;
-            isColorStop = arg.reduce((acc, token) => {
-                if (isAtPosition) {
-                    if (isIdentToken(token)) {
-                        switch (token.value) {
-                            case 'center':
-                                position.push(FIFTY_PERCENT);
-                                return acc;
-                            case 'top':
-                            case 'left':
-                                position.push(ZERO_LENGTH);
-                                return acc;
-                            case 'right':
-                            case 'bottom':
-                                position.push(HUNDRED_PERCENT);
-                                return acc;
-                        }
-                    } else if (isLengthPercentage(token) || isLength(token)) {
-                        position.push(token);
-                    }
-                } else if (isIdentToken(token)) {
+            // Only a size, shape or "at" clause can start the prelude.
+            // A length following a color belongs to the first stop.
+            for (let j = 0; j < arg.length; j++) {
+                const token = arg[j]!;
+                if (isIdentToken(token)) {
                     switch (token.value) {
                         case CIRCLE:
                             shape = CSSRadialShape.CIRCLE;
-                            return false;
+                            continue;
                         case ELLIPSE:
                             shape = CSSRadialShape.ELLIPSE;
-                            return false;
+                            continue;
                         case 'at':
-                            isAtPosition = true;
-                            return false;
+                            position = parseGradientPosition(arg.slice(j + 1));
+                            return;
                         case CLOSEST_SIDE:
                             size = CSSRadialExtent.CLOSEST_SIDE;
-                            return false;
+                            continue;
                         case COVER:
                         case FARTHEST_SIDE:
                             size = CSSRadialExtent.FARTHEST_SIDE;
-                            return false;
+                            continue;
                         case CONTAIN:
                         case CLOSEST_CORNER:
                             size = CSSRadialExtent.CLOSEST_CORNER;
-                            return false;
+                            continue;
                         case FARTHEST_CORNER:
                             size = CSSRadialExtent.FARTHEST_CORNER;
-                            return false;
+                            continue;
                     }
-                } else if (isLength(token) || isLengthPercentage(token)) {
-                    if (!Array.isArray(size)) {
-                        size = [];
-                    }
-                    size.push(token);
-                    return false;
                 }
-                return acc;
-            }, isColorStop);
+                const length = parseOptionalCalcOrLength(token);
+                if (!length) {
+                    if (j === 0) appendColorStop(context, stops, arg);
+                    return;
+                }
+                if (!Array.isArray(size)) size = [];
+                size.push(length);
+            }
+            return;
         }
-
-        if (isColorStop) {
-            const colorStop = parseColorStop(context, arg);
-            stops.push(colorStop);
-        }
+        appendColorStop(context, stops, arg);
     });
 
-    return { size, shape, stops, position, type: CSSImageType.RADIAL_GRADIENT };
+    return {
+        ...(interpolation && { interpolation }),
+        size,
+        shape,
+        stops,
+        position,
+        type: CSSImageType.RADIAL_GRADIENT
+    };
 };

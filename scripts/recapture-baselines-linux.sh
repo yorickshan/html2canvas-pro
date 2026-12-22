@@ -17,14 +17,19 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 IMAGE=html2canvas-pro-recapture
-CONTAINER_WORK=/work
+# Keep the dependency layer independent of the working tree. The image
+# never sees the host installation, the Git directory or local credentials.
+context=$(mktemp -d "${TMPDIR:-/tmp}/html2canvas-recapture.XXXXXXXX")
+trap 'rm -rf -- "$context"' EXIT
+cp package.json pnpm-lock.yaml "$context/"
+cp -R patches "$context/"
 
 # Match the CI runner exactly: ubuntu 24.04 on x86_64. Node 24 comes from
 # NodeSource; everything else (browser libs, font packages) is installed by
 # `playwright install --with-deps` inside the container, the same command
 # the workflow runs.
-docker build -t "$IMAGE" -f- . <<'DOCKERFILE'
-FROM --platform=linux/amd64 ubuntu:24.04
+cat > "$context/Dockerfile" <<'DOCKERFILE'
+FROM ubuntu:24.04
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl gnupg bash \
     && curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
@@ -32,26 +37,27 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && corepack enable \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /work
+ENV CI=true SKIP_PREPARE=true
+COPY . .
+RUN corepack pnpm install --frozen-lockfile
+RUN corepack pnpm exec playwright install --with-deps chromium && rm -rf /var/lib/apt/lists/*
 DOCKERFILE
+docker build --platform linux/amd64 -t "$IMAGE" "$context"
 
-# CI=true: the mounted repo may carry a node_modules built for another
-# platform, and pnpm must relink it without a TTY prompt.
-docker run --rm -e CI=true \
-    -v "$PWD:$CONTAINER_WORK" \
-    -w "$CONTAINER_WORK" \
-    "$IMAGE" \
-    bash -c '
-        set -e
-        corepack pnpm install --frozen-lockfile
-        corepack pnpm build
-        corepack pnpm prebrowser
-        corepack pnpm exec playwright install --with-deps chromium
-        corepack pnpm reftests:pw -- --browser=chromium
-    '
+# Stream the working sources into an ephemeral container. Keep build logs
+# on stderr so stdout contains only a complete tar archive of the captures.
+# Extract on the host to preserve file ownership, including on Linux.
+COPYFILE_DISABLE=1 tar --format=ustar -cf - src tests scripts demo rolldown.config.ts tsconfig.json tsconfig.build.json |
+    docker run --rm -i --platform linux/amd64 --shm-size=1g "$IMAGE" bash -euo pipefail -c '
+        tar -xf -
+        corepack pnpm build >&2
+        corepack pnpm prebrowser >&2
+        corepack pnpm reftests:pw -- --browser=chromium >&2
+        tar -C tmp/reftests -cf - .
+    ' > "$context/captures.tar"
 
+mkdir -p tmp/reftests
+tar -C tmp/reftests -xf "$context/captures.tar"
 echo
 echo "Captures written to tmp/reftests/. Copy the ones you want as baselines:"
 echo "  cp 'tmp/reftests/<test>!Chrome.png' tests/results/"
-echo
-echo "NOTE: the container relinked node_modules for linux/amd64. Restore the"
-echo "host install afterwards with: CI=true corepack pnpm install --frozen-lockfile"

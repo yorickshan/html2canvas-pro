@@ -1,6 +1,6 @@
 import { DimensionToken, FLAG_INTEGER, NumberValueToken, TokenType } from '../syntax/tokenizer';
 import { at } from '../../core/util';
-import { CSSValue, CSSFunction, isDimensionToken } from '../syntax/parser';
+import { CSSValue, CSSFunction, isDimensionToken, isIdentToken } from '../syntax/parser';
 import { isLength } from './length';
 import safeEvalArithmetic from './safe-eval';
 /**
@@ -182,6 +182,43 @@ export const HUNDRED_PERCENT: NumberValueToken = {
     type: TokenType.PERCENTAGE_TOKEN,
     number: 100,
     flags: FLAG_INTEGER
+};
+
+// Computed <position> values usually have two coordinates. Resolve
+// keyword axes as well, including a single vertical keyword and reversed
+// pairs such as "bottom left". A third transform-origin value is depth.
+export const parsePosition = (tokens: CSSValue[]): [LengthPercentage, LengthPercentage] => {
+    let x: LengthPercentage | undefined;
+    let y: LengthPercentage | undefined;
+    for (const token of tokens) {
+        if (x && y) break;
+        if (isIdentToken(token)) {
+            switch (token.value) {
+                case 'left':
+                    x = ZERO_LENGTH;
+                    break;
+                case 'right':
+                    x = HUNDRED_PERCENT;
+                    break;
+                case 'top':
+                    y = ZERO_LENGTH;
+                    break;
+                case 'bottom':
+                    y = HUNDRED_PERCENT;
+                    break;
+                case 'center':
+                    if (!x) x = FIFTY_PERCENT;
+                    else y = FIFTY_PERCENT;
+                    break;
+            }
+        } else {
+            const length = parseOptionalCalcOrLength(token);
+            if (!length) continue;
+            if (!x) x = length;
+            else y = length;
+        }
+    }
+    return [x ?? FIFTY_PERCENT, y ?? FIFTY_PERCENT];
 };
 
 export const getAbsoluteValueForTuple = (
