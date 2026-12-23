@@ -386,6 +386,16 @@ const gradients = [
     ['repeat-partial', 'repeating-linear-gradient(90deg,red,blue 30%)', 7]
 ].map(([id, gradient, tolerance]) => [id, box(`background:${gradient}`), {}, tolerance]);
 
+// CSS leaves the shades of these borders to the browser and the renderer uses
+// Chromium's. One side at a time keeps antialiased corner joins out of the diff.
+const shadedBorders = ['groove', 'ridge', 'inset', 'outset'].flatMap((style) =>
+    ['top', 'right', 'bottom', 'left'].map((side) => [
+        `border-${style}-${side}`,
+        box(`border-${side}:10px ${style} red`),
+        {}
+    ])
+);
+
 function compare(reference, captured, scale, tolerance = 0) {
     const a = PNG.sync.read(reference),
         b = PNG.sync.read(captured);
@@ -592,8 +602,9 @@ for (const engine of requested.length ? requested : Object.keys(drivers)) {
     }, 120_000);
     try {
         const errors = [];
+        const borders = engine === 'chromium' ? shadedBorders : [];
         for (const [deviceScaleFactor, fixtures] of [
-            [1, [...samples, ...gradients]],
+            [1, [...samples, ...gradients, ...borders]],
             [2, highDensity]
         ]) {
             const page = await browser.newPage({ viewport: { width: 640, height: 360 }, deviceScaleFactor });
@@ -614,7 +625,7 @@ for (const engine of requested.length ? requested : Object.keys(drivers)) {
         }
         assert.deepEqual(errors, [], engine + ' rendering errors: ' + errors.join(', '));
         console.info(
-            `${engine} ${browser.version()} passed ${samples.length + highDensity.length} exact pixel comparisons, ${gradients.length} gradients and lifecycle checks`
+            `${engine} ${browser.version()} passed ${samples.length + borders.length + highDensity.length} exact pixel comparisons, ${gradients.length} gradients and lifecycle checks`
         );
     } finally {
         clearTimeout(deadline);

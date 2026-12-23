@@ -6,17 +6,21 @@
  * - Double borders
  * - Dashed borders
  * - Dotted borders
+ * - 3D borders (groove, ridge, inset, outset)
  */
 
 import { Color } from '../../css/types/color';
 import { at } from '../../core/util';
-import { asString } from '../../css/types/color-utilities';
+import { asString, pack } from '../../css/types/color-utilities';
+import { rgb2rgbLinear, rgbLinear2xyz } from '../../css/types/color-spaces/srgb';
 import { BoundCurves } from '../bound-curves';
 import { BORDER_STYLE } from '../../css/property-descriptors/border-style';
 import {
     parsePathForBorder,
     parsePathForBorderDoubleInner,
     parsePathForBorderDoubleOuter,
+    parsePathForBorderInnerHalf,
+    parsePathForBorderOuterHalf,
     parsePathForBorderStroke
 } from '../border';
 import { isBezierCurve, BezierCurve } from '../bezier-curve';
@@ -89,6 +93,47 @@ export class BorderRenderer {
         this.ctx.fill();
         const innerPaths = parsePathForBorderDoubleInner(curvePoints, side);
         this.pathCallbacks.path(innerPaths);
+        this.ctx.fill();
+    }
+
+    /**
+     * Render a groove, ridge, inset or outset border
+     *
+     * @param color - Border color
+     * @param width - Border width
+     * @param side - Border side (0=top, 1=right, 2=bottom, 3=left)
+     * @param curvePoints - Border curve points
+     * @param style - Border style (GROOVE, RIDGE, INSET or OUTSET)
+     */
+    async render3DBorder(
+        color: Color,
+        width: number,
+        side: number,
+        curvePoints: BoundCurves,
+        style: BORDER_STYLE
+    ): Promise<void> {
+        const halved = style === BORDER_STYLE.GROOVE || style === BORDER_STYLE.RIDGE;
+        if (halved && width < 2) {
+            await this.renderSolidBorder(color, side, curvePoints);
+            return;
+        }
+
+        const { dark, light } = getBorderShades(color);
+        const isTopOrLeft = side === 0 || side === 3;
+        // A groove is an inset border around an outset one, a ridge the reverse.
+        const outerIsInset = style === BORDER_STYLE.GROOVE || style === BORDER_STYLE.INSET;
+        const outerColor = isTopOrLeft === outerIsInset ? dark : light;
+
+        if (!halved) {
+            await this.renderSolidBorder(outerColor, side, curvePoints);
+            return;
+        }
+
+        this.pathCallbacks.path(parsePathForBorderOuterHalf(curvePoints, side));
+        this.ctx.fillStyle = asString(outerColor);
+        this.ctx.fill();
+        this.pathCallbacks.path(parsePathForBorderInnerHalf(curvePoints, side));
+        this.ctx.fillStyle = asString(outerColor === dark ? light : dark);
         this.ctx.fill();
     }
 
@@ -223,3 +268,44 @@ export class BorderRenderer {
         this.ctx.restore();
     }
 }
+
+// CSS leaves the shades of 3D borders to the browser. These values reproduce
+// the ones Chromium paints.
+const SHADE_STEP = 0.33;
+const DARKEST_SHADED_LUMINANCE = 0.014;
+const LIGHTEST_SHADED_LUMINANCE = 0.83;
+
+const shadeColor = (color: Color, step: number): Color => {
+    const channels = [(color >>> 24) & 0xff, (color >>> 16) & 0xff, (color >>> 8) & 0xff];
+    const alpha = (color & 0xff) / 255;
+    const brightest = Math.max(...channels) / 255;
+    if (brightest === 0) {
+        const gray = Math.round(Math.max(0, step) * 255);
+        return pack(gray, gray, gray, alpha);
+    }
+    const ratio = Math.min(1, Math.max(0, brightest + step)) / brightest;
+    return pack(
+        Math.round(at(channels, 0) * ratio),
+        Math.round(at(channels, 1) * ratio),
+        Math.round(at(channels, 2) * ratio),
+        alpha
+    );
+};
+
+/**
+ * Shades for the edges of a 3D border that face away from the light and towards it
+ */
+export const getBorderShades = (color: Color): { dark: Color; light: Color } => {
+    const [, luminance] = rgbLinear2xyz(
+        rgb2rgbLinear([((color >>> 24) & 0xff) / 255, ((color >>> 16) & 0xff) / 255, ((color >>> 8) & 0xff) / 255])
+    );
+    if (luminance < DARKEST_SHADED_LUMINANCE) {
+        // There is no room for a darker shade, so both edges get lighter.
+        const dark = shadeColor(color, SHADE_STEP);
+        return { dark, light: shadeColor(dark, SHADE_STEP) };
+    }
+    return {
+        dark: shadeColor(color, -SHADE_STEP),
+        light: luminance > LIGHTEST_SHADED_LUMINANCE ? color : shadeColor(color, SHADE_STEP)
+    };
+};

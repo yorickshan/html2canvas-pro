@@ -87,6 +87,14 @@ export class InputElementContainer extends ElementContainer {
             this.styles.backgroundClip = [BACKGROUND_CLIP.BORDER_BOX];
             this.styles.backgroundOrigin = [BACKGROUND_ORIGIN.BORDER_BOX];
             this.bounds = reformatInputBounds(this.bounds);
+        } else {
+            // Text fields default to an inset border, but browsers draw the
+            // native control with a flat one.
+            const flatten = (style: BORDER_STYLE) => (style === BORDER_STYLE.INSET ? BORDER_STYLE.SOLID : style);
+            this.styles.borderTopStyle = flatten(this.styles.borderTopStyle);
+            this.styles.borderRightStyle = flatten(this.styles.borderRightStyle);
+            this.styles.borderBottomStyle = flatten(this.styles.borderBottomStyle);
+            this.styles.borderLeftStyle = flatten(this.styles.borderLeftStyle);
         }
 
         switch (this.type) {

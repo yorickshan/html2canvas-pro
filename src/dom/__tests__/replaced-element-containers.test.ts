@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ElementContainer } from '../element-container';
 import { InputElementContainer } from '../replaced-elements/input-element-container';
 import { ImageElementContainer } from '../replaced-elements/image-element-container';
 import { CanvasElementContainer } from '../replaced-elements/canvas-element-container';
@@ -59,6 +60,19 @@ describe('InputElementContainer', () => {
         const container = new InputElementContainer(context, input);
         expect(container.isPlaceholder).toBe(true);
         expect(container.value).toBe('Type here');
+    });
+
+    it('draws the default inset border of a text input flat', () => {
+        const input = document.createElement('input');
+        input.style.cssText = 'border-width:2px;border-style:inset groove inset ridge';
+        document.body.appendChild(input);
+
+        const { styles } = new InputElementContainer(context, input);
+        input.remove();
+        expect(styles.borderTopStyle).toBe(BORDER_STYLE.SOLID);
+        expect(styles.borderRightStyle).toBe(BORDER_STYLE.GROOVE);
+        expect(styles.borderBottomStyle).toBe(BORDER_STYLE.SOLID);
+        expect(styles.borderLeftStyle).toBe(BORDER_STYLE.RIDGE);
     });
 
     it('styles checkboxes with solid borders and border-box clip', () => {
@@ -200,5 +214,28 @@ describe('IFrameElementContainer', () => {
 
         expect(() => new IFrameElementContainer(context, iframe)).not.toThrow();
         expect(onError).not.toHaveBeenCalled();
+    });
+});
+
+describe('default inset border color', () => {
+    const topColorOf = (tagName: string, css: string) => {
+        const element = document.createElement(tagName);
+        element.style.cssText = css;
+        document.body.appendChild(element);
+        const { styles } = new ElementContainer(createRealContext(), element);
+        element.remove();
+        return styles.borderTopColor;
+    };
+
+    it('shades an hr from light gray when the border uses the text color', () => {
+        expect(topColorOf('hr', 'color:rgb(1,2,3);border:1px inset rgb(1,2,3)')).toBe(0xeeeeeeff);
+    });
+
+    it('keeps an explicit hr border color', () => {
+        expect(topColorOf('hr', 'color:rgb(1,2,3);border:1px inset rgb(255,0,0)')).toBe(0xff0000ff);
+    });
+
+    it('leaves other elements alone', () => {
+        expect(topColorOf('div', 'color:rgb(1,2,3);border:1px inset rgb(1,2,3)')).toBe(0x010203ff);
     });
 });
