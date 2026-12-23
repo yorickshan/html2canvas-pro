@@ -388,7 +388,8 @@ export class DocumentCloner {
                 this.clonedReferenceElement = clone;
             }
 
-            const counters = this.counters.parse(new CSSParsedCounterDeclaration(this.context, style));
+            this.counters.parse(new CSSParsedCounterDeclaration(this.context, style));
+            this.counters.pushScope();
 
             if (checkPseudoElements) {
                 const styleBefore = window.getComputedStyle(node, ':before');
@@ -430,7 +431,7 @@ export class DocumentCloner {
                 }
             }
 
-            this.counters.pop(counters);
+            this.counters.popScope();
 
             if ((style && this.options.copyStyles && !isIFrameElement(node)) || copyStyles) {
                 copyCSSStyles(style, clone);

@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<!--
+  Counters created on one element are in scope for its following siblings.
+  data-number is what the browser shows in front of each heading. The clone
+  holds the resolved ::before text, so onclone can compare the two.
+-->
+<html lang="en">
+    <head>
+        <title>Heading numbers from CSS counters</title>
+        <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
+        <script type="text/javascript" src="../../test.js"></script>
+        <style>
+            body {
+                font-family: Arial, sans-serif;
+            }
+
+            /* The sub counter is reset by the heading before. */
+            .guide {
+                counter-reset: chapter;
+            }
+
+            .guide h2 {
+                counter-reset: section;
+            }
+
+            .guide h2::before {
+                counter-increment: chapter;
+                content: counter(chapter);
+            }
+
+            .guide h3::before {
+                counter-increment: section;
+                content: counter(chapter) '.' counter(section);
+            }
+
+            /* One element increments a counter and resets another. */
+            .report {
+                counter-reset: part;
+            }
+
+            .report h2 {
+                counter-increment: part;
+                counter-reset: item;
+            }
+
+            .report h2::before {
+                content: counter(part, upper-alpha);
+            }
+
+            .report h3 {
+                counter-increment: item;
+            }
+
+            .report h3::before {
+                content: counter(part, upper-alpha) counter(item);
+            }
+
+            /* No counter-reset at all. */
+            .steps p {
+                counter-increment: step;
+            }
+
+            .steps p::before {
+                content: counter(step);
+            }
+        </style>
+    </head>
+    <body>
+        <div class="guide">
+            <h2 data-number="1"> Install</h2>
+            <h3 data-number="1.1"> Linux</h3>
+            <h3 data-number="1.2"> macOS</h3>
+            <h2 data-number="2"> Usage</h2>
+            <h3 data-number="2.1"> First run</h3>
+            <h3 data-number="2.2"> Options</h3>
+        </div>
+        <div class="report">
+            <h2 data-number="A"> Sales</h2>
+            <h3 data-number="A1"> Europe</h3>
+            <h3 data-number="A2"> Asia</h3>
+            <h2 data-number="B"> Costs</h2>
+            <h3 data-number="B1"> Staff</h3>
+        </div>
+        <div class="steps">
+            <p data-number="1"> Cart</p>
+            <p data-number="2"> Payment</p>
+            <p data-number="3"> Done</p>
+        </div>
+    </body>
+    <script>
+        h2cOptions = {
+            onclone: function (document) {
+                var headings = document.querySelectorAll('[data-number]');
+                if (headings.length !== 14) {
+                    throw new Error('counter-scope: ' + headings.length + ' headings in the clone, expected 14');
+                }
+                headings.forEach(function (heading) {
+                    var number = heading.querySelector('html2canvaspseudoelement').textContent;
+                    if (number !== heading.dataset.number) {
+                        throw new Error(
+                            'counter-scope: "' + number + heading.lastChild.data + '" should be number ' + heading.dataset.number
+                        );
+                    }
+                });
+            }
+        };
+    </script>
+</html>
