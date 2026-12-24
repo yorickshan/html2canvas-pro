@@ -20,6 +20,8 @@ const image = (color) => {
     return `<img width="25" height="40" src="data:image/svg+xml,${encodeURIComponent(svg)}">`;
 };
 const vertical = '<div style="height:20px;background:red"></div><div style="height:20px;background:blue"></div>';
+const details = (attrs) =>
+    `<details ${attrs}><summary style="list-style:none;height:20px;background:blue"></summary><div style="height:20px;background:red"></div></details>`;
 const box = (styles) => `<div style="box-sizing:border-box;height:40px;${styles}"></div>`;
 // Use an opaque bitmap for tile geometry. Some engines dither solid
 // gradients by one colour level when they are repeated on a single axis.
@@ -101,6 +103,9 @@ const samples = [
         '<style>#box { background: red !important }</style><div id="box" style="height:40px;background:blue"></div>',
         {}
     ],
+    ['details-closed', details(''), {}],
+    ['details-open', details('open'), {}],
+    ['details-closed-visible', '<style>details::details-content{content-visibility:visible}</style>' + details(''), {}],
     [
         'multi-keywords',
         box(

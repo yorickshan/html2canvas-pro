@@ -14,6 +14,7 @@ import { Context } from '../core/context';
 import {
     isBodyElement,
     isCanvasElement,
+    isDetailsElement,
     isElementNode,
     isIFrameElement,
     isImageElement,
@@ -63,6 +64,25 @@ const applyZoom = (container: ElementContainer, parent?: Zoom): Zoom | undefined
     return { scale, x: rect.left - left * scale, y: rect.top - top * scale };
 };
 
+/**
+ * Browsers skip the contents of a closed `<details>` through
+ * `::details-content { content-visibility: hidden }`. The computed styles of
+ * the children do not show it, and they still report layout boxes. Authors can
+ * override that rule to keep the contents visible.
+ */
+const isCollapsedDetails = (node: Node): boolean => {
+    if (!isElementNode(node) || !isDetailsElement(node) || node.open) return false;
+    // Engines without the pseudo-element can return the styles of <details> instead.
+    if (!globalThis.CSS?.supports?.('selector(::details-content)')) return true;
+    const view = node.ownerDocument.defaultView;
+    return view?.getComputedStyle(node, '::details-content').contentVisibility !== 'visible';
+};
+
+/** The first `<summary>` and the pseudo-elements of `<details>` are outside its collapsible contents. */
+const isShownWhenCollapsed = (child: Node): boolean =>
+    isElementNode(child) &&
+    (child.tagName === 'HTML2CANVASPSEUDOELEMENT' || child === child.parentElement?.querySelector(':scope > summary'));
+
 const parseNodeTree = (
     context: Context,
     node: Node,
@@ -71,8 +91,10 @@ const parseNodeTree = (
     zoom: Zoom | undefined,
     options: ElementContainerOptions = {}
 ) => {
+    const collapsed = isCollapsedDetails(node);
     for (let childNode = node.firstChild, nextNode; childNode; childNode = nextNode) {
         nextNode = childNode.nextSibling;
+        if (collapsed && !isShownWhenCollapsed(childNode)) continue;
         parseChildNode(context, childNode, parent, root, zoom, options);
     }
 };
