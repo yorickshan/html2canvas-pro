@@ -13,7 +13,7 @@
  * the slotted content through the `<slot>` branch (the root element's light
  * DOM children are always iterated directly and would mask the bug).
  */
-import { describe, it, expect } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect } from 'vitest';
 import { parseTree } from '../node-parser';
 import { Context } from '../../core/context';
 import { Html2CanvasConfig } from '../../config';
@@ -140,5 +140,68 @@ describe('parseTree normalizeDom option', () => {
         } finally {
             el.remove();
         }
+    });
+});
+
+describe('parseTree with <details>', () => {
+    // jsdom knows ::details-content but lacks the browsers' default rule for it.
+    const style = document.createElement('style');
+    beforeAll(() => {
+        style.textContent = 'details:not([open])::details-content { content-visibility: hidden }';
+        document.head.appendChild(style);
+    });
+    afterAll(() => style.remove());
+
+    const parseDetails = (markup: string): string => {
+        const parent = document.createElement('div');
+        parent.innerHTML = markup;
+        document.body.appendChild(parent);
+        try {
+            return collectTexts(parseTree(context, parent)).join('|');
+        } finally {
+            parent.remove();
+        }
+    };
+
+    it('keeps only the first summary of a closed element', () => {
+        expect(
+            parseDetails(
+                '<details>loose<p>before</p><summary>title</summary><summary>second</summary><p>body</p></details>after'
+            )
+        ).toBe('after|title');
+    });
+
+    it('skips an open element nested in a closed one', () => {
+        expect(
+            parseDetails(
+                '<details><summary>outer</summary><details open><summary>inner</summary>body</details></details>'
+            )
+        ).toBe('outer');
+    });
+
+    it('keeps the contents of an open element', () => {
+        expect(parseDetails('<details open><summary>title</summary><p>body</p>loose</details>')).toBe(
+            'loose|title|body'
+        );
+    });
+
+    it('applies when the closed element is the capture target', () => {
+        const details = document.createElement('details');
+        details.innerHTML = '<summary>title</summary><p>body</p>';
+        document.body.appendChild(details);
+        try {
+            expect(collectTexts(parseTree(context, details))).toEqual(['title']);
+        } finally {
+            details.remove();
+        }
+    });
+
+    it('keeps closed contents that the page makes visible', () => {
+        expect(
+            parseDetails(
+                '<style>details:not([open])::details-content { content-visibility: visible }</style>' +
+                    '<details><summary>title</summary><p>body</p></details>'
+            )
+        ).toContain('title|body');
     });
 });
