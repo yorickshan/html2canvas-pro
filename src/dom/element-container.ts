@@ -1,4 +1,4 @@
-import { CSSParsedDeclaration } from '../css/index';
+import { CSSParsedDeclaration, CSSParsedPseudoDeclaration } from '../css/index';
 import { TextContainer } from './text-container';
 import { Bounds, parseBounds } from '../css/layout/bounds';
 import { Context } from '../core/context';
@@ -6,6 +6,9 @@ import { DebuggerType, isDebugging } from '../core/debugger';
 import { DOMNormalizer, OriginalStyles } from './dom-normalizer';
 import { FilterReferences, resolveFilterReferences } from './filter-reference';
 import { BORDER_STYLE } from '../css/property-descriptors/border-style';
+import { DISPLAY } from '../css/property-descriptors/display';
+import { isStringToken } from '../css/syntax/parser';
+import { contains } from '../core/bitwise';
 
 // Browsers shade the default inset border of <hr> and <iframe> from this
 // colour, although its computed value is the element's text colour.
@@ -45,6 +48,9 @@ export class ElementContainer {
      */
     readonly filterReferences?: FilterReferences;
 
+    /** Text from `::marker { content }`, empty when the page hides the marker that way. */
+    readonly markerText?: string;
+
     createsStackingContext = false;
     createsRealStackingContext = false;
     isListOwner = false;
@@ -65,6 +71,12 @@ export class ElementContainer {
         this.styles = new CSSParsedDeclaration(context, context.config.window.getComputedStyle(element, null));
 
         if (element.tagName === 'HR' || element.tagName === 'IFRAME') useDefaultInsetBorderColor(this.styles);
+
+        if (contains(this.styles.display, DISPLAY.LIST_ITEM)) {
+            const marker = context.config.window.getComputedStyle(element, '::marker');
+            const content = marker.content ? new CSSParsedPseudoDeclaration(context, marker).content : null;
+            if (content?.every(isStringToken)) this.markerText = content.map((token) => token.value).join('');
+        }
 
         const shouldNormalize = options.normalizeDom !== false;
         // Outer <svg> elements normalize like HTML containers: their CSS

@@ -27,9 +27,12 @@ import { TextRenderer } from './text-renderer';
 import { measureFontMetrics } from './font-utils';
 import { IMAGE_RENDERING } from '../../css/property-descriptors/image-rendering';
 import { TEXT_ALIGN } from '../../css/property-descriptors/text-align';
+import { DIRECTION } from '../../css/property-descriptors/direction';
+import { LIST_STYLE_POSITION } from '../../css/property-descriptors/list-style-position';
 import { LIST_STYLE_TYPE } from '../../css/property-descriptors/list-style-type';
 import { CSSImageType, CSSURLImage } from '../../css/types/image';
 import { getAbsoluteValue } from '../../css/types/length-percentage';
+import { isIdentToken } from '../../css/syntax/parser';
 import { computeLineHeight } from '../../css/property-descriptors/line-height';
 import { WHITE_SPACE } from '../../css/property-descriptors/white-space';
 import type { RenderConfigurations } from './canvas-renderer';
@@ -292,6 +295,64 @@ export const wrapTextToWidth = (
 };
 
 /**
+ * Draw the triangle of `disclosure-open` and `disclosure-closed`, the default
+ * markers of `<summary>`. The size and the 8px gap of an outside marker follow
+ * Chromium.
+ */
+const renderDisclosureMarker = (
+    ctx: CanvasRenderingContext2D,
+    textRenderer: TextRenderer,
+    container: ElementContainer,
+    styles: CSSParsedDeclaration,
+    open: boolean
+): void => {
+    const fontSize = styles.fontSize.number;
+    const size = fontSize * 0.66;
+    const inside = styles.listStylePosition === LIST_STYLE_POSITION.INSIDE;
+    const rtl = styles.direction === DIRECTION.RTL;
+    const content = contentBox(container);
+
+    ctx.save();
+    ctx.font = textRenderer.createFontStyle(styles)[0] ?? '';
+    ctx.textBaseline = 'alphabetic';
+    const { baseline, height } = measureFontMetrics(ctx, fontSize);
+    const lineHeight =
+        isIdentToken(styles.lineHeight) && styles.lineHeight.value === 'normal'
+            ? height
+            : computeLineHeight(styles.lineHeight, fontSize);
+
+    // The triangle stands on the baseline of the first line.
+    const bottom = content.top + (lineHeight - height) / 2 + baseline;
+    const y = bottom - size;
+    const start = inside ? 0 : -(size + 8);
+    // An outside marker is placed from the border box, an inside one from the content box.
+    const { left, width } = inside ? content : container.bounds;
+    const x = rtl ? left + width - start - size : left + start;
+
+    ctx.fillStyle = asString(styles.color);
+    if (container.markerText !== undefined) {
+        ctx.direction = rtl ? 'rtl' : 'ltr';
+        ctx.textAlign = inside === rtl ? 'right' : 'left';
+        ctx.fillText(container.markerText, rtl ? left + width : left, bottom);
+        ctx.restore();
+        return;
+    }
+    ctx.beginPath();
+    if (open) {
+        ctx.moveTo(x, y + size * 0.07);
+        ctx.lineTo(x + size, y + size * 0.07);
+        ctx.lineTo(x + size / 2, y + size * 0.93);
+    } else {
+        ctx.moveTo(rtl ? x + size : x, y);
+        ctx.lineTo(rtl ? x + size * 0.14 : x + size * 0.86, y + size / 2);
+        ctx.lineTo(rtl ? x + size : x, y + size);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+};
+
+/**
  * Render list-item marker (image or text).
  */
 export async function renderListMarker(
@@ -342,7 +403,13 @@ export async function renderListMarker(
         // rendering them as text glyphs relies on the font's bullet glyph,
         // which is far smaller than the browser's marker (~0.36em circle).
         const type = container.styles.listStyleType;
-        if (type === LIST_STYLE_TYPE.DISC || type === LIST_STYLE_TYPE.CIRCLE || type === LIST_STYLE_TYPE.SQUARE) {
+        if (type === LIST_STYLE_TYPE.DISCLOSURE_OPEN || type === LIST_STYLE_TYPE.DISCLOSURE_CLOSED) {
+            renderDisclosureMarker(ctx, textRenderer, container, styles, type === LIST_STYLE_TYPE.DISCLOSURE_OPEN);
+        } else if (
+            type === LIST_STYLE_TYPE.DISC ||
+            type === LIST_STYLE_TYPE.CIRCLE ||
+            type === LIST_STYLE_TYPE.SQUARE
+        ) {
             const size = styles.fontSize.number * 0.45;
             const cx = container.bounds.left - size * 0.9;
             const cy =
