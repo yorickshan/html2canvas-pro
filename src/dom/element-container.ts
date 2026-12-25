@@ -5,6 +5,22 @@ import { Context } from '../core/context';
 import { DebuggerType, isDebugging } from '../core/debugger';
 import { DOMNormalizer, OriginalStyles } from './dom-normalizer';
 import { FilterReferences, resolveFilterReferences } from './filter-reference';
+import { BORDER_STYLE } from '../css/property-descriptors/border-style';
+
+// Browsers shade the default inset border of <hr> and <iframe> from this
+// colour, although its computed value is the element's text colour.
+const DEFAULT_INSET_BORDER_COLOR = 0xeeeeeeff;
+
+const useDefaultInsetBorderColor = (styles: CSSParsedDeclaration): void => {
+    if (styles.borderTopStyle === BORDER_STYLE.INSET && styles.borderTopColor === styles.color)
+        styles.borderTopColor = DEFAULT_INSET_BORDER_COLOR;
+    if (styles.borderRightStyle === BORDER_STYLE.INSET && styles.borderRightColor === styles.color)
+        styles.borderRightColor = DEFAULT_INSET_BORDER_COLOR;
+    if (styles.borderBottomStyle === BORDER_STYLE.INSET && styles.borderBottomColor === styles.color)
+        styles.borderBottomColor = DEFAULT_INSET_BORDER_COLOR;
+    if (styles.borderLeftStyle === BORDER_STYLE.INSET && styles.borderLeftColor === styles.color)
+        styles.borderLeftColor = DEFAULT_INSET_BORDER_COLOR;
+};
 
 export interface ElementContainerOptions {
     normalizeDom?: boolean;
@@ -47,6 +63,8 @@ export class ElementContainer {
         }
 
         this.styles = new CSSParsedDeclaration(context, context.config.window.getComputedStyle(element, null));
+
+        if (element.tagName === 'HR' || element.tagName === 'IFRAME') useDefaultInsetBorderColor(this.styles);
 
         const shouldNormalize = options.normalizeDom !== false;
         // Outer <svg> elements normalize like HTML containers: their CSS

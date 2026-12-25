@@ -272,7 +272,7 @@ import { backgroundClip } from '../background-clip';
 import { backgroundOrigin } from '../background-origin';
 import { backgroundRepeat } from '../background-repeat';
 import { borderImageRepeat } from '../border-image-repeat';
-import { borderTopStyle } from '../border-style';
+import { BORDER_STYLE, borderTopStyle } from '../border-style';
 import { objectFit } from '../object-fit';
 
 describe('remaining descriptor metadata', () => {
@@ -299,6 +299,14 @@ describe('remaining descriptor metadata', () => {
     it('border-top-style', () => {
         expect(borderTopStyle.name).toBe('border-top-style');
         expect(borderTopStyle.initialValue).toBe('solid');
+    });
+    it.each([
+        ['groove', BORDER_STYLE.GROOVE],
+        ['ridge', BORDER_STYLE.RIDGE],
+        ['inset', BORDER_STYLE.INSET],
+        ['outset', BORDER_STYLE.OUTSET]
+    ])('parses the %s border style', (value, expected) => {
+        expect(borderTopStyle.parse({} as Context, value)).toBe(expected);
     });
     it('object-fit', () => {
         expect(objectFit.name).toBe('object-fit');

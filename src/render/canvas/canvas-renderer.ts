@@ -982,6 +982,14 @@ export class CanvasRenderer {
                         );
                     } else if (border.style === BORDER_STYLE.DOUBLE) {
                         await this.borderRenderer.renderDoubleBorder(border.color, border.width, side, paint.curves);
+                    } else if (border.style !== BORDER_STYLE.SOLID) {
+                        await this.borderRenderer.render3DBorder(
+                            border.color,
+                            border.width,
+                            side,
+                            paint.curves,
+                            border.style
+                        );
                     } else {
                         await this.borderRenderer.renderSolidBorder(border.color, side, paint.curves);
                     }
