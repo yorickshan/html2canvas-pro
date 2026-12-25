@@ -50,6 +50,15 @@ export class CounterState {
                 this.create(counter, increment);
             }
         });
+
+        style.counterSet.forEach(({ counter, reset }) => {
+            const values = this.counters[counter];
+            if (values?.length) {
+                values[values.length - 1] = reset;
+            } else {
+                this.create(counter, reset);
+            }
+        });
     }
 
     private create(name: string, value: number): void {

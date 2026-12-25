@@ -15,13 +15,13 @@ import {
     canHavePseudoElements
 } from './node-type-guards';
 import { CounterState } from '../css/types/functions/counter';
-import { CSSParsedCounterDeclaration } from '../css/index';
 import { Context } from '../core/context';
 import { DebuggerType, isDebugging } from '../core/debugger';
 import { SlotCloner } from './slot-cloner';
 import { copyCSSStyles, copySVGStyles } from './copy-css-styles';
 import { createAdoptedStylesElement } from './adopted-styles';
 import { PseudoContentResolver, PseudoElementType, createPseudoHideStyles } from './pseudo-content';
+import { parseCounterDeclaration } from './list-item-counter';
 
 import { mountCloneInIFrame } from './iframe-mount';
 
@@ -388,7 +388,7 @@ export class DocumentCloner {
                 this.clonedReferenceElement = clone;
             }
 
-            this.counters.parse(new CSSParsedCounterDeclaration(this.context, style));
+            this.counters.parse(parseCounterDeclaration(this.context, node, style));
             this.counters.pushScope();
 
             if (checkPseudoElements) {
