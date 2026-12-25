@@ -1,3 +1,23 @@
+## [2.7.0](https://github.com/yorickshan/html2canvas-pro/compare/v2.6.9...v2.7.0) (2026-12-25)
+
+### Features
+
+* **render:** add a textOverflow option to clip without an ellipsis ([6ce3afc](https://github.com/yorickshan/html2canvas-pro/commit/6ce3afc726de2c42a5de0e3c9cb24e7a82b81a21)), closes [#266](https://github.com/yorickshan/html2canvas-pro/issues/266)
+
+### Bug Fixes
+
+* **css:** keep counters in scope for following siblings ([529184b](https://github.com/yorickshan/html2canvas-pro/commit/529184b32bbdcb9bfc117cc3af7e93bb180e2168))
+* **dom:** restore nested scroll positions after the clone's stylesheets load ([f413b79](https://github.com/yorickshan/html2canvas-pro/commit/f413b79a5edb22dd2aa21a9548d394fa07778d68)), closes [#259](https://github.com/yorickshan/html2canvas-pro/issues/259)
+* **dom:** skip the contents of closed <details> elements ([69cf109](https://github.com/yorickshan/html2canvas-pro/commit/69cf109b0e9a21e6e6ed9cfe4ae3edb9fc96c1d4))
+* **render:** don't draw the value of range inputs as text ([a565890](https://github.com/yorickshan/html2canvas-pro/commit/a5658902368f228f71ab741af08a3a561a9a0790))
+* **render:** draw cursive-script text as one string when letter-spacing is set ([d57d7b0](https://github.com/yorickshan/html2canvas-pro/commit/d57d7b07dc620fc2b561c997912e91dda4d7d266))
+* **render:** draw groove, ridge, inset and outset borders ([0183f5a](https://github.com/yorickshan/html2canvas-pro/commit/0183f5aabe8556fe88a3c91e9b6a12677131715f))
+* **render:** measure input text with the alphabetic baseline ([e615d0a](https://github.com/yorickshan/html2canvas-pro/commit/e615d0a578efa68f7045dd98f92214c2e7e6ea79)), closes [#264](https://github.com/yorickshan/html2canvas-pro/issues/264)
+
+### Performance Improvements
+
+* **render:** speed up DOM capture and improve canvas fidelity ([b8f226e](https://github.com/yorickshan/html2canvas-pro/commit/b8f226ed8038f8bd37d4f163d8f1e57b1a91fa86))
+
 ## [2.6.9](https://github.com/yorickshan/html2canvas-pro/compare/v2.6.8...v2.6.9) (2026-12-21)
 
 ### Bug Fixes
