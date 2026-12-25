@@ -6,8 +6,9 @@ type CounterStyle = Parameters<CounterState['parse']>[0];
 
 const asStyle = (
     counterIncrement: { counter: string; increment: number }[] | null,
-    counterReset: { counter: string; reset: number }[]
-): CounterStyle => ({ counterIncrement, counterReset }) as CounterStyle;
+    counterReset: { counter: string; reset: number }[],
+    counterSet: { counter: string; reset: number }[] = []
+): CounterStyle => ({ counterIncrement, counterReset, counterSet }) as CounterStyle;
 
 describe('CounterState', () => {
     it('getCounterValue returns 1 for an unknown counter', () => {
@@ -106,6 +107,26 @@ describe('CounterState', () => {
         expect(numbers).toEqual(['1.1', '1.2', '2.1', '2.2']);
         state.popScope();
         expect(state.getCounterValues('section')).toEqual([]);
+    });
+
+    it('counter-set changes the innermost instance after the increment', () => {
+        const state = new CounterState();
+        state.parse(asStyle(null, [{ counter: 'c', reset: 1 }]));
+        state.pushScope();
+        state.parse(asStyle(null, [{ counter: 'c', reset: 0 }]));
+        state.parse(asStyle([{ counter: 'c', increment: 1 }], [], [{ counter: 'c', reset: 7 }]));
+        expect(state.getCounterValues('c')).toEqual([1, 7]);
+        state.popScope();
+        expect(state.getCounterValues('c')).toEqual([1]);
+    });
+
+    it('counter-set creates a counter that does not exist yet', () => {
+        const state = new CounterState();
+        state.pushScope();
+        state.parse(asStyle(null, [], [{ counter: 'c', reset: 4 }]));
+        expect(state.getCounterValues('c')).toEqual([4]);
+        state.popScope();
+        expect(state.getCounterValues('c')).toEqual([]);
     });
 });
 

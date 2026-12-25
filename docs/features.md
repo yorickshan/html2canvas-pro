@@ -48,6 +48,7 @@ Below is a list of all the supported CSS properties and values.
  - content
  - counter-increment
  - counter-reset
+ - counter-set
  - color
  - direction
  - display

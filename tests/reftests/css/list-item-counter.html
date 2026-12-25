@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<!--
+  Every list numbers its items with the implicit list-item counter.
+  data-number is what the browser shows in front of each item. The clone
+  holds the resolved ::before text, so onclone can compare the two.
+-->
+<html lang="en">
+    <head>
+        <title>List numbers from the list-item counter</title>
+        <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
+        <script type="text/javascript" src="../../test.js"></script>
+        <style>
+            body {
+                font-family: Arial, sans-serif;
+            }
+
+            ol,
+            ul {
+                list-style: none;
+            }
+
+            li::before {
+                content: counter(list-item);
+                color: #c0392b;
+                font-weight: bold;
+            }
+
+            .outline li::before {
+                content: counters(list-item, '.');
+            }
+
+            .roman li::before {
+                content: counter(list-item, upper-roman);
+            }
+
+            .double {
+                counter-reset: list-item 10;
+            }
+
+            .double li {
+                counter-increment: list-item 2;
+            }
+        </style>
+    </head>
+    <body>
+        <ol>
+            <li data-number="1"> Mix</li>
+            <li data-number="2"> Bake</li>
+            <li data-number="3"> Serve</li>
+        </ol>
+        <ol start="4">
+            <li data-number="4"> Clean up</li>
+            <li hidden> Not shown</li>
+            <li data-number="5"> Rest</li>
+        </ol>
+        <ol reversed start="3">
+            <li data-number="3"> Bronze</li>
+            <li data-number="2"> Silver</li>
+            <li data-number="1"> Gold</li>
+        </ol>
+        <ol class="outline">
+            <li data-number="1"> Install
+                <ol>
+                    <li data-number="1.1"> Linux</li>
+                    <li data-number="1.2"> macOS</li>
+                </ol>
+            </li>
+            <li data-number="2"> Use</li>
+        </ol>
+        <ul class="roman">
+            <li data-number="I"> First</li>
+            <li data-number="II"> Second</li>
+        </ul>
+        <ol class="double">
+            <li data-number="12"> Twelve</li>
+            <li data-number="14"> Fourteen</li>
+        </ol>
+    </body>
+    <script>
+        h2cOptions = {
+            onclone: function (document) {
+                var items = document.querySelectorAll('[data-number]');
+                if (items.length !== 16) {
+                    throw new Error('list-item-counter: ' + items.length + ' items in the clone, expected 16');
+                }
+                items.forEach(function (item) {
+                    var number = item.querySelector('html2canvaspseudoelement').textContent;
+                    if (number !== item.dataset.number) {
+                        throw new Error(
+                            'list-item-counter: "' + number + item.lastChild.data + '" should be number ' + item.dataset.number
+                        );
+                    }
+                });
+            }
+        };
+    </script>
+</html>

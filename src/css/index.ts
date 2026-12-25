@@ -357,9 +357,11 @@ export class CSSParsedPseudoDeclaration {
 export class CSSParsedCounterDeclaration {
     counterIncrement: ReturnType<typeof counterIncrement.parse>;
     counterReset: ReturnType<typeof counterReset.parse>;
+    counterSet: ReturnType<typeof counterReset.parse>;
 
     constructor(context: Context, declaration: CSSStyleDeclaration) {
         this.counterIncrement = parse(context, counterIncrement, declaration.counterIncrement);
         this.counterReset = parse(context, counterReset, declaration.counterReset);
+        this.counterSet = parse(context, counterReset, declaration.counterSet);
     }
 }
