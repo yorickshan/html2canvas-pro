@@ -1,3 +1,10 @@
+## [2.7.1](https://github.com/yorickshan/html2canvas-pro/compare/v2.7.0...v2.7.1) (2026-12-25)
+
+### Bug Fixes
+
+* **css:** number lists that use the list-item counter ([c3cd73a](https://github.com/yorickshan/html2canvas-pro/commit/c3cd73adf0f56ecf4bbd7d80db0fce2889ea9df0))
+* **render:** draw disclosure markers as triangles ([c1155ab](https://github.com/yorickshan/html2canvas-pro/commit/c1155ab33728f5f2ddb89f49c567c59876f1b8c4))
+
 ## [2.7.0](https://github.com/yorickshan/html2canvas-pro/compare/v2.6.9...v2.7.0) (2026-12-25)
 
 ### Features
