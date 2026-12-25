@@ -20,95 +20,92 @@ describe('CounterState', () => {
         expect(state.getCounterValues('missing')).toEqual([]);
     });
 
-    it('parse applies counter-reset and reports the counter names', () => {
+    it('parse applies counter-reset', () => {
         const state = new CounterState();
-        const names = state.parse(asStyle(null, [{ counter: 'list-item', reset: 3 }]));
-        expect(names).toEqual(['list-item']);
+        state.parse(asStyle(null, [{ counter: 'list-item', reset: 3 }]));
         expect(state.getCounterValue('list-item')).toBe(3);
         expect(state.getCounterValues('list-item')).toEqual([3]);
     });
 
     it('parse applies multiple resets including a zero reset', () => {
         const state = new CounterState();
-        const names = state.parse(
+        state.parse(
             asStyle(null, [
                 { counter: 'a', reset: 0 },
                 { counter: 'b', reset: 5 }
             ])
         );
-        expect(names).toEqual(['a', 'b']);
         expect(state.getCounterValue('a')).toBe(0);
         expect(state.getCounterValue('b')).toBe(5);
     });
 
-    it('parse pushes a new scope for an existing counter instead of replacing it', () => {
+    it('counter-reset on a descendant nests a new instance until its parent ends', () => {
         const state = new CounterState();
         state.parse(asStyle(null, [{ counter: 'c', reset: 1 }]));
+        state.pushScope();
         state.parse(asStyle(null, [{ counter: 'c', reset: 10 }]));
         expect(state.getCounterValues('c')).toEqual([1, 10]);
         expect(state.getCounterValue('c')).toBe(10);
-    });
-
-    it('counter-increment adds to the innermost value and blocks the reset', () => {
-        const state = new CounterState();
-        state.parse(asStyle(null, [{ counter: 'c', reset: 2 }]));
-        const names = state.parse(asStyle([{ counter: 'c', increment: 3 }], [{ counter: 'c', reset: 99 }]));
-        expect(names).toEqual([]);
-        expect(state.getCounterValue('c')).toBe(5);
-        expect(state.getCounterValues('c')).toEqual([5]);
-    });
-
-    it('a zero counter-increment does not block the reset', () => {
-        const state = new CounterState();
-        const names = state.parse(asStyle([{ counter: 'c', increment: 0 }], [{ counter: 'c', reset: 7 }]));
-        expect(names).toEqual(['c']);
-        expect(state.getCounterValue('c')).toBe(7);
-    });
-
-    it('counter-increment on an unknown counter is ignored and reset still applies', () => {
-        const state = new CounterState();
-        const names = state.parse(asStyle([{ counter: 'ghost', increment: 2 }], [{ counter: 'c', reset: 7 }]));
-        expect(names).toEqual(['c']);
-        expect(state.getCounterValue('c')).toBe(7);
-        expect(state.getCounterValue('ghost')).toBe(1);
-    });
-
-    it('counter-increment re-initialises an existing but empty counter to 1 plus the increment', () => {
-        const state = new CounterState();
-        state.parse(asStyle(null, [{ counter: 'c', reset: 4 }]));
-        state.pop(['c']);
-        expect(state.getCounterValues('c')).toEqual([]);
-        expect(state.getCounterValue('c')).toBe(1);
-        const names = state.parse(asStyle([{ counter: 'c', increment: 5 }], [{ counter: 'c', reset: 42 }]));
-        expect(names).toEqual([]);
-        expect(state.getCounterValue('c')).toBe(6);
-    });
-
-    it('counter-increment only touches counters that already exist', () => {
-        const state = new CounterState();
-        state.parse(asStyle(null, [{ counter: 'a', reset: 1 }]));
-        const names = state.parse(
-            asStyle(
-                [
-                    { counter: 'a', increment: 2 },
-                    { counter: 'missing', increment: 9 }
-                ],
-                [{ counter: 'b', reset: 5 }]
-            )
-        );
-        expect(names).toEqual([]);
-        expect(state.getCounterValue('a')).toBe(3);
-        expect(state.getCounterValues('b')).toEqual([]);
-        expect(state.getCounterValues('missing')).toEqual([]);
-    });
-
-    it('pop removes the innermost counter value', () => {
-        const state = new CounterState();
-        state.parse(asStyle(null, [{ counter: 'c', reset: 1 }]));
-        state.parse(asStyle(null, [{ counter: 'c', reset: 2 }]));
-        state.pop(['c']);
+        state.popScope();
         expect(state.getCounterValues('c')).toEqual([1]);
         expect(state.getCounterValue('c')).toBe(1);
+    });
+
+    it('counter-reset on a sibling replaces the instance', () => {
+        const state = new CounterState();
+        state.parse(asStyle(null, [{ counter: 'c', reset: 1 }]));
+        state.parse(asStyle(null, [{ counter: 'c', reset: 10 }]));
+        expect(state.getCounterValues('c')).toEqual([10]);
+    });
+
+    it('counter-reset applies before counter-increment', () => {
+        const state = new CounterState();
+        state.parse(asStyle(null, [{ counter: 'c', reset: 2 }]));
+        state.parse(asStyle([{ counter: 'c', increment: 3 }], [{ counter: 'c', reset: 99 }]));
+        expect(state.getCounterValues('c')).toEqual([102]);
+    });
+
+    it('incrementing one counter does not block the reset of another', () => {
+        const state = new CounterState();
+        state.parse(asStyle(null, [{ counter: 'chapter', reset: 0 }]));
+        state.parse(asStyle([{ counter: 'chapter', increment: 1 }], [{ counter: 'section', reset: 0 }]));
+        expect(state.getCounterValue('chapter')).toBe(1);
+        expect(state.getCounterValue('section')).toBe(0);
+    });
+
+    it('counter-increment creates a missing counter at 0 first', () => {
+        const state = new CounterState();
+        state.parse(asStyle([{ counter: 'c', increment: 2 }], []));
+        expect(state.getCounterValues('c')).toEqual([2]);
+        state.parse(asStyle([{ counter: 'c', increment: 2 }], []));
+        expect(state.getCounterValues('c')).toEqual([4]);
+    });
+
+    it('counts sections from 1 again after each chapter', () => {
+        const state = new CounterState();
+        const numbers: string[] = [];
+        // h1 { counter-reset: section }, h1::before { counter-increment: chapter }
+        const chapter = () => {
+            state.parse(asStyle(null, [{ counter: 'section', reset: 0 }]));
+            state.pushScope();
+            state.parse(asStyle([{ counter: 'chapter', increment: 1 }], []));
+            state.popScope();
+        };
+        // h2::before { counter-increment: section }
+        const section = () => {
+            state.parse(asStyle(null, []));
+            state.pushScope();
+            state.parse(asStyle([{ counter: 'section', increment: 1 }], []));
+            numbers.push(`${state.getCounterValue('chapter')}.${state.getCounterValue('section')}`);
+            state.popScope();
+        };
+
+        state.parse(asStyle(null, [{ counter: 'chapter', reset: 0 }]));
+        state.pushScope();
+        [chapter, section, section, chapter, section, section].forEach((step) => step());
+        expect(numbers).toEqual(['1.1', '1.2', '2.1', '2.2']);
+        state.popScope();
+        expect(state.getCounterValues('section')).toEqual([]);
     });
 });
 

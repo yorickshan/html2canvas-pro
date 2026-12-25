@@ -3,8 +3,16 @@ import { at } from '../../../core/util';
 import { contains } from '../../../core/bitwise';
 import { CSSParsedCounterDeclaration } from '../../index';
 
+/**
+ * CSS counters while the document is cloned. Each name maps to its nested
+ * instances, innermost last. An instance is in scope for the element that
+ * created it, that element's descendants and its following siblings, so it
+ * goes away when the parent element ends.
+ */
 export class CounterState {
     private readonly counters: { [key: string]: number[] } = {};
+    /** Names of the counters created in each open list of siblings. */
+    private readonly scopes: string[][] = [[]];
 
     getCounterValue(name: string): number {
         const counter = this.counters[name];
@@ -20,42 +28,40 @@ export class CounterState {
         return counter ? counter : [];
     }
 
-    pop(counters: string[]): void {
-        counters.forEach((counter) => this.counters[counter]?.pop());
+    /** Call before the pseudo-elements and children of an element. */
+    pushScope(): void {
+        this.scopes.push([]);
     }
 
-    parse(style: CSSParsedCounterDeclaration): string[] {
-        const counterIncrement = style.counterIncrement;
-        const counterReset = style.counterReset;
-        let canReset = true;
+    /** Call after them. Drops the counters they created. */
+    popScope(): void {
+        this.scopes.pop()?.forEach((name) => this.counters[name]?.pop());
+    }
 
-        if (counterIncrement !== null) {
-            counterIncrement.forEach((entry) => {
-                const counter = this.counters[entry.counter];
-                if (counter && entry.increment !== 0) {
-                    canReset = false;
-                    if (!counter.length) {
-                        counter.push(1);
-                    }
-                    const lastIndex = Math.max(0, counter.length - 1);
-                    counter[lastIndex] = (counter[lastIndex] ?? 0) + entry.increment;
-                }
-            });
+    parse(style: CSSParsedCounterDeclaration): void {
+        style.counterReset.forEach(({ counter, reset }) => this.create(counter, reset));
+
+        style.counterIncrement?.forEach(({ counter, increment }) => {
+            const values = this.counters[counter];
+            const value = values?.pop();
+            if (values && value !== undefined) {
+                values.push(value + increment);
+            } else {
+                this.create(counter, increment);
+            }
+        });
+    }
+
+    private create(name: string, value: number): void {
+        const values = (this.counters[name] ??= []);
+        const scope = at(this.scopes, this.scopes.length - 1);
+        if (scope.includes(name)) {
+            // Created by a previous sibling, which the new instance replaces.
+            values.pop();
+        } else {
+            scope.push(name);
         }
-
-        const counterNames: string[] = [];
-        if (canReset) {
-            counterReset.forEach((entry) => {
-                let counter = this.counters[entry.counter];
-                counterNames.push(entry.counter);
-                if (!counter) {
-                    counter = this.counters[entry.counter] = [];
-                }
-                counter.push(entry.reset);
-            });
-        }
-
-        return counterNames;
+        values.push(value);
     }
 }
 
