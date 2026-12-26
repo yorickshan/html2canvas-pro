@@ -99,7 +99,6 @@ const samples = [
         {}
     ],
     ['outline-inside', box('background:blue;outline:4px solid red;outline-offset:-10px'), {}],
-    ['outline-inside-limit', box('background:blue;outline:4px solid red;outline-offset:-40px'), {}],
     [
         'deleted-style-rule',
         '<style>#box { background: red !important }</style><div id="box" style="height:40px;background:blue"></div>',
@@ -403,6 +402,9 @@ const shadedBorders = ['groove', 'ridge', 'inset', 'outset'].flatMap((style) =>
     ])
 );
 
+// WebKit draws no outline when a negative offset reaches the centre of the box.
+const outlineLimit = [['outline-inside-limit', box('background:blue;outline:4px solid red;outline-offset:-40px'), {}]];
+
 function compare(reference, captured, scale, tolerance = 0) {
     const a = PNG.sync.read(reference),
         b = PNG.sync.read(captured);
@@ -610,8 +612,9 @@ for (const engine of requested.length ? requested : Object.keys(drivers)) {
     try {
         const errors = [];
         const borders = engine === 'chromium' ? shadedBorders : [];
+        const outlines = engine === 'webkit' ? [] : outlineLimit;
         for (const [deviceScaleFactor, fixtures] of [
-            [1, [...samples, ...gradients, ...borders]],
+            [1, [...samples, ...gradients, ...borders, ...outlines]],
             [2, highDensity]
         ]) {
             const page = await browser.newPage({ viewport: { width: 640, height: 360 }, deviceScaleFactor });
@@ -632,7 +635,7 @@ for (const engine of requested.length ? requested : Object.keys(drivers)) {
         }
         assert.deepEqual(errors, [], engine + ' rendering errors: ' + errors.join(', '));
         console.info(
-            `${engine} ${browser.version()} passed ${samples.length + borders.length + highDensity.length} exact pixel comparisons, ${gradients.length} gradients and lifecycle checks`
+            `${engine} ${browser.version()} passed ${samples.length + borders.length + outlines.length + highDensity.length} exact pixel comparisons, ${gradients.length} gradients and lifecycle checks`
         );
     } finally {
         clearTimeout(deadline);
