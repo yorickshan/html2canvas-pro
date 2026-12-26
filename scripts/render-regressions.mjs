@@ -99,6 +99,12 @@ const samples = [
         {}
     ],
     [
+        'translate-calc',
+        '<div style="translate:20px calc(50% - 10px)">' + box('height:20px;background:red') + '</div>',
+        {}
+    ],
+    ['radius-calc', box('border-radius:calc(10% - 20px);background:red'), {}],
+    [
         'deleted-style-rule',
         '<style>#box { background: red !important }</style><div id="box" style="height:40px;background:blue"></div>',
         {}
