@@ -156,6 +156,7 @@ describe('buildClipPathEffect', () => {
         const effect = buildClipPathEffect(
             {
                 type: CLIP_PATH_TYPE.POLYGON,
+                fillRule: 'evenodd',
                 points: [
                     [length(0), length(0)],
                     [length(100), length(0)],
@@ -169,12 +170,15 @@ describe('buildClipPathEffect', () => {
         expect(ctx.lineTo).toHaveBeenCalledWith(110, 10);
         expect(ctx.lineTo).toHaveBeenCalledWith(60, 110);
         expect(ctx.closePath).toHaveBeenCalled();
-        expect(ctx.clip).toHaveBeenCalled();
+        expect(ctx.clip).toHaveBeenCalledWith('evenodd');
     });
 
     it('polygon effect with no points clips everything', () => {
         const ctx = createMockContext();
-        const effect = buildClipPathEffect({ type: CLIP_PATH_TYPE.POLYGON, points: [] }, new Bounds(0, 0, 100, 100))!;
+        const effect = buildClipPathEffect(
+            { type: CLIP_PATH_TYPE.POLYGON, fillRule: 'nonzero', points: [] },
+            new Bounds(0, 0, 100, 100)
+        )!;
         effect.applyClip(ctx as unknown as CanvasRenderingContext2D);
         expect(ctx.moveTo).not.toHaveBeenCalled();
         expect(ctx.clip).toHaveBeenCalled();
@@ -193,12 +197,12 @@ describe('buildClipPathEffect', () => {
         );
         try {
             const effect = buildClipPathEffect(
-                { type: CLIP_PATH_TYPE.PATH, d: 'M0 0 L10 10' },
+                { type: CLIP_PATH_TYPE.PATH, fillRule: 'evenodd', d: 'M0 0 L10 10' },
                 new Bounds(5, 5, 100, 100)
             )!;
             effect.applyClip(ctx as unknown as CanvasRenderingContext2D);
             expect(ctx.translate).toHaveBeenCalledWith(5, 5);
-            expect(ctx.clip).toHaveBeenCalled();
+            expect(ctx.clip).toHaveBeenCalledWith(expect.anything(), 'evenodd');
             expect(ctx.setTransform).toHaveBeenCalled();
         } finally {
             vi.unstubAllGlobals();
@@ -209,7 +213,7 @@ describe('buildClipPathEffect', () => {
         const ctx = createMockContext();
         // No Path2D global in this environment -> the callback must not throw.
         const effect = buildClipPathEffect(
-            { type: CLIP_PATH_TYPE.PATH, d: 'M0 0 L10 10' },
+            { type: CLIP_PATH_TYPE.PATH, fillRule: 'evenodd', d: 'M0 0 L10 10' },
             new Bounds(5, 5, 100, 100)
         )!;
         expect(() => effect.applyClip(ctx as unknown as CanvasRenderingContext2D)).not.toThrow();

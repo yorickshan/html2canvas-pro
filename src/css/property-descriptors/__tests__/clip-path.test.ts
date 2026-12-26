@@ -237,10 +237,17 @@ describe('clip-path property descriptor', () => {
             strictEqual(result.points[2]?.[0]?.number, 50);
         });
 
-        it('should skip a leading fill-rule keyword', () => {
+        it('should parse a leading fill-rule keyword', () => {
             const result = parse('polygon(evenodd, 0% 0%, 100% 50%, 0% 100%)');
             if (result.type !== CLIP_PATH_TYPE.POLYGON) throw new Error('wrong type');
             strictEqual(result.points.length, 3);
+            strictEqual(result.fillRule, 'evenodd');
+        });
+
+        it('should default the fill rule to nonzero', () => {
+            const result = parse('polygon(0% 0%, 100% 50%, 0% 100%)');
+            if (result.type !== CLIP_PATH_TYPE.POLYGON) throw new Error('wrong type');
+            strictEqual(result.fillRule, 'nonzero');
         });
 
         it('should parse pixel coordinates', () => {
@@ -264,6 +271,13 @@ describe('clip-path property descriptor', () => {
             const result = parse("path('M 0 0 L 100 0 L 100 100 Z')");
             if (result.type !== CLIP_PATH_TYPE.PATH) throw new Error('wrong type');
             strictEqual(result.d, 'M 0 0 L 100 0 L 100 100 Z');
+        });
+
+        it('should parse a leading fill-rule keyword', () => {
+            const result = parse("path(evenodd, 'M 0 0 L 100 0 L 100 100 Z')");
+            if (result.type !== CLIP_PATH_TYPE.PATH) throw new Error('wrong type');
+            strictEqual(result.d, 'M 0 0 L 100 0 L 100 100 Z');
+            strictEqual(result.fillRule, 'evenodd');
         });
 
         it('should return NONE when no string is provided', () => {
