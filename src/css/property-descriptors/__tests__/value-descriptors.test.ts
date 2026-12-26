@@ -35,6 +35,7 @@ import {
     borderBottomRightRadius,
     borderBottomLeftRadius
 } from '../border-radius';
+import { getAbsoluteValueForTuple } from '../../types/length-percentage';
 describe('border-radius descriptors', () => {
     it('have correct names', () => {
         expect(borderTopLeftRadius.name).toBe('border-top-left-radius');
@@ -46,6 +47,15 @@ describe('border-radius descriptors', () => {
         [borderTopLeftRadius, borderTopRightRadius, borderBottomRightRadius, borderBottomLeftRadius].forEach((desc) => {
             expect(desc.initialValue).toBeDefined();
         });
+    });
+    it.each([
+        ['10px 20%', [10, 16]],
+        ['calc(50% - 5px)', [45, 35]],
+        ['calc(20% + 5px) 10px', [25, 10]],
+        ['min(50%, 30px)', [0, 0]]
+    ])('resolves %s', (value, expected) => {
+        const radius = borderTopLeftRadius.parse({} as never, Parser.parseValues(value));
+        expect(getAbsoluteValueForTuple(radius, 100, 80)).toEqual(expected);
     });
 });
 

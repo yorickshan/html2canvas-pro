@@ -1,6 +1,11 @@
 import { IPropertyListDescriptor, PropertyDescriptorParsingType } from '../property-descriptor';
-import { CSSValue } from '../syntax/parser';
-import { isLengthPercentage, LengthPercentageTuple, parseLengthPercentageTuple } from '../types/length-percentage';
+import { CSSValue, nonWhiteSpace } from '../syntax/parser';
+import {
+    LengthPercentageTuple,
+    parseLengthPercentageTuple,
+    parseOptionalCalcOrLength,
+    ZERO_LENGTH
+} from '../types/length-percentage';
 import { Context } from '../../core/context';
 export type BorderRadius = LengthPercentageTuple;
 
@@ -10,7 +15,9 @@ const borderRadiusForSide = (side: string): IPropertyListDescriptor<BorderRadius
     prefix: false,
     type: PropertyDescriptorParsingType.LIST,
     parse: (_context: Context, tokens: CSSValue[]): BorderRadius =>
-        parseLengthPercentageTuple(tokens.filter(isLengthPercentage))
+        parseLengthPercentageTuple(
+            tokens.filter(nonWhiteSpace).map((token) => parseOptionalCalcOrLength(token) ?? ZERO_LENGTH)
+        )
 });
 
 export const borderTopLeftRadius: IPropertyListDescriptor<BorderRadius> = borderRadiusForSide('top-left');
