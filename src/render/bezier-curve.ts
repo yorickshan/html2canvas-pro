@@ -39,6 +39,17 @@ export class BezierCurve implements IPath {
         );
     }
 
+    scale(center: Vector, scaleX: number, scaleY: number): BezierCurve {
+        const scalePoint = (point: Vector): Vector =>
+            new Vector(center.x + (point.x - center.x) * scaleX, center.y + (point.y - center.y) * scaleY);
+        return new BezierCurve(
+            scalePoint(this.start),
+            scalePoint(this.startControl),
+            scalePoint(this.endControl),
+            scalePoint(this.end)
+        );
+    }
+
     reverse(): BezierCurve {
         return new BezierCurve(this.end, this.endControl, this.startControl, this.start);
     }

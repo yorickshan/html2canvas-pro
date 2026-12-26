@@ -5,7 +5,7 @@ import { asString, isTransparent } from '../../css/types/color-utilities';
 import { ElementContainer } from '../../dom/element-container';
 import { BoxShadow } from '../../css/property-descriptors/box-shadow';
 import { BORDER_STYLE } from '../../css/property-descriptors/border-style';
-import { Path, transformPath } from '../path';
+import { expandPath, Path, transformPath } from '../path';
 import { BACKGROUND_CLIP } from '../../css/property-descriptors/background-clip';
 import { BoundCurves, calculateBorderBoxPath, calculatePaddingBoxPath } from '../bound-curves';
 import { CSSImageType, CSSURLImage, isGradient } from '../../css/types/image';
@@ -1040,7 +1040,7 @@ export class CanvasRenderer {
 
     /**
      * Draw the element outline: a single closed stroke around the border box,
-     * offset outwards. Outlines paint atop content and do not affect layout.
+     * moved by outline-offset. Outlines paint atop content and do not affect layout.
      */
     private renderOutline(paint: ElementPaint): void {
         const styles = paint.container.styles;
@@ -1055,13 +1055,12 @@ export class CanvasRenderer {
         if (isTransparent(color)) {
             return;
         }
-        const spread = Math.max(0, styles.outlineOffset) + width / 2;
-        const outlinePath = transformPath(
+        // A negative offset moves the outline inwards, at most to the centre.
+        const { width: boxWidth, height: boxHeight } = paint.container.bounds;
+        const outlinePath = expandPath(
             calculateBorderBoxPath(paint.curves),
-            -spread,
-            -spread,
-            2 * spread,
-            2 * spread
+            Math.max(-boxWidth / 2, styles.outlineOffset) + width / 2,
+            Math.max(-boxHeight / 2, styles.outlineOffset) + width / 2
         );
 
         this.ctx.save();

@@ -98,6 +98,8 @@ const samples = [
         '<style>.important { translate: 20px !important }</style><div class="important" style="height:40px;width:40px;background:red"></div>',
         {}
     ],
+    ['outline-inside', box('background:blue;outline:4px solid red;outline-offset:-10px'), {}],
+    ['outline-inside-limit', box('background:blue;outline:4px solid red;outline-offset:-40px'), {}],
     [
         'deleted-style-rule',
         '<style>#box { background: red !important }</style><div id="box" style="height:40px;background:blue"></div>',
