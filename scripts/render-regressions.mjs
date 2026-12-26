@@ -119,6 +119,14 @@ const samples = [
         box('background:blue;clip-path:polygon(0 0,calc(50% - 10px) 0,calc(50% - 10px) 100%,0 100%)'),
         {}
     ],
+    [
+        'clip-evenodd-polygon',
+        box(
+            'background:blue;clip-path:polygon(evenodd,0 0,80px 0,80px 40px,0 40px,0 0,20px 10px,60px 10px,60px 30px,20px 30px,20px 10px)'
+        ),
+        {}
+    ],
+    ['clip-evenodd-path', box("background:blue;clip-path:path(evenodd,'M0 0H80V40H0ZM20 10H60V30H20Z')"), {}],
     ['clip-content', box('padding:6px;background:red;clip-path:inset(2px) content-box'), {}],
     ['clip-padding', box('border:4px solid blue;background:red;clip-path:padding-box'), {}],
     ['clip-rect', box('background:red;clip-path:rect(5px 75px 35px 25px)'), {}],
