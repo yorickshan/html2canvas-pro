@@ -1,6 +1,9 @@
 import { Bounds } from '../../css/layout/bounds';
 import { ElementContainer } from '../../dom/element-container';
 import { getAbsoluteValue } from '../../css/types/length-percentage';
+import { OUTLINE_STYLE } from '../../css/property-descriptors/outline';
+import { isIdentityMatrix, transformBoundsToAabb } from '../matrix';
+import { effectsMatrix, transformEffects, zoomEffect } from '../transform-effects';
 import { filterOutset, parseFilterChain } from './filter-surface';
 
 // Budget backing stores across all active nested surfaces in one capture.
@@ -36,11 +39,15 @@ const union = (a: Bounds, b: Bounds): Bounds =>
         Math.max(a.top + a.height, b.top + b.height) - Math.min(a.top, b.top)
     );
 
-// Conservative paint bounds for the untransformed subtree supported by this path.
-// Include overflow descendants, text ink padding, box/text shadows and nested filters.
+// Conservative paint bounds for the subtree, before the element's own transform.
+// Include overflow descendants with their transforms, outlines, text ink padding,
+// box/text shadows and nested filters.
 export function surfaceBounds(container: ElementContainer): Bounds {
     const styles = container.styles;
     let bounds = container.bounds;
+    if (styles.outlineStyle !== OUTLINE_STYLE.NONE) {
+        bounds = expand(bounds, Math.max(0, styles.outlineWidth + styles.outlineOffset));
+    }
     for (const shadow of styles.boxShadow) {
         if (!shadow.inset) {
             const spread = Math.max(0, shadow.spread.number) + 3 * shadow.blur.number;
@@ -66,7 +73,11 @@ export function surfaceBounds(container: ElementContainer): Bounds {
         }
     }
     for (const child of container.elements) {
-        if (child.styles.isVisible()) bounds = union(bounds, surfaceBounds(child));
+        if (!child.styles.isVisible()) continue;
+        const zoom = zoomEffect(child);
+        const matrix = effectsMatrix([...transformEffects(child), ...(zoom ? [zoom] : [])]);
+        const painted = surfaceBounds(child);
+        bounds = union(bounds, isIdentityMatrix(matrix) ? painted : transformBoundsToAabb(matrix, painted));
     }
     const filter = parseFilterChain(styles.filter);
     return expand(bounds, filter ? filterOutset(filter, container.filterReferences) : 0);

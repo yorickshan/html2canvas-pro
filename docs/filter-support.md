@@ -68,7 +68,7 @@ The two opaque children are assembled before the layer's 50% opacity is applied.
 
 ## Subtree restrictions
 
-A supported filter string alone is not enough. Eligibility checks the candidate subtree and relevant ancestors up to the active surface boundary. The surface path is not used when those checks encounter a transform (including individual rotation), `zoom` other than 1, non-normal `mix-blend-mode`, a non-`none` `clip-path`, `display: list-item`, or an unsupported filter chain.
+A supported filter string alone is not enough. Eligibility checks the candidate subtree and relevant ancestors up to the active surface boundary. The surface path is not used when those checks encounter a non-`none` `clip-path`, `display: list-item`, or an unsupported filter chain. Transforms (including the individual `translate`, `rotate` and `scale` properties) and `zoom` are supported on the layer, its ancestors and its descendants.
 
 This restriction applies even to a layer with only CSS opacity. An unsupported ancestor or descendant can prevent that layer from using surface composition. It does not mean these CSS properties are unsupported everywhere in the library; their existing rendering paths remain available. Nested eligible filter/opacity layers, ordinary ancestor clipping and signed filter outsets have focused regression coverage.
 

@@ -14,10 +14,9 @@ import {
     isClipEffect,
     isFilterEffect,
     isOpacityEffect,
-    OpacityEffect,
-    TransformEffect
+    OpacityEffect
 } from './effects';
-import { Matrix } from '../css/property-descriptors/transform';
+import { transformEffects, zoomEffect } from './transform-effects';
 import { OVERFLOW } from '../css/property-descriptors/overflow';
 import { equalPath } from './path';
 import { contentBox, paddingBox } from './box-sizing';
@@ -69,49 +68,7 @@ export class ElementPaint {
             this.effects.push(new OpacityEffect(this.container.styles.opacity));
         }
 
-        // CSS Transforms Level 2 combines the individual transform properties
-        // with `transform` as translate → rotate → scale → transform, all
-        // around the shared transform-origin. Effects are applied in push
-        // order and post-multiply, so pushing in this order yields the spec
-        // matrix product T·R·S·X.
-        if (this.container.styles.translate !== null) {
-            const origin = this.container.styles.transformOrigin;
-            const offsetX = this.container.bounds.left + getAbsoluteValue(origin[0], this.container.bounds.width);
-            const offsetY = this.container.bounds.top + getAbsoluteValue(origin[1], this.container.bounds.height);
-            const [tx, ty] = this.container.styles.translate;
-            const dx = getAbsoluteValue(tx, this.container.bounds.width);
-            const dy = getAbsoluteValue(ty, this.container.bounds.height);
-            this.effects.push(new TransformEffect(offsetX, offsetY, [1, 0, 0, 1, dx, dy]));
-        }
-
-        if (this.container.styles.rotate !== null) {
-            const origin = this.container.styles.transformOrigin;
-            const offsetX = this.container.bounds.left + getAbsoluteValue(origin[0], this.container.bounds.width);
-            const offsetY = this.container.bounds.top + getAbsoluteValue(origin[1], this.container.bounds.height);
-            // Apply rotate property if present
-            const angle = this.container.styles.rotate;
-            const rad = (angle * Math.PI) / 180;
-            const cos = Math.cos(rad);
-            const sin = Math.sin(rad);
-            const rotateMatrix: Matrix = [cos, sin, -sin, cos, 0, 0];
-            this.effects.push(new TransformEffect(offsetX, offsetY, rotateMatrix));
-        }
-
-        if (this.container.styles.scale !== null) {
-            const origin = this.container.styles.transformOrigin;
-            const offsetX = this.container.bounds.left + getAbsoluteValue(origin[0], this.container.bounds.width);
-            const offsetY = this.container.bounds.top + getAbsoluteValue(origin[1], this.container.bounds.height);
-            const [sx, sy] = this.container.styles.scale;
-            this.effects.push(new TransformEffect(offsetX, offsetY, [sx, 0, 0, sy, 0, 0]));
-        }
-
-        if (this.container.styles.transform !== null) {
-            const origin = this.container.styles.transformOrigin;
-            const offsetX = this.container.bounds.left + getAbsoluteValue(origin[0], this.container.bounds.width);
-            const offsetY = this.container.bounds.top + getAbsoluteValue(origin[1], this.container.bounds.height);
-            const matrix = this.container.styles.transform;
-            this.effects.push(new TransformEffect(offsetX, offsetY, matrix));
-        }
+        this.effects.push(...transformEffects(this.container));
 
         if (hasOverflowClip(this.container.styles)) {
             const borderBox = calculateBorderBoxPath(this.curves);
@@ -147,19 +104,9 @@ export class ElementPaint {
             this.effects.push(new FilterEffect(this.container.styles.filter));
         }
 
-        if (this.container.styles.zoom !== 1) {
-            // CSS `zoom` lays the element out in unzoomed coordinates and
-            // scales the whole render by the zoom factor from the element's
-            // visual top-left corner. parseChildNode has already converted
-            // this subtree's bounds/textBounds back to unzoomed layout
-            // coordinates relative to that corner, so zooming the entire
-            // paint with the corner as the fixed point restores both the
-            // visual size and the left alignment.
-            const offsetX = this.container.bounds.left;
-            const offsetY = this.container.bounds.top;
-            const z = this.container.styles.zoom;
-            const zoomMatrix: Matrix = [z, 0, 0, z, 0, 0];
-            this.effects.push(new TransformEffect(offsetX, offsetY, zoomMatrix));
+        const zoom = zoomEffect(this.container);
+        if (zoom) {
+            this.effects.push(zoom);
         }
     }
 

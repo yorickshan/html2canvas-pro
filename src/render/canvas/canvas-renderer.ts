@@ -34,13 +34,8 @@ import {
     ParsedFilter
 } from './filter-surface';
 import { cropSurface, reserveSurface, surfaceBounds, SurfaceBudget } from './surface-bounds';
-import {
-    IDENTITY_MATRIX,
-    inverseTransformBoundsToAabb,
-    isIdentityMatrix,
-    multiplyMatrix,
-    transformBoundsToAabb
-} from '../matrix';
+import { effectsMatrix } from '../transform-effects';
+import { inverseTransformBoundsToAabb, isIdentityMatrix, multiplyMatrix, transformBoundsToAabb } from '../matrix';
 import type { Matrix } from '../../css/property-descriptors/transform';
 import { Bounds } from '../../css/layout/bounds';
 import { DISPLAY } from '../../css/property-descriptors/display';
@@ -210,7 +205,10 @@ export class CanvasRenderer {
             // coordinates; a non-identity ancestor transform would need a
             // transformed reflection path, which is not implemented — keep
             // that rare combination on the legacy path (and say so).
-            const reflectTransformed = reflect && !isIdentityMatrix(this.ancestorTransform(stack.element));
+            const reflectTransformed =
+                reflect &&
+                (stack.element.effects.some(isTransformEffect) ||
+                    !isIdentityMatrix(this.ancestorTransform(stack.element)));
             if (reflectTransformed) {
                 this.context.logger.warn(
                     '-webkit-box-reflect under an ancestor transform is not supported; ' +
@@ -270,28 +268,12 @@ export class CanvasRenderer {
      */
     private ancestorTransform(paint: ElementPaint): Matrix {
         const chain: TransformEffect[] = [];
-        let node: ElementPaint | null = paint;
+        let node = paint.parent;
         while (node && node !== this.surfaceRoot) {
-            for (const effect of node.effects) {
-                if (isTransformEffect(effect)) chain.push(effect);
-            }
+            chain.unshift(...node.effects.filter(isTransformEffect));
             node = node.parent;
         }
-        if (chain.length === 0) return IDENTITY_MATRIX;
-        // computeEffects unshifts ancestors, so the collected chain is
-        // element-first; reverse it and post-multiply root → element. Each
-        // effect composes as translate(origin) · matrix · translate(-origin) —
-        // the same sequence EffectsRenderer.applyEffects performs on the ctx.
-        let matrix = IDENTITY_MATRIX;
-        for (let i = chain.length - 1; i >= 0; i--) {
-            const effect = at(chain, i);
-            const anchored = multiplyMatrix(
-                multiplyMatrix([1, 0, 0, 1, effect.offsetX, effect.offsetY], effect.matrix),
-                [1, 0, 0, 1, -effect.offsetX, -effect.offsetY]
-            );
-            matrix = multiplyMatrix(matrix, anchored);
-        }
-        return matrix;
+        return effectsMatrix(chain);
     }
 
     private async renderCompositedStack(
@@ -314,20 +296,7 @@ export class CanvasRenderer {
         // the viewport in visual space.
         const ancestorMatrix = this.ancestorTransform(stack.element);
         const ownTransforms = stack.element.effects.filter(isTransformEffect);
-        let chainMatrix = ancestorMatrix;
-        for (const effect of ownTransforms) {
-            chainMatrix = multiplyMatrix(
-                chainMatrix,
-                multiplyMatrix(multiplyMatrix([1, 0, 0, 1, effect.offsetX, effect.offsetY], effect.matrix), [
-                    1,
-                    0,
-                    0,
-                    1,
-                    -effect.offsetX,
-                    -effect.offsetY
-                ])
-            );
-        }
+        const chainMatrix = multiplyMatrix(ancestorMatrix, effectsMatrix(ownTransforms));
         const layoutBounds = surfaceBounds(container);
         const visualBounds = isIdentityMatrix(chainMatrix)
             ? layoutBounds
@@ -339,10 +308,17 @@ export class CanvasRenderer {
             this.options.scale
         );
         if (!bounds.width || !bounds.height) return true;
+        // The surface crop is a VISUAL-space rectangle, but the surface paints
+        // LAYOUT-space content under the active ancestor matrix. Invert the
+        // visual crop through the ancestor matrix to get the layout-space
+        // source window the surface must cover (conservative AABB).
+        const surfaceWindow = isIdentityMatrix(ancestorMatrix)
+            ? bounds
+            : (inverseTransformBoundsToAabb(ancestorMatrix, bounds) ?? bounds);
         const reserved = reserveSurface(
             this.surfaceBudget,
-            Math.ceil(bounds.width * this.options.scale),
-            Math.ceil(bounds.height * this.options.scale)
+            Math.ceil(surfaceWindow.width * this.options.scale),
+            Math.ceil(surfaceWindow.height * this.options.scale)
         );
         if (!reserved) {
             this.context.logger.warn(
@@ -350,14 +326,6 @@ export class CanvasRenderer {
             );
             return false;
         }
-        // The surface crop is a VISUAL-space rectangle, but the surface paints
-        // LAYOUT-space content under the active ancestor matrix. Invert the
-        // visual crop through the ancestor matrix to get the layout-space
-        // source window the surface must cover (conservative AABB).
-        const surfaceWindow =
-            isIdentityMatrix(ancestorMatrix) || !hasMask
-                ? bounds
-                : (inverseTransformBoundsToAabb(ancestorMatrix, bounds) ?? bounds);
         const options = {
             ...this.options,
             canvas: undefined,

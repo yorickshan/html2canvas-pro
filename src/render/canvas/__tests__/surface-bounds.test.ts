@@ -1,13 +1,33 @@
 import { Bounds } from '../../../css/layout/bounds';
 import { cropSurface, MAX_SURFACE_PIXELS, reserveSurface, surfaceBounds } from '../surface-bounds';
 import { ElementContainer } from '../../../dom/element-container';
+import { ZERO_LENGTH } from '../../../css/types/length-percentage';
+import { OUTLINE_STYLE } from '../../../css/property-descriptors/outline';
 
-const box = (bounds: Bounds, filter: string | null = null, elements: ElementContainer[] = []): ElementContainer =>
+const box = (
+    bounds: Bounds,
+    filter: string | null = null,
+    elements: ElementContainer[] = [],
+    styles: object = {}
+): ElementContainer =>
     ({
         bounds,
         elements,
         textNodes: [],
-        styles: { boxShadow: [], textShadow: [], filter, isVisible: () => true }
+        styles: {
+            boxShadow: [],
+            textShadow: [],
+            filter,
+            outlineStyle: OUTLINE_STYLE.NONE,
+            translate: null,
+            rotate: null,
+            scale: null,
+            transform: null,
+            transformOrigin: [ZERO_LENGTH, ZERO_LENGTH],
+            zoom: 1,
+            isVisible: () => true,
+            ...styles
+        }
     }) as unknown as ElementContainer;
 
 describe('bounded filter surfaces', () => {
@@ -15,6 +35,35 @@ describe('bounded filter surfaces', () => {
         const child = box(new Bounds(-10, 10, 100, 50), 'blur(4px) drop-shadow(-20px 8px 10px black)');
         const parent = box(new Bounds(0, 0, 50, 50), 'blur(2px)', [child]);
         expect(surfaceBounds(parent)).toEqual(new Bounds(-78, -58, 236, 186));
+    });
+    it.each([
+        ['scale', { scale: [2, 3] }, new Bounds(0, 0, 110, 160)],
+        ['transform', { transform: [1, 0, 0, 1, -30, 80] }, new Bounds(-20, 0, 70, 140)],
+        ['rotate', { rotate: 180 }, new Bounds(-40, -40, 90, 90)],
+        ['zoom', { zoom: 2 }, new Bounds(0, 0, 110, 110)]
+    ])('covers a child moved or enlarged by %s', (_name, styles, expected) => {
+        const child = box(new Bounds(10, 10, 50, 50), null, [], styles);
+        const { left, top, width, height } = surfaceBounds(box(new Bounds(0, 0, 50, 50), null, [child]));
+        [left, top, width, height].forEach((value, i) =>
+            expect(value).toBeCloseTo([expected.left, expected.top, expected.width, expected.height][i]!)
+        );
+    });
+    it("leaves the element's own transform to the caller", () => {
+        expect(surfaceBounds(box(new Bounds(10, 10, 50, 50), null, [], { scale: [2, 2] }))).toEqual(
+            new Bounds(10, 10, 50, 50)
+        );
+    });
+    it('includes the outline and its offset', () => {
+        const outline = (outlineOffset: number) =>
+            surfaceBounds(
+                box(new Bounds(0, 0, 50, 50), null, [], {
+                    outlineStyle: OUTLINE_STYLE.SOLID,
+                    outlineWidth: 4,
+                    outlineOffset
+                })
+            );
+        expect(outline(6)).toEqual(new Bounds(-10, -10, 70, 70));
+        expect(outline(-20)).toEqual(new Bounds(0, 0, 50, 50));
     });
     it('grows by the part of a referenced filter region outside the border box', () => {
         const element = {
