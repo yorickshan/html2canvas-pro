@@ -377,7 +377,7 @@ such as `clip-path: inset(4px) content-box`. The default is the border box.
 | `xywh(x y width height [round ...])` | Rectangle at `(x, y)` from the top-left corner. The optional `round` clause is parsed but ignored. |
 | `circle([radius] [at cx cy])` | Circle. Radius accepts `<length>`, `<percentage>`, `closest-side`, or `farthest-side`. Center defaults to `50% 50%`. |
 | `ellipse([rx ry] [at cx cy])` | Ellipse with independent horizontal/vertical radii. Same radius keywords as `circle()`. |
-| `polygon([fill-rule,] x y, x y, ...)` | Arbitrary polygon. An optional leading `nonzero`/`evenodd` fill-rule is accepted and skipped. |
+| `polygon([fill-rule,] x y, x y, ...)` | Arbitrary polygon. An optional leading `nonzero` or `evenodd` sets the fill rule. The default is `nonzero`. |
 | `path('svg-path-data')` | SVG path string. Coordinates are in the element's local space (origin = element top-left). Requires `Path2D` browser support (all modern browsers). |
 
 **Usage examples:**
