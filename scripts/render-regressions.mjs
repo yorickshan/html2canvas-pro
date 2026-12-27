@@ -289,35 +289,35 @@ const samples = [
         { maxCacheSize: 1 }
     ],
     ['hidden-parent', '<div style="opacity:0">' + red + '</div>', {}],
-    // The offscreen surface of a filtered or translucent group must cover its transformed descendants.
+    // The offscreen surface of a filtered group must cover its transformed descendants.
     [
         'surface-child-scale',
-        '<div style="filter:invert(1)"><div style="width:20px;height:10px;background:red;transform-origin:0 0;transform:scale(2)"></div></div>',
+        '<div style="filter:blur(0px)"><div style="width:20px;height:10px;background:red;transform-origin:0 0;transform:scale(2)"></div></div>',
         {}
     ],
     [
         'surface-child-translate',
-        '<div style="width:20px;filter:invert(1)"><div style="width:20px;height:10px;background:red;translate:40px 20px"></div></div>',
+        '<div style="width:20px;filter:blur(0px)"><div style="width:20px;height:10px;background:red;translate:40px 20px"></div></div>',
         {}
     ],
     [
         'surface-child-zoom',
-        '<div style="width:20px;filter:invert(1)"><div style="width:20px;height:10px;background:red;zoom:2"></div></div>',
+        '<div style="width:20px;filter:blur(0px)"><div style="width:20px;height:10px;background:red;zoom:2"></div></div>',
         {}
     ],
     [
         'surface-ancestor-translate',
-        '<div style="transform:translate(40px,20px)"><div style="width:20px;height:10px;background:red;filter:invert(1)"></div></div>',
+        '<div style="transform:translate(40px,20px)"><div style="width:20px;height:10px;background:red;filter:blur(0px)"></div></div>',
         {}
     ],
     [
         'surface-own-translate',
-        '<div style="width:20px;height:10px;background:red;translate:40px 20px;filter:invert(1)"></div>',
+        '<div style="width:20px;height:10px;background:red;translate:40px 20px;filter:blur(0px)"></div>',
         {}
     ],
     [
         'surface-outline',
-        '<div style="padding:10px"><div style="width:20px;filter:invert(1)"><div style="width:20px;height:10px;background:red;outline:4px solid blue;outline-offset:4px"></div></div></div>',
+        '<div style="padding:10px"><div style="width:20px;filter:blur(0px)"><div style="width:20px;height:10px;background:red;outline:4px solid blue;outline-offset:4px"></div></div></div>',
         {}
     ],
     ['crop-y', vertical, { y: 20, height: 20 }],
