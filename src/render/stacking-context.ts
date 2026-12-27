@@ -187,7 +187,9 @@ export class ElementPaint {
     }
 
     private computeEffects(target: EffectTarget, surfaceRoot?: ElementPaint): IElementEffect[] {
-        let inFlow = [POSITION.ABSOLUTE, POSITION.FIXED].indexOf(this.container.styles.position) === -1;
+        // The box that looks for its containing block. The ancestors it passes on
+        // the way don't clip it.
+        let position = this.container.styles.position;
         let parent = this === surfaceRoot ? null : this.parent;
         // The surface root owns its filter/opacity/blend (applied when the
         // surface is composited onto the backdrop). Its overflow clip,
@@ -203,8 +205,8 @@ export class ElementPaint {
         const effects = sourceEffects(this);
         while (parent) {
             const croplessEffects = sourceEffects(parent).filter((effect) => !isClipEffect(effect));
-            if (inFlow || parent.container.styles.position !== POSITION.STATIC || !parent.parent) {
-                inFlow = [POSITION.ABSOLUTE, POSITION.FIXED].indexOf(parent.container.styles.position) === -1;
+            if (isContainingBlock(parent.container.styles, position) || !parent.parent) {
+                position = parent.container.styles.position;
                 if (hasOverflowClip(parent.container.styles)) {
                     const borderBox = calculateBorderBoxPath(parent.curves);
                     const paddingBox = calculatePaddingBoxPath(parent.curves);
@@ -225,6 +227,18 @@ export class ElementPaint {
         return effects.filter((effect) => contains(effect.target, target));
     }
 }
+
+/** Whether an element holds a descendant with the given position, if nothing in between does. */
+const isContainingBlock = (styles: ElementContainer['styles'], position: POSITION): boolean => {
+    switch (position) {
+        case POSITION.ABSOLUTE:
+            return styles.isPositioned() || styles.isFixedContainingBlock();
+        case POSITION.FIXED:
+            return styles.isFixedContainingBlock();
+        default:
+            return true;
+    }
+};
 
 /** @internal – exported for testing only. */
 export const hasOverflowClip = (styles: ElementContainer['styles']): boolean =>

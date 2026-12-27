@@ -5,7 +5,9 @@ import { Context } from '../../core/context';
 export const enum WILL_CHANGE {
     AUTO = 0,
     /** Any paint-affecting hint: the element creates a stacking context. */
-    STACKING = 1
+    STACKING = 1,
+    /** A hint that also makes the element hold its absolute and fixed descendants. */
+    CONTAINING_BLOCK = 2
 }
 
 // Hints that force the element into its own layer / stacking context. For a
@@ -38,6 +40,17 @@ const STACKING_HINTS = new Set([
     'z-index'
 ]);
 
+const CONTAINING_BLOCK_HINTS = new Set([
+    'transform',
+    'translate',
+    'rotate',
+    'scale',
+    'filter',
+    'backdrop-filter',
+    'perspective',
+    'contain'
+]);
+
 export const willChange: IPropertyListDescriptor<WILL_CHANGE> = {
     name: 'will-change',
     initialValue: 'auto',
@@ -48,8 +61,8 @@ export const willChange: IPropertyListDescriptor<WILL_CHANGE> = {
         // containing any paint-affecting hint does. Unrecognised custom
         // identifiers are ignored — the spec reserves them for future
         // properties, and guessing would over-isolate.
-        return tokens.some((token) => isIdentToken(token) && STACKING_HINTS.has(token.value))
-            ? WILL_CHANGE.STACKING
-            : WILL_CHANGE.AUTO;
+        const has = (hints: Set<string>) => tokens.some((token) => isIdentToken(token) && hints.has(token.value));
+        if (has(CONTAINING_BLOCK_HINTS)) return WILL_CHANGE.CONTAINING_BLOCK;
+        return has(STACKING_HINTS) ? WILL_CHANGE.STACKING : WILL_CHANGE.AUTO;
     }
 };

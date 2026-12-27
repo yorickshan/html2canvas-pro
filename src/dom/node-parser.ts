@@ -236,7 +236,7 @@ const createsRealStackingContext = (node: Element, container: ElementContainer, 
         container.styles.maskImage.length > 0 ||
         Boolean(container.styles.webkitBoxReflect) ||
         container.styles.isolation === ISOLATION.ISOLATE ||
-        container.styles.willChange === WILL_CHANGE.STACKING ||
+        container.styles.willChange !== WILL_CHANGE.AUTO ||
         container.styles.contain === CONTAIN.PAINT_ISOLATION ||
         container.styles.isTransformed() ||
         (isBodyElement(node) && root.styles.isTransparent())

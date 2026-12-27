@@ -344,6 +344,16 @@ const samples = [
     ['display-contents', '<div style="display:contents">' + split + '</div>', {}],
     ['overflow-xy', '<div style="width:50px;height:40px;overflow-x:hidden;overflow-y:auto">' + red + '</div>', {}],
     [
+        'overflow-fixed',
+        '<div style="position:relative;width:50px;height:20px;overflow:hidden;background:blue"><div style="position:fixed;left:25px;top:10px;width:50px;height:20px;background:red"></div></div>',
+        {}
+    ],
+    [
+        'overflow-absolute-transform',
+        '<div style="transform:translate(10px,10px);width:50px;height:20px;overflow:hidden;background:blue"><div style="position:absolute;left:25px;top:10px;width:50px;height:20px;background:red"></div></div>',
+        {}
+    ],
+    [
         'iframe-border',
         frame('').replace('width:100px;height:40px;border:0', 'width:96px;height:36px;border:2px solid green'),
         {}

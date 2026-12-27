@@ -97,8 +97,8 @@ import { boxDecorationBreak } from './property-descriptors/box-decoration-break'
 import { type AccentColor } from './property-descriptors/accent-color';
 import { type WebkitTextFillColor } from './property-descriptors/webkit-text-fill-color';
 import { type ISOLATION } from './property-descriptors/isolation';
-import { type WILL_CHANGE } from './property-descriptors/will-change';
-import { type CONTAIN } from './property-descriptors/contain';
+import { WILL_CHANGE } from './property-descriptors/will-change';
+import { CONTAIN } from './property-descriptors/contain';
 import { type OUTLINE_STYLE, type OutlineColor } from './property-descriptors/outline';
 import { type FilterValue } from './property-descriptors/filter';
 import { type MaskImage, type MaskPosition, type MaskRepeat, type MaskSize } from './property-descriptors/mask';
@@ -297,6 +297,17 @@ export class CSSParsedDeclaration {
 
     isPositioned(): boolean {
         return this.position !== POSITION.STATIC;
+    }
+
+    // Absolute and fixed descendants are placed in, and clipped by, such an element.
+    isFixedContainingBlock(): boolean {
+        return (
+            this.isTransformed() ||
+            this.filter !== null ||
+            this.backdropFilter !== null ||
+            this.contain !== CONTAIN.NONE ||
+            this.willChange === WILL_CHANGE.CONTAINING_BLOCK
+        );
     }
 
     isPositionedWithZIndex(): boolean {

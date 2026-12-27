@@ -106,11 +106,15 @@ describe('mask descriptors', () => {
         });
 
         it('paint-affecting hints force a stacking context', () => {
-            expect(willChange.parse(context, Parser.parseValues('transform'))).toBe(WILL_CHANGE.STACKING);
-            expect(willChange.parse(context, Parser.parseValues('opacity, filter'))).toBe(WILL_CHANGE.STACKING);
-            expect(willChange.parse(context, Parser.parseValues('scroll-position, transform'))).toBe(
+            expect(willChange.parse(context, Parser.parseValues('opacity'))).toBe(WILL_CHANGE.STACKING);
+            expect(willChange.parse(context, Parser.parseValues('scroll-position, z-index'))).toBe(
                 WILL_CHANGE.STACKING
             );
+        });
+
+        it('hints such as transform and filter also form a containing block', () => {
+            expect(willChange.parse(context, Parser.parseValues('transform'))).toBe(WILL_CHANGE.CONTAINING_BLOCK);
+            expect(willChange.parse(context, Parser.parseValues('opacity, filter'))).toBe(WILL_CHANGE.CONTAINING_BLOCK);
         });
 
         it('ignores custom identifiers instead of over-isolating', () => {

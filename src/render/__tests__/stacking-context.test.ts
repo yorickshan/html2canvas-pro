@@ -568,12 +568,38 @@ describe('getEffects', () => {
             leaf: { position: 'absolute' },
             root: { overflow: 'hidden', borderTopWidth: '2px' }
         });
-        // leaf absolute -> inFlow false; mid is static and has a parent -> else branch (no clip recompute);
+        // leaf absolute; mid is static, so it does not contain the leaf, and has a parent -> else branch (no clip recompute);
         // root has no parent -> recompute branch runs but produces no visible effect for CONTENT... actually
         // it re-adds the padding clip. The static mid contributes nothing.
         const effects = leafPaint.getEffects(EffectTarget.CONTENT, undefined);
         const clips = effects.filter((e) => e.type === 1);
         expect(clips).toHaveLength(1); // only from root recompute
+    });
+
+    const midClips = (position: string, mid: StyleOverrides) => {
+        const { leafPaint } = buildChain({ leaf: { position }, mid: { overflow: 'hidden', ...mid } });
+        return leafPaint.getEffects(EffectTarget.CONTENT, undefined).filter((e) => e.type === 1);
+    };
+
+    it.each<StyleOverrides>([
+        { position: 'relative' },
+        { position: 'absolute' },
+        { opacity: '0.5' },
+        { 'will-change': 'opacity' }
+    ])('%o does not clip a fixed leaf', (mid) => {
+        expect(midClips('fixed', mid)).toHaveLength(0);
+    });
+
+    it.each<StyleOverrides>([
+        { transform: 'matrix(1, 0, 0, 1, 5, 0)' },
+        { translate: '5px' },
+        { filter: 'blur(1px)' },
+        { backdropFilter: 'blur(1px)' },
+        { contain: 'paint' },
+        { 'will-change': 'transform' }
+    ])('%o clips an absolute and a fixed leaf', (mid) => {
+        expect(midClips('absolute', mid)).toHaveLength(1);
+        expect(midClips('fixed', mid)).toHaveLength(1);
     });
 
     it('positioned ancestor recomputes its own overflow clip for out-of-flow content', () => {
