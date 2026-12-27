@@ -229,7 +229,9 @@ const samples = [
         box(
             'background-image:linear-gradient(red,red);background-size:30px 15px;background-position:7px 3px;background-repeat:space'
         ),
-        { scale: 2 }
+        { scale: 2 },
+        // WebKit dithers a repeated solid gradient by one colour level
+        1
     ],
     [
         'background-space-one-tile',
