@@ -7,7 +7,7 @@ import { FLAG_INTEGER, TokenType } from '../../css/syntax/tokenizer';
 import { BACKGROUND_CLIP } from '../../css/property-descriptors/background-clip';
 import { BACKGROUND_ORIGIN } from '../../css/property-descriptors/background-origin';
 import { backgroundPosition } from '../../css/property-descriptors/background-position';
-import { BACKGROUND_REPEAT } from '../../css/property-descriptors/background-repeat';
+import { BACKGROUND_REPEAT, combineRepeat, REPEAT_STYLE } from '../../css/property-descriptors/background-repeat';
 import { backgroundSize, BackgroundSizeInfo } from '../../css/property-descriptors/background-size';
 import { LengthPercentage } from '../../css/types/length-percentage';
 import {
@@ -16,6 +16,7 @@ import {
     calculateBackgroundRendering,
     calculateBackgroundRepeatPath,
     calculateBackgroundSize,
+    calculateBackgroundTiling,
     getBackgroundValueForIndex,
     isAuto
 } from '../background';
@@ -329,6 +330,69 @@ describe('background rendering calculations', () => {
             expect(
                 calculateBackgroundRepeatPath(BACKGROUND_REPEAT.REPEAT, position, size, positioning, offsetPainting)
             ).toEqual([new Vector(10, 10), new Vector(110, 10), new Vector(110, 60), new Vector(10, 60)]);
+        });
+    });
+
+    describe('calculateBackgroundTiling', () => {
+        // A 40x20 image in an area of 100x50, positioned at 10px 5px
+        const tiling = (x: REPEAT_STYLE, y: REPEAT_STYLE, sizeLayer = 'auto') => {
+            const area = { width: 100, height: 50 };
+            const layer = parseSizeLayer(sizeLayer);
+            const size = calculateBackgroundSize(layer, [40, 20, 2], area);
+            return calculateBackgroundTiling(combineRepeat(x, y), size, layer, 2, [px(10), px(5)], area);
+        };
+
+        it.each([
+            ['repeat', REPEAT_STYLE.REPEAT, REPEAT_STYLE.REPEAT, BACKGROUND_REPEAT.REPEAT],
+            ['repeat-x', REPEAT_STYLE.REPEAT, REPEAT_STYLE.NO_REPEAT, BACKGROUND_REPEAT.REPEAT_X],
+            ['repeat-y', REPEAT_STYLE.NO_REPEAT, REPEAT_STYLE.REPEAT, BACKGROUND_REPEAT.REPEAT_Y],
+            ['no-repeat', REPEAT_STYLE.NO_REPEAT, REPEAT_STYLE.NO_REPEAT, BACKGROUND_REPEAT.NO_REPEAT]
+        ])('keeps the size and the position for %s', (_name, x, y, repeat) => {
+            expect(tiling(x, y)).toEqual({ repeat, size: [40, 20], position: [10, 5], gap: [0, 0] });
+        });
+
+        it('resizes the image until a whole number of tiles fits for round', () => {
+            // 100 / 40 rounds up to 3 tiles, 50 / 20 rounds up to 3 tiles
+            const { repeat, size, gap } = tiling(REPEAT_STYLE.ROUND, REPEAT_STYLE.ROUND);
+            expect(repeat).toBe(BACKGROUND_REPEAT.REPEAT);
+            expect(size[0]).toBeCloseTo(100 / 3);
+            expect(size[1]).toBeCloseTo(50 / 3);
+            expect(gap).toEqual([0, 0]);
+        });
+
+        it('shrinks an image that is larger than the area to one tile for round', () => {
+            expect(tiling(REPEAT_STYLE.ROUND, REPEAT_STYLE.ROUND, '400px 300px').size).toEqual([100, 50]);
+        });
+
+        it('keeps the proportions if only one dimension is round and the other is auto', () => {
+            expect(tiling(REPEAT_STYLE.ROUND, REPEAT_STYLE.NO_REPEAT, '45px').size).toEqual([50, 25]);
+            expect(tiling(REPEAT_STYLE.NO_REPEAT, REPEAT_STYLE.ROUND, 'auto 24px').size).toEqual([50, 25]);
+            expect(tiling(REPEAT_STYLE.ROUND, REPEAT_STYLE.NO_REPEAT, '45px 10px').size).toEqual([50, 10]);
+        });
+
+        it('spreads the tiles from edge to edge for space', () => {
+            expect(tiling(REPEAT_STYLE.SPACE, REPEAT_STYLE.SPACE)).toEqual({
+                repeat: BACKGROUND_REPEAT.REPEAT,
+                size: [40, 20],
+                position: [0, 0],
+                gap: [20, 10]
+            });
+        });
+
+        it('ignores the position for space if the tiles fit exactly', () => {
+            expect(tiling(REPEAT_STYLE.SPACE, REPEAT_STYLE.SPACE, '50px 25px')).toMatchObject({
+                position: [0, 0],
+                gap: [0, 0]
+            });
+        });
+
+        it('draws one tile at its position for space if two do not fit', () => {
+            expect(tiling(REPEAT_STYLE.SPACE, REPEAT_STYLE.SPACE, '60px 40px')).toEqual({
+                repeat: BACKGROUND_REPEAT.NO_REPEAT,
+                size: [60, 40],
+                position: [10, 5],
+                gap: [0, 0]
+            });
         });
     });
 

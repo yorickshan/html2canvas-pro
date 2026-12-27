@@ -9,7 +9,7 @@ import { Parser } from '../../syntax/parser';
 import { willChange, WILL_CHANGE } from '../will-change';
 import { contain, CONTAIN } from '../contain';
 // LIST descriptors take token arrays; VALUE descriptors take a single parsed component value.
-import { BACKGROUND_REPEAT } from '../background-repeat';
+import { BACKGROUND_REPEAT, backgroundRepeat, combineRepeat, REPEAT_STYLE } from '../background-repeat';
 import { CSSImageType } from '../../types/image';
 import { Context } from '../../../core/context';
 import { Html2CanvasConfig } from '../../../config';
@@ -97,6 +97,20 @@ describe('mask descriptors', () => {
 
         const repeat = maskRepeat.parse(context, Parser.parseValues('no-repeat'));
         expect(repeat).toEqual([BACKGROUND_REPEAT.NO_REPEAT]);
+    });
+
+    it.each([
+        ['repeat', BACKGROUND_REPEAT.REPEAT],
+        ['repeat-x', BACKGROUND_REPEAT.REPEAT_X],
+        ['repeat no-repeat', BACKGROUND_REPEAT.REPEAT_X],
+        ['repeat-y', BACKGROUND_REPEAT.REPEAT_Y],
+        ['no-repeat repeat', BACKGROUND_REPEAT.REPEAT_Y],
+        ['no-repeat no-repeat', BACKGROUND_REPEAT.NO_REPEAT],
+        ['round', combineRepeat(REPEAT_STYLE.ROUND, REPEAT_STYLE.ROUND)],
+        ['space no-repeat', combineRepeat(REPEAT_STYLE.SPACE, REPEAT_STYLE.NO_REPEAT)],
+        ['repeat round', combineRepeat(REPEAT_STYLE.REPEAT, REPEAT_STYLE.ROUND)]
+    ])('parses background-repeat: %s', (value, expected) => {
+        expect(backgroundRepeat.parse(context, Parser.parseValues(value))).toEqual([expected]);
     });
 
     describe('will-change', () => {

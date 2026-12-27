@@ -4,8 +4,18 @@ import { BACKGROUND_ORIGIN } from '../css/property-descriptors/background-origin
 import { ElementContainer } from '../dom/element-container';
 import { BACKGROUND_SIZE, BackgroundSizeInfo } from '../css/property-descriptors/background-size';
 import { Vector } from './vector';
-import { BACKGROUND_REPEAT } from '../css/property-descriptors/background-repeat';
-import { getAbsoluteValue, getAbsoluteValueForTuple, isLengthPercentage } from '../css/types/length-percentage';
+import {
+    BACKGROUND_REPEAT,
+    combineRepeat,
+    REPEAT_STYLE,
+    splitRepeat
+} from '../css/property-descriptors/background-repeat';
+import {
+    getAbsoluteValue,
+    getAbsoluteValueForTuple,
+    isLengthPercentage,
+    LengthPercentageTuple
+} from '../css/types/length-percentage';
 import { CSSValue, isIdentToken } from '../css/syntax/parser';
 import { contentBox, paddingBox } from './box-sizing';
 import { Path } from './path';
@@ -42,7 +52,7 @@ export const calculateBackgroundRendering = (
     container: ElementContainer,
     index: number,
     intrinsicSize: [number | null, number | null, number | null]
-): [Path[], number, number, number, number] => {
+): [Path[], number, number, number, number, BackgroundTiling] => {
     const backgroundPositioningArea = calculateBackgroundPositioningArea(
         getBackgroundValueForIndex(container.styles.backgroundOrigin, index),
         container
@@ -53,24 +63,25 @@ export const calculateBackgroundRendering = (
         container
     );
 
-    const backgroundImageSize = calculateBackgroundSize(
-        getBackgroundValueForIndex(container.styles.backgroundSize, index),
-        intrinsicSize,
+    const backgroundSize = getBackgroundValueForIndex(container.styles.backgroundSize, index);
+    const tiling = calculateBackgroundTiling(
+        getBackgroundValueForIndex(container.styles.backgroundRepeat, index),
+        calculateBackgroundSize(backgroundSize, intrinsicSize, backgroundPositioningArea),
+        backgroundSize,
+        intrinsicSize[2],
+        getBackgroundValueForIndex(container.styles.backgroundPosition, index),
         backgroundPositioningArea
     );
 
-    const [sizeWidth, sizeHeight] = backgroundImageSize;
-
-    const position = getAbsoluteValueForTuple(
-        getBackgroundValueForIndex(container.styles.backgroundPosition, index),
-        backgroundPositioningArea.width - sizeWidth,
-        backgroundPositioningArea.height - sizeHeight
-    );
+    const {
+        size: [sizeWidth, sizeHeight],
+        position
+    } = tiling;
 
     const path = calculateBackgroundRepeatPath(
-        getBackgroundValueForIndex(container.styles.backgroundRepeat, index),
+        tiling.repeat,
         position,
-        backgroundImageSize,
+        tiling.size,
         backgroundPositioningArea,
         backgroundPaintingArea
     );
@@ -78,7 +89,75 @@ export const calculateBackgroundRendering = (
     const offsetX = Math.round(backgroundPositioningArea.left + position[0]);
     const offsetY = Math.round(backgroundPositioningArea.top + position[1]);
 
-    return [path, offsetX, offsetY, sizeWidth, sizeHeight];
+    return [path, offsetX, offsetY, sizeWidth, sizeHeight, tiling];
+};
+
+/** The second value can be left out, as in `50px` or `cover` */
+const isAutoAxis = (size: BackgroundSizeInfo[], axis: 0 | 1): boolean => {
+    const value = size[axis];
+    if (value) return isAuto(value);
+    const first = size[0];
+    return (
+        !first ||
+        !isIdentToken(first) ||
+        (first.value !== BACKGROUND_SIZE.COVER && first.value !== BACKGROUND_SIZE.CONTAIN)
+    );
+};
+
+export interface BackgroundTiling {
+    /** Without `space` and `round`, which are in the size and the gap */
+    repeat: BACKGROUND_REPEAT;
+    size: [number, number];
+    /** Where the first tile starts in the positioning area */
+    position: [number, number];
+    /** Transparent space between two tiles */
+    gap: [number, number];
+}
+
+/** https://www.w3.org/TR/css-backgrounds-3/#the-background-repeat */
+export const calculateBackgroundTiling = (
+    repeat: BACKGROUND_REPEAT,
+    size: [number, number],
+    backgroundSize: BackgroundSizeInfo[],
+    intrinsicProportion: number | null,
+    backgroundPosition: LengthPercentageTuple,
+    { width, height }: Pick<Bounds, 'width' | 'height'>
+): BackgroundTiling => {
+    const area = [width, height] as const;
+    const original = splitRepeat(repeat);
+    const styles = splitRepeat(repeat);
+    const tile: [number, number] = [...size];
+    const gap: [number, number] = [0, 0];
+    if (!(size[0] > 0 && size[1] > 0)) return { repeat, size: tile, position: [0, 0], gap };
+
+    for (const axis of [0, 1] as const) {
+        if (styles[axis] !== REPEAT_STYLE.ROUND) continue;
+        // Resize the image, so that a whole number of tiles fits
+        tile[axis] = area[axis] / Math.max(1, Math.round(area[axis] / size[axis]));
+        styles[axis] = REPEAT_STYLE.REPEAT;
+        const other = axis === 0 ? 1 : 0;
+        // Keep the proportions if the other dimension is `auto`
+        if (intrinsicProportion && original[other] !== REPEAT_STYLE.ROUND && isAutoAxis(backgroundSize, other)) {
+            tile[other] = axis === 0 ? tile[0] / intrinsicProportion : tile[1] * intrinsicProportion;
+        }
+    }
+
+    const position = getAbsoluteValueForTuple(backgroundPosition, width - tile[0], height - tile[1]);
+
+    for (const axis of [0, 1] as const) {
+        if (styles[axis] !== REPEAT_STYLE.SPACE) continue;
+        // Allow for rounding errors in sizes such as calc(100% / 3)
+        const count = Math.floor(area[axis] / tile[axis] + 1e-4);
+        if (count > 1) {
+            gap[axis] = Math.max(0, (area[axis] - count * tile[axis]) / (count - 1));
+            position[axis] = 0;
+            styles[axis] = REPEAT_STYLE.REPEAT;
+        } else {
+            styles[axis] = REPEAT_STYLE.NO_REPEAT;
+        }
+    }
+
+    return { repeat: combineRepeat(...styles), size: tile, position, gap };
 };
 
 export const isAuto = (token: CSSValue): boolean => isIdentToken(token) && token.value === BACKGROUND_SIZE.AUTO;

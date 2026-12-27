@@ -223,6 +223,27 @@ const samples = [
         ),
         {}
     ],
+    ['background-space', box(`background-image:${tileURL};background-size:28px 16px;background-repeat:space`), {}],
+    [
+        'background-space-gradient',
+        box(
+            'background-image:linear-gradient(red,red);background-size:30px 15px;background-position:7px 3px;background-repeat:space'
+        ),
+        { scale: 2 }
+    ],
+    [
+        'background-space-one-tile',
+        box(
+            `background-image:${tileURL};background-size:60px 15px;background-position:100% 0;background-repeat:space no-repeat`
+        ),
+        {}
+    ],
+    ['background-round', box(`background-image:${tileURL};background-size:28px;background-repeat:round no-repeat`), {}],
+    [
+        'mask-space',
+        box('background:blue;mask-image:linear-gradient(black,black);mask-size:30px 15px;mask-repeat:space'),
+        {}
+    ],
     [
         'mask-position',
         box(

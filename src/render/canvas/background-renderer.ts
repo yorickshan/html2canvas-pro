@@ -197,14 +197,14 @@ export class BackgroundRenderer {
             const imageWidth = isNaN(image.width) || image.width === 0 ? 1 : image.width;
             const imageHeight = isNaN(image.height) || image.height === 0 ? 1 : image.height;
             const density = backgroundImage.resolution ?? 1;
-            const [path, x, y, width, height] = calculateBackgroundRendering(container, index, [
+            const [path, x, y, width, height, { repeat, gap }] = calculateBackgroundRendering(container, index, [
                 imageWidth / density,
                 imageHeight / density,
                 imageWidth / imageHeight
             ]);
 
             if (!hasTileSize(width, height)) return;
-            const mode = repeatMode(getBackgroundValueForIndex(container.styles.backgroundRepeat, index));
+            const mode = repeatMode(repeat);
             const rendering = container.styles.imageRendering;
             if (mode === 'no-repeat') {
                 // The enclosing background clip is already in place. Draw
@@ -228,16 +228,21 @@ export class BackgroundRenderer {
                     this.configureSmoothing(tile, rendering);
                     tile.drawImage(image, 0, 0, imageWidth, imageHeight, 0, 0, width, height);
                 },
-                imageTileScale(this.scale, width, height, imageWidth, imageHeight)
+                imageTileScale(this.scale, width, height, imageWidth, imageHeight),
+                gap
             );
             if (pattern) this.renderRepeat(path, pattern, x, y);
         }
     }
 
     private renderGradient(container: ElementContainer, image: CSSGradientImage, index: number): void {
-        const [path, left, top, width, height] = calculateBackgroundRendering(container, index, [null, null, null]);
+        const [path, left, top, width, height, { repeat, gap }] = calculateBackgroundRendering(container, index, [
+            null,
+            null,
+            null
+        ]);
         if (!hasTileSize(width, height)) return;
-        const repeat = getBackgroundValueForIndex(container.styles.backgroundRepeat, index);
+        const hasGap = gap[0] > 0 || gap[1] > 0;
         const tiled =
             repeat !== BACKGROUND_REPEAT.NO_REPEAT &&
             (width < container.bounds.width ||
@@ -248,7 +253,7 @@ export class BackgroundRenderer {
         // Reuse common linear gradients and tiles. A full-size radial,
         // repeating or conic gradient can be drawn directly at output scale.
         if (
-            isSolidGradient(image) ||
+            (!hasGap && isSolidGradient(image)) ||
             (!tiled &&
                 (image.type !== CSSImageType.LINEAR_GRADIENT ||
                     width * height * this.scale * this.scale > MAX_CACHED_TILE_PIXELS))
@@ -258,8 +263,15 @@ export class BackgroundRenderer {
             return;
         }
 
-        const pattern = this.backgroundPattern(container.bounds, width, height, 'repeat', image, (ctx) =>
-            paintGradient(ctx, image, { left: 0, top: 0, width, height })
+        const pattern = this.backgroundPattern(
+            container.bounds,
+            width,
+            height,
+            'repeat',
+            image,
+            (ctx) => paintGradient(ctx, image, { left: 0, top: 0, width, height }),
+            undefined,
+            gap
         );
         if (pattern) this.renderRepeat(path, pattern, left, top);
     }
@@ -271,13 +283,14 @@ export class BackgroundRenderer {
         mode: string,
         source: string | CSSGradientImage,
         paint: (tile: CanvasRenderingContext2D) => void,
-        pixelRatio = Math.max(1, this.scale)
+        pixelRatio = Math.max(1, this.scale),
+        [gapX, gapY]: [number, number] = [0, 0]
     ): CanvasPattern | undefined {
         // A tile spanning the entire axis only needs one resampling pass.
         // Paint at its CSS size into a pixel-aligned bitmap. Smaller tiles
         // retain their fractional period so the error cannot accumulate.
-        const w = width >= 1 && width >= bounds.width ? Math.round(width * pixelRatio) / pixelRatio : width;
-        const h = height >= 1 && height >= bounds.height ? Math.round(height * pixelRatio) / pixelRatio : height;
+        const w = width >= 1 && width >= bounds.width ? Math.round(width * pixelRatio) / pixelRatio : width + gapX;
+        const h = height >= 1 && height >= bounds.height ? Math.round(height * pixelRatio) / pixelRatio : height + gapY;
         if (w * h * pixelRatio * pixelRatio > MAX_CACHED_TILE_PIXELS) {
             return createTilePattern(this.ctx, this.canvas.ownerDocument, w, h, mode, paint, pixelRatio);
         }

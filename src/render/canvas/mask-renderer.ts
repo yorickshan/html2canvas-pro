@@ -15,12 +15,12 @@
  */
 
 import { CSSImageType, CSSURLImage, ICSSImage, isGradient } from '../../css/types/image';
-import { getAbsoluteValueForTuple, LengthPercentageTuple, ZERO_LENGTH } from '../../css/types/length-percentage';
+import { LengthPercentageTuple, ZERO_LENGTH } from '../../css/types/length-percentage';
 import { BACKGROUND_REPEAT } from '../../css/property-descriptors/background-repeat';
 import { BackgroundSizeInfo } from '../../css/property-descriptors/background-size';
 import { at } from '../../core/util';
 import { paintGradient } from './gradient-rasterizer';
-import { calculateBackgroundSize, getBackgroundValueForIndex } from '../background';
+import { calculateBackgroundSize, calculateBackgroundTiling, getBackgroundValueForIndex } from '../background';
 import { createTilePattern, hasTileSize, imageTileScale, repeatMode } from './tile-pattern';
 
 /**
@@ -64,7 +64,7 @@ export const paintMaskLayers = async (
         const naturalHeight = (image as HTMLImageElement | undefined)?.naturalHeight || image?.height || area.height;
         const density = image ? ((layer as CSSURLImage).resolution ?? 1) : 1;
         const size = valueForIndex(styles.maskSize, i);
-        const [width, height] = size?.length
+        const imageSize: [number, number] = size?.length
             ? calculateBackgroundSize(
                   size,
                   image
@@ -73,16 +73,23 @@ export const paintMaskLayers = async (
                   area
               )
             : [naturalWidth / density, naturalHeight / density];
+        const {
+            repeat,
+            size: [width, height],
+            position: [x, y],
+            gap: [gapX, gapY]
+        } = calculateBackgroundTiling(
+            valueForIndex(styles.maskRepeat, i) ?? BACKGROUND_REPEAT.REPEAT,
+            imageSize,
+            size ?? [],
+            image ? naturalWidth / naturalHeight : null,
+            valueForIndex(styles.maskPosition, i) ?? [ZERO_LENGTH],
+            area
+        );
         if (!hasTileSize(width, height)) continue;
 
-        const [x, y] = getAbsoluteValueForTuple(
-            valueForIndex(styles.maskPosition, i) ?? [ZERO_LENGTH],
-            area.width - width,
-            area.height - height
-        );
         const left = area.left + x;
         const top = area.top + y;
-        const repeat = valueForIndex(styles.maskRepeat, i) ?? BACKGROUND_REPEAT.REPEAT;
         const single =
             repeat === BACKGROUND_REPEAT.NO_REPEAT ||
             (x <= 0 && y <= 0 && x + width >= area.width && y + height >= area.height);
@@ -107,7 +114,7 @@ export const paintMaskLayers = async (
         // Explicit drawImage loops can require millions of calls in this case.
         const mode = repeatMode(repeat);
         let pattern: CanvasPattern | null | undefined;
-        if (image && width === naturalWidth && height === naturalHeight) {
+        if (image && width === naturalWidth && height === naturalHeight && !gapX && !gapY) {
             pattern = ctx.createPattern(image, mode);
         } else {
             // Resample before repeating. Scaling a repeat-x/y pattern directly
@@ -116,8 +123,8 @@ export const paintMaskLayers = async (
             pattern = createTilePattern(
                 ctx,
                 ctx.canvas.ownerDocument,
-                width,
-                height,
+                width + gapX,
+                height + gapY,
                 mode,
                 (tile) => {
                     if (image) tile.drawImage(image, 0, 0, width, height);
