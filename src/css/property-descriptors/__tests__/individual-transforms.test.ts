@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { translate, TranslateValue } from '../translate';
 import { scale, ScaleValue } from '../scale';
 import { Parser } from '../../syntax/parser';
-import { ZERO_LENGTH } from '../../types/length-percentage';
+import { getAbsoluteValue, ZERO_LENGTH } from '../../types/length-percentage';
 
 const parseTranslate = (value: string): TranslateValue => translate.parse({} as never, Parser.parseValues(value));
 
@@ -30,6 +30,16 @@ describe('translate descriptor (CSS Transforms L2)', () => {
         const value = parseTranslate('50% 25%');
         expect(value![0]).toMatchObject({ number: 50 });
         expect(value![1]).toMatchObject({ number: 25 });
+    });
+
+    it('parses calc() on either axis', () => {
+        const value = parseTranslate('10px calc(50% - 10px)');
+        expect(value![0]).toMatchObject({ number: 10, unit: 'px' });
+        expect(getAbsoluteValue(value![1], 80)).toBe(30);
+    });
+
+    it('drops the whole value when one axis cannot be resolved', () => {
+        expect(parseTranslate('10px min(50%, 10px)')).toBeNull();
     });
 });
 

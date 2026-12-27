@@ -278,7 +278,7 @@ export const buildClipPathEffect = (clipPath: ClipPathValue, bounds: Bounds): Cl
                 // Calling clip() with an empty path (zero points) is intentional:
                 // it clips the entire region to nothing, which is the correct
                 // behaviour for a degenerate polygon() per the CSS spec.
-                ctx.clip();
+                ctx.clip(clipPath.fillRule);
             });
         }
 
@@ -292,7 +292,7 @@ export const buildClipPathEffect = (clipPath: ClipPathValue, bounds: Bounds): Cl
             // When the element also has a CSS transform, that transform was already applied
             // by a preceding TransformEffect, so the path coordinates end up correctly in
             // the element's transformed local space — matching browser behaviour.
-            const { d } = clipPath;
+            const { d, fillRule } = clipPath;
             let cachedPath: Path2D | null = null;
             return new ClipPathEffect((ctx) => {
                 try {
@@ -301,7 +301,7 @@ export const buildClipPathEffect = (clipPath: ClipPathValue, bounds: Bounds): Cl
                     }
                     const savedTransform = ctx.getTransform();
                     ctx.translate(bLeft, bTop);
-                    ctx.clip(cachedPath);
+                    ctx.clip(cachedPath, fillRule);
                     ctx.setTransform(savedTransform);
                 } catch (_e) {
                     // Path2D or getTransform/setTransform not supported in this environment.

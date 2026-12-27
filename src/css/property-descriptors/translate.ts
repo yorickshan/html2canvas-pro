@@ -1,7 +1,7 @@
 import { IPropertyListDescriptor, PropertyDescriptorParsingType } from '../property-descriptor';
 import { at } from '../../core/util';
-import { CSSValue } from '../syntax/parser';
-import { isLengthPercentage, LengthPercentage, ZERO_LENGTH } from '../types/length-percentage';
+import { CSSValue, nonWhiteSpace } from '../syntax/parser';
+import { LengthPercentage, parseOptionalCalcOrLength, ZERO_LENGTH } from '../types/length-percentage';
 import { Context } from '../../core/context';
 
 /**
@@ -19,10 +19,12 @@ export const translate: IPropertyListDescriptor<TranslateValue> = {
     type: PropertyDescriptorParsingType.LIST,
     parse: (_context: Context, tokens: CSSValue[]): TranslateValue => {
         const values: LengthPercentage[] = [];
-        for (const token of tokens) {
-            if (isLengthPercentage(token)) {
-                values.push(token);
+        for (const token of tokens.filter(nonWhiteSpace)) {
+            const length = parseOptionalCalcOrLength(token);
+            if (!length) {
+                return null;
             }
+            values.push(length);
         }
         if (values.length === 0) {
             return null;

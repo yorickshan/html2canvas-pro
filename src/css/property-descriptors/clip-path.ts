@@ -68,6 +68,7 @@ export interface EllipseClipPath {
  */
 export interface PolygonClipPath {
     type: CLIP_PATH_TYPE.POLYGON;
+    fillRule: CanvasFillRule;
     points: [LengthPercentage, LengthPercentage][];
 }
 
@@ -77,6 +78,7 @@ export interface PolygonClipPath {
  */
 export interface PathClipPath {
     type: CLIP_PATH_TYPE.PATH;
+    fillRule: CanvasFillRule;
     d: string;
 }
 
@@ -174,21 +176,24 @@ const parseEllipse = (values: CSSValue[]): EllipseClipPath => {
     };
 };
 
+/** A leading `evenodd` or `nonzero` keyword, nonzero by default. */
+const parseFillRule = (values: CSSValue[]): CanvasFillRule =>
+    values.some((token) => isIdentWithValue(token, 'evenodd')) ? 'evenodd' : 'nonzero';
+
 /**
  * polygon( [ <fill-rule>, ]? [ <length-percentage> <length-percentage> ]# )
  * Each comma-separated group defines one vertex (x y).
- * A leading fill-rule keyword (nonzero/evenodd) is skipped.
  */
 const parsePolygon = (values: CSSValue[]): PolygonClipPath => {
     const args = parseFunctionArgs(values);
     const points: [LengthPercentage, LengthPercentage][] = [];
     for (const arg of args) {
-        if (arg.length === 1 && arg[0] && isIdentToken(arg[0])) continue; // skip fill-rule
+        if (arg.length === 1 && arg[0] && isIdentToken(arg[0])) continue; // fill-rule
         const x = arg[0] && parseOptionalCalcOrLength(arg[0]);
         const y = arg[1] && parseOptionalCalcOrLength(arg[1]);
         if (x && y) points.push([x, y]);
     }
-    return { type: CLIP_PATH_TYPE.POLYGON, points };
+    return { type: CLIP_PATH_TYPE.POLYGON, fillRule: parseFillRule(values), points };
 };
 
 /**
@@ -198,7 +203,7 @@ const parsePolygon = (values: CSSValue[]): PolygonClipPath => {
 const parsePath = (values: CSSValue[]): PathClipPath | NoneClipPath => {
     const stringToken = values.find((t) => t.type === TokenType.STRING_TOKEN) as StringValueToken | undefined;
     if (!stringToken) return NONE;
-    return { type: CLIP_PATH_TYPE.PATH, d: stringToken.value };
+    return { type: CLIP_PATH_TYPE.PATH, fillRule: parseFillRule(values), d: stringToken.value };
 };
 
 /**
