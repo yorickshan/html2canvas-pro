@@ -1,3 +1,28 @@
+## [2.8.0](https://github.com/yorickshan/html2canvas-pro/compare/v2.7.1...v2.8.0) (2026-12-29)
+
+### ⚠ BREAKING CHANGES
+
+* **render:** The minimum supported browsers are Chrome 120, Edge 120,
+  Firefox 125 and Safari 17.0. The public capture API is unchanged.
+
+### Bug Fixes
+
+* **css:** apply the fill rule of clip-path polygon() and path() ([de08109](https://github.com/yorickshan/html2canvas-pro/commit/de0810931465fe7993b2c45ea9a433e85d174208))
+* **css:** support calc() in border-radius and translate ([37853f1](https://github.com/yorickshan/html2canvas-pro/commit/37853f1c15904bcf252cf5b992e7b1a8f32ae558))
+* **render:** draw outlines with a negative outline-offset inside the box ([84e8c72](https://github.com/yorickshan/html2canvas-pro/commit/84e8c725d20ce8b4632d7ea75875049eb3e461dc))
+* **render:** match Core Graphics gradient and mask coverage ([d5102ad](https://github.com/yorickshan/html2canvas-pro/commit/d5102ad054dc97970fd9c3c4320da1f2c316bf4d))
+* **render:** match Gecko text coverage and ligature emphasis ([b807ae6](https://github.com/yorickshan/html2canvas-pro/commit/b807ae6e6d3b9a16d1259236fba85706fadb3897))
+* **render:** paint scalable WebKit controls and inline SVG widget marks ([c080547](https://github.com/yorickshan/html2canvas-pro/commit/c080547530b0775bd1f9a2472231bbc17e51e4fc))
+* **render:** stop ancestor text decorations at ruby annotations ([7d7e25a](https://github.com/yorickshan/html2canvas-pro/commit/7d7e25ae4804f6928995000581b4bdf3a781ce61)), references [#280](https://github.com/yorickshan/html2canvas-pro/issues/280)
+
+### Performance Improvements
+
+* shrink standalone bundles and bound WebKit shadow clipping ([fe9f466](https://github.com/yorickshan/html2canvas-pro/commit/fe9f466a606368affd091381ed77b925795de90c))
+
+### Code Refactoring
+
+* **render:** streamline DOM capture and canvas compositing ([6611b8f](https://github.com/yorickshan/html2canvas-pro/commit/6611b8f564259af6a90042ae5055d2d09c05ec6e))
+
 ## [2.7.1](https://github.com/yorickshan/html2canvas-pro/compare/v2.7.0...v2.7.1) (2026-12-25)
 
 ### Bug Fixes
