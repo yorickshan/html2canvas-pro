@@ -47,6 +47,7 @@ import { at } from '../../core/util';
 import { isBlink, paintModel } from '../../core/paint-model';
 import { asAlphaGradient, luminanceToAlpha, paintLuminanceLayer } from './mask-luminance';
 import { isSolidGradient, paintGradient, resolveGradientTile } from './gradient-rasterizer';
+import { webKitGradientPattern, type MaskPatterns } from './webkit-gradient';
 import {
     calculateBackgroundPaintingArea,
     calculateTileLayout,
@@ -120,6 +121,7 @@ interface MaskResources {
     context: Context;
     options: { signal?: AbortSignal; imageTimeout?: number };
     svgImages: SvgImageCache;
+    tiles?: MaskPatterns;
 }
 
 interface MaskGroup {
@@ -188,7 +190,10 @@ export const paintMaskLayers = async (
                 : undefined;
         if (svg && needsSvgTile(svg, valueForIndex(styles.maskSize, i), scale))
             await prepareSvgTile(svg, resources?.options.signal);
-        const layout = layoutMaskLayer(layer, image, group, i, density, svg);
+        const op = i < group.bottom && styles.maskComposite ? valueForIndex(styles.maskComposite, i) : undefined;
+        const previous = ctx.globalCompositeOperation;
+        const operation = op && op !== 'source-over' ? op : previous;
+        const layout = layoutMaskLayer(layer, image, group, i, density, operation, svg);
         if (!layout) continue;
         // Decode before installing the operator or clip. Aborting the
         // request must leave the caller's drawing state untouched.
@@ -210,17 +215,36 @@ export const paintMaskLayers = async (
             );
             throwIfAborted(options.signal);
         }
-        const op = i < group.bottom && styles.maskComposite ? valueForIndex(styles.maskComposite, i) : undefined;
-        if (!op || op === 'source-over') {
-            paintMaskLayer(ctx, layer, image, group, layout, i);
-        } else {
-            const previous = ctx.globalCompositeOperation;
-            ctx.globalCompositeOperation = op;
-            try {
-                paintMaskLayer(ctx, layer, image, group, layout, i);
-            } finally {
-                ctx.globalCompositeOperation = previous;
+        let pattern: CanvasPattern | undefined;
+        if (
+            resources &&
+            !image &&
+            !layout.single &&
+            !layout.tile.gapX &&
+            !layout.tile.gapY &&
+            layout.rect.width === layout.tile.width &&
+            layout.rect.height === layout.tile.height &&
+            !layout.luminance
+        ) {
+            const pending = webKitGradientPattern(
+                ctx,
+                resources.context,
+                resources.options,
+                layer,
+                layout.tile,
+                scale,
+                resources.tiles
+            );
+            if (pending) {
+                pattern = await pending;
+                throwIfAborted(resources.options.signal);
             }
+        }
+        if (operation !== previous) ctx.globalCompositeOperation = operation;
+        try {
+            paintMaskLayer(ctx, layer, image, group, layout, i, pattern);
+        } finally {
+            if (operation !== previous) ctx.globalCompositeOperation = previous;
         }
     }
 };
@@ -270,6 +294,7 @@ function layoutMaskLayer(
     { styles, ink, scale, paint }: MaskGroup,
     i: number,
     density: number,
+    op: GlobalCompositeOperation,
     svg?: SvgImage
 ) {
     const origin = styles.maskOrigin && valueForIndex(styles.maskOrigin, i);
@@ -309,20 +334,6 @@ function layoutMaskLayer(
         emptySvgViewport(image, (layer as CSSURLImage).url, density, tile.emptyViewport)
     )
         return;
-    return { model, clipBox, area, region, tile, svg };
-}
-
-type MaskLayout = NonNullable<ReturnType<typeof layoutMaskLayer>>;
-
-function paintMaskLayer(
-    ctx: CanvasRenderingContext2D,
-    layer: ICSSImage,
-    image: MaskImageSource | undefined,
-    { styles, scale, paint, bottom }: MaskGroup,
-    { model, clipBox, area, region, tile, svg }: MaskLayout,
-    i: number
-): void {
-    const op = ctx.globalCompositeOperation;
     const { repeat } = tile;
     const grid = paint?.container.blinkGrid ?? 1;
     const [x, y] = tileOrigin(area, tile, scale, 'mask', grid, layer);
@@ -335,6 +346,23 @@ function paintMaskLayer(
             top <= region.top &&
             left + width >= region.left + region.width &&
             top + height >= region.top + region.height);
+    const luminance = styles.maskMode && valueForIndex(styles.maskMode, i);
+    return { model, clipBox, area, region, tile, svg, source, rect, single, luminance };
+}
+
+type MaskLayout = NonNullable<ReturnType<typeof layoutMaskLayer>>;
+
+function paintMaskLayer(
+    ctx: CanvasRenderingContext2D,
+    layer: ICSSImage,
+    image: MaskImageSource | undefined,
+    { scale, paint, bottom }: MaskGroup,
+    { model, clipBox, region, tile, svg, source, rect, single, luminance }: MaskLayout,
+    i: number,
+    pattern?: CanvasPattern
+): void {
+    const op = ctx.globalCompositeOperation;
+    const { left, top, width, height } = rect;
     const overflows =
         single &&
         (left < region.left ||
@@ -367,14 +395,13 @@ function paintMaskLayer(
             ctx.rect(left, top, width, height);
             ctx.clip();
         }
-        const luminance = styles.maskMode && valueForIndex(styles.maskMode, i);
         // A luminance mask may be rasterized into a separate image even
         // when its bounds fit. Only use direct painting for an alpha mask.
         if (isGradient(layer)) layer = resolveGradientTile(layer, rect, single && !overflows && !luminance);
         const converted = luminance && isGradient(layer) ? asAlphaGradient(layer) : undefined;
         const sourceLayer = converted ?? layer;
         const draw = (target: CanvasRenderingContext2D) => {
-            if (!single) paintRepeatedMask(target, sourceLayer, image, region, rect, tile, scale, !!svg);
+            if (!single) paintRepeatedMask(target, sourceLayer, image, region, rect, tile, scale, !!svg, pattern);
             else if (image) target.drawImage(image, left, top, width, height);
             else if (isGradient(sourceLayer)) paintMaskGradient(target, sourceLayer, source, rect);
         };
@@ -476,7 +503,8 @@ function paintRepeatedMask(
     rect: MaskArea,
     { repeat, gapX, gapY }: TileLayout,
     scale: number,
-    vector: boolean
+    vector: boolean,
+    pattern?: CanvasPattern | null
 ) {
     const { left, top, width, height } = rect;
     const naturalWidth = (image as HTMLImageElement | undefined)?.naturalWidth || image?.width;
@@ -491,7 +519,6 @@ function paintRepeatedMask(
     // An SVG's natural dimensions are CSS pixels. Rasterize a repeated
     // vector at the output scale, subject to the usual tile budget.
     const sampleAtScale = spaced || ((vector || repeat !== BACKGROUND_REPEAT.REPEAT) && scale > 1);
-    let pattern: CanvasPattern | null | undefined;
     if (image && vector && !spaced && scale > 1 && repeat !== BACKGROUND_REPEAT.REPEAT && isBlink()) {
         pattern = borderedMaskPattern(ctx, image, area, rect, repeat, scale);
     }

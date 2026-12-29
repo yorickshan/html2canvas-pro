@@ -1181,6 +1181,22 @@ gapless axis of an orthogonal linear gradient made of flat, opaque or
 transparent bands. Continuous ramps, partial alpha and fractional periods
 keep their original phase to preserve filtering and dithering.
 
+Some Core Graphics canvases turn opaque gradient pixels into alpha 254.
+A lazy probe checks the interior of a hard stop. On affected backends,
+compositing several masks with a linear gradient uses a software mask
+surface. The output canvas keeps its original settings.
+
+For a small, axis-aligned two-colour hard stop, WebKit can dither a
+repeated CSS tile differently from a Canvas gradient. Spaced backgrounds
+and repeated alpha masks can use one native CSS tile at integer scales.
+The private SVG contains only resolved numbers and fixed keywords. The
+renderer checks an opaque point on its scratch canvas before copying any
+pixels to the destination. Blocked images, blank tiles and inaccessible
+pixels fall back to Canvas. Cancellation still stops the capture.
+Masked groups can share up to four finished patterns per capture, each
+at most 65,536 device pixels. The cache keys include both the output
+scale and the repeat axes. Completion, cancellation and errors clear it.
+
 At automatic size, a non-repeating WebKit axis can land wholly between
 device pixel centres. For ordinary repeats and single images, WebKit
 resolves definite lengths on the layout grid before applying an aspect
@@ -1575,7 +1591,12 @@ pixels. Ranges with expanded fallback metrics keep their own origins.
 
 Decorations propagate through in-flow descendants. The parser links each
 run to the declaring styles, stopping at atomic inline and out-of-flow
-boundaries. `text/text-decoration-renderer.ts` uses the declaring font for
+boundaries. Ruby base text keeps its ancestor's decorations. The
+annotation starts a separate chain, so a line declared on `rt` can
+still reach its own descendants. Chrome 120 and WebKit 17 can report
+a direct `rt` as a block. The parser recognizes this case while keeping
+ordinary flex and grid items in the normal flow.
+`text/text-decoration-renderer.ts` uses the declaring font for
 offsets and thickness. It paints underlines and overlines behind glyphs,
 then strikes over them. The surface planner includes decoration outsets
 and shadows. Canvas omits the font's underline and strikeout tables.
@@ -2066,7 +2087,7 @@ capture's resource cache.
 | `canvas-renderer.ts`, `content-renderer.ts`, `replaced-image.ts` | Canvas pass, content dispatch and replaced elements |
 | `select.ts`, `list-marker.ts` | Select controls and list markers |
 | `text-renderer.ts`, `text-clip-renderer.ts`, `text/zoom.ts` | Text runs, glyph masks and zoomed fonts |
-| `background-renderer.ts`, `gradient-rasterizer.ts`, `tile-pattern.ts` | Background layers, gradients and tiling |
+| `background-renderer.ts`, `gradient-rasterizer.ts`, `webkit-gradient.ts`, `tile-pattern.ts` | Background layers, gradients and tiling |
 | `border-renderer.ts`, `border-image-renderer.ts` | Borders and nine-slice images |
 | `filter-surface.ts`, `mask-renderer.ts`, `mask-luminance.ts`, `box-shadow-painter.ts` | Surface effects, mask composition and shadows |
 | `surface-budget.ts` | Per-capture pixel budget, reusable samples and canvas release |

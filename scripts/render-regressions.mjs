@@ -496,6 +496,13 @@ const maskGeometry = [
     ['mask-geo-content', maskBox(`mask:${blackMask} content-box`), {}],
     ['mask-geo-url', maskBox(`mask:${tileURL} right bottom/32px 8px no-repeat content-box`), {}],
     ['mask-geo-repeat', maskBox(`mask-image:${leftMask};mask-origin:content-box;mask-clip:padding-box`), {}],
+    // Sibling groups can share a raster, but each mask owns its phase.
+    [
+        'mask-geo-shared-tiles',
+        box(`height:20px;background:blue;mask:${leftMask} 5px 0/20px 20px repeat-x`) +
+            box(`height:20px;background:red;mask:${leftMask} -3px 0/20px 20px repeat-x`),
+        {}
+    ],
     ['mask-geo-gradient', maskBox(`mask-image:${leftMask};mask-origin:padding-box;mask-clip:content-box`), {}],
     ['mask-geo-fill', maskBox(`mask-image:${blackMask};mask-clip:fill-box`), {}],
     ['mask-geo-fill-origin', maskBox(`mask-image:${leftMask};mask-origin:fill-box;mask-repeat:no-repeat`), {}],

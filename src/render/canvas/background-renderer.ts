@@ -77,6 +77,7 @@ import {
     tileEdge
 } from './tile-pattern';
 import { drawAnchoredImage, drawResampledImage, resizeGeckoImage } from './replaced-image';
+import { webKitGradientPattern } from './webkit-gradient';
 
 const isURLImage = (image: ICSSImage | undefined): image is CSSURLImage => image?.type === CSSImageType.URL;
 
@@ -451,7 +452,9 @@ export class BackgroundRenderer {
                         isGradient(image) &&
                         (!isWebKit() || this.canvas.width >= 16384 || this.canvas.height >= 16384)
                     ) {
-                        return this.renderGradient(container, image, 0, curves);
+                        const painting = this.renderGradient(container, image, 0, curves);
+                        if (painting) await painting;
+                        return;
                     }
                 }
                 // Filling a solid rounded path already covers the edge once.
@@ -472,7 +475,11 @@ export class BackgroundRenderer {
                     this.patternCache.size >= PATTERN_CACHE_MAX
                 ) {
                     const image = at(backgroundImage, 0);
-                    if (isGradient(image)) return this.renderGradient(container, image, 0, curves);
+                    if (isGradient(image)) {
+                        const painting = this.renderGradient(container, image, 0, curves);
+                        if (painting) await painting;
+                        return;
+                    }
                 }
                 await this.renderBackgroundImage(container, separateClips ? curves : undefined, blend, paintText);
             }
@@ -528,7 +535,7 @@ export class BackgroundRenderer {
         if (isURLImage(image)) {
             return this.renderBackgroundURLImage(container, image, index);
         } else if (isGradient(image)) {
-            this.renderGradient(container, image, index);
+            return this.renderGradient(container, image, index);
         }
     }
 
@@ -991,7 +998,7 @@ export class BackgroundRenderer {
         image: CSSGradientImage,
         index: number,
         curves?: BoundCurves
-    ): void {
+    ): void | Promise<void> {
         const rounded = curves?.rounded;
         const layout = calculateBackgroundRendering(container, index, [null, null, null], this.options.scale);
         const { x: left, y: top, width, height, repeat, gapX, gapY } = layout;
@@ -1055,35 +1062,51 @@ export class BackgroundRenderer {
                 return;
             }
             if (!tile.cached) this.releaseSoftwareTile(software ? this.softwareTile : undefined);
-            const pattern =
-                tile.cached ??
-                createTilePattern(
-                    this.ctx,
-                    this.canvas.ownerDocument,
-                    tile.w,
-                    tile.h,
-                    'repeat',
-                    (ctx) => paintGradient(ctx, image, { left: 0, top: 0, width, height }, false, undefined, software),
-                    ratio,
-                    software
-                        ? {
-                              canvas: (this.softwareTile ??= this.canvas.ownerDocument.createElement('canvas')),
-                              settings: { willReadFrequently: true },
-                              // High-cardinality ramps quickly displace one another.
-                              // Only hold a bitmap once the pattern cache fills.
-                              reuse: this.patternCache.size >= PATTERN_CACHE_MAX ? this.budget : undefined
-                          }
-                        : { spaced, canvas: (this.gradientTile ??= this.canvas.ownerDocument.createElement('canvas')) }
-                );
+            const draw = (native?: CanvasPattern) => {
+                const pattern =
+                    tile.cached ??
+                    native ??
+                    createTilePattern(
+                        this.ctx,
+                        this.canvas.ownerDocument,
+                        tile.w,
+                        tile.h,
+                        'repeat',
+                        (ctx) =>
+                            paintGradient(ctx, image, { left: 0, top: 0, width, height }, false, undefined, software),
+                        ratio,
+                        software
+                            ? {
+                                  canvas: (this.softwareTile ??= this.canvas.ownerDocument.createElement('canvas')),
+                                  settings: { willReadFrequently: true },
+                                  // High-cardinality ramps quickly displace one another.
+                                  // Only hold a bitmap once the pattern cache fills.
+                                  reuse: this.patternCache.size >= PATTERN_CACHE_MAX ? this.budget : undefined
+                              }
+                            : {
+                                  spaced,
+                                  canvas: (this.gradientTile ??= this.canvas.ownerDocument.createElement('canvas'))
+                              }
+                    );
 
-            if (pattern) {
-                if (!tile.cached && tile.key) this.patternCache.set(tile.key, pattern);
-                this.renderRepeat(path, pattern, left, top);
-                return;
+                if (pattern) {
+                    if (!tile.cached && tile.key) this.patternCache.set(tile.key, pattern);
+                    this.renderRepeat(path, pattern, left, top);
+                    return true;
+                }
+                return false;
+            };
+            if (spaced && !tile.cached) {
+                const pending = webKitGradientPattern(this.ctx, this.context, this.options, image, layout, ratio);
+                if (pending)
+                    return pending.then((pattern) => {
+                        throwIfAborted(this.options.signal);
+                        draw(pattern);
+                    });
             }
             // A single tile needs no pattern. Keep the gradient visible
             // when an extra context or pattern cannot be allocated.
-            if (!single) return;
+            if (draw() || !single) return;
         }
         if (path) this.path(path);
         paintGradient(this.ctx, image, { left, top, width, height }, true, this.gradientCache);

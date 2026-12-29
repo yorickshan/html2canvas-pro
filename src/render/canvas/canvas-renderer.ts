@@ -9,7 +9,7 @@ import { ElementContainer } from '../../dom/element-container';
 import { Path } from '../path';
 import { hasTextBackgroundClip } from '../../css/property-descriptors/background-clip';
 import { BoundCurves, calculateContentBoxPath } from '../bound-curves';
-import { CSSImageType, CSSURLImage, isGradient } from '../../css/types/image-types';
+import { CSSImageType, CSSURLImage, isGradient, isLinearGradient } from '../../css/types/image-types';
 import { paintGradient } from './gradient-rasterizer';
 import { rasterizeTile } from './tile-pattern';
 import { at } from '../../core/util';
@@ -52,6 +52,7 @@ import { EffectsRenderer } from './effects-renderer';
 import { createCanvasPath, formatCanvasPath } from './canvas-path';
 import { paintControlFrame } from './control-frame';
 import { coversMaskSurface, paintMaskLayers } from './mask-renderer';
+import type { MaskPatterns } from './webkit-gradient';
 import { BoxReflect } from '../../css/property-descriptors/webkit-box-reflect';
 import { isBezierCurve } from '../bezier-curve';
 import {
@@ -112,7 +113,7 @@ export interface RenderOptions {
     height: number;
 }
 
-interface CaptureSurfaces extends SurfaceBudget {
+interface CaptureSurfaces extends SurfaceBudget, MaskPatterns {
     bounds?: SurfaceBoundsCache;
     markers?: WeakMap<ElementContainer, ListMarker>;
 }
@@ -550,7 +551,15 @@ export class CanvasRenderer {
         try {
             maskCanvas.width = surface.width;
             maskCanvas.height = surface.height;
-            const maskCtx = styles.maskMode?.includes(true)
+            // Multiple CSS masks are composited into a software alpha
+            // surface on Core Graphics. Dithering an opaque gradient
+            // before source-in/out would leak the lower layer through.
+            const software =
+                styles.maskMode?.includes(true) ||
+                (styles.maskImage.length > 1 &&
+                    styles.maskImage.some(isLinearGradient) &&
+                    FEATURES.WEBKIT_GRADIENT_DITHER);
+            const maskCtx = software
                 ? maskCanvas.getContext('2d', { willReadFrequently: true })
                 : maskCanvas.getContext('2d');
             if (!maskCtx) return false;
@@ -564,7 +573,12 @@ export class CanvasRenderer {
                     (url) => readCachedImage(this.context, url, 'mask-image', this.options.signal),
                     this.options.scale,
                     paint,
-                    { context: this.context, options: this.options, svgImages: this.svgImages }
+                    {
+                        context: this.context,
+                        options: this.options,
+                        svgImages: this.svgImages,
+                        tiles: this.surfaceBudget
+                    }
                 );
             } catch (error) {
                 throwIfAborted(this.options.signal);
@@ -1137,6 +1151,7 @@ export class CanvasRenderer {
             throw error;
         } finally {
             releaseImageSample(this.surfaceBudget);
+            this.surfaceBudget.maskPatterns?.clear();
             if (opaque) releaseSurface(opaque);
         }
     }

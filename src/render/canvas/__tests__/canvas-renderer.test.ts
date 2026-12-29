@@ -8,6 +8,7 @@ import { ImageElementContainer } from '../../../dom/replaced-elements/image-elem
 import { SVGElementContainer } from '../../../dom/replaced-elements/svg-element-container';
 import { Context } from '../../../core/context';
 import { FEATURES } from '../../../core/features';
+import { LRUMap } from '../../../core/lru-map';
 import { OVERFLOW } from '../../../css/property-descriptors/overflow';
 import { createMockContext } from '../../__mocks__/canvas';
 import { TextRenderer } from '../text-renderer';
@@ -241,42 +242,53 @@ describe('CanvasRenderer', () => {
         }
     );
 
-    it.each(['success', 'failure', 'abort'])('restores a caller-defined canvas language after %s', async (mode) => {
-        const canvas = document.createElement('canvas');
-        const ctx = Object.assign(createMockContext(), { lang: 'ko' });
-        canvas.lang = 'fr';
-        const prior = Object.getOwnPropertyDescriptor(ctx, 'lang');
-        vi.spyOn(canvas, 'getContext').mockImplementation(() => ctx);
-        const context = new Context(
-            { logging: false, imageTimeout: 0, useCORS: false, allowTaint: false },
-            new Bounds(0, 0, 100, 40),
-            new Html2CanvasConfig({ window })
-        );
-        const controller = new AbortController();
-        const renderer = new CanvasRenderer(context, {
-            canvas,
-            signal: controller.signal,
-            x: 0,
-            y: 0,
-            width: 100,
-            height: 40,
-            scale: 1,
-            backgroundColor: null
-        });
-        const root = new ElementContainer(context, document.createElement('div'));
-        vi.spyOn(renderer, 'renderStack').mockImplementation(async () => {
-            ctx.lang = 'ja';
-            if (mode === 'failure') throw new Error('failed text');
-            if (mode === 'abort') controller.abort();
-        });
-        const result = renderer.render(root);
-        if (mode === 'failure') await expect(result).rejects.toThrow('failed text');
-        else if (mode === 'abort') await expect(result).rejects.toMatchObject({ name: 'AbortError' });
-        else expect(await result).toBe(canvas);
-        expect(Object.getOwnPropertyDescriptor(ctx, 'lang')).toEqual(prior);
-        expect(canvas.lang).toBe('fr');
-        expect(canvas.parentNode).toBeNull();
-    });
+    it.each(['success', 'failure', 'abort'])(
+        'releases mask snapshots and restores the canvas language after %s',
+        async (mode) => {
+            const canvas = document.createElement('canvas');
+            const ctx = Object.assign(createMockContext(), { lang: 'ko' });
+            canvas.lang = 'fr';
+            const prior = Object.getOwnPropertyDescriptor(ctx, 'lang');
+            vi.spyOn(canvas, 'getContext').mockImplementation(() => ctx);
+            const context = new Context(
+                { logging: false, imageTimeout: 0, useCORS: false, allowTaint: false },
+                new Bounds(0, 0, 100, 40),
+                new Html2CanvasConfig({ window })
+            );
+            const controller = new AbortController();
+            const maskPatterns = new LRUMap<string, CanvasPattern>(4);
+            const renderer = new CanvasRenderer(
+                context,
+                {
+                    canvas,
+                    signal: controller.signal,
+                    x: 0,
+                    y: 0,
+                    width: 100,
+                    height: 40,
+                    scale: 1,
+                    backgroundColor: null
+                },
+                undefined,
+                { pixels: 0, maskPatterns }
+            );
+            const root = new ElementContainer(context, document.createElement('div'));
+            vi.spyOn(renderer, 'renderStack').mockImplementation(async () => {
+                maskPatterns.set('test', {} as CanvasPattern);
+                ctx.lang = 'ja';
+                if (mode === 'failure') throw new Error('failed text');
+                if (mode === 'abort') controller.abort();
+            });
+            const result = renderer.render(root);
+            if (mode === 'failure') await expect(result).rejects.toThrow('failed text');
+            else if (mode === 'abort') await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+            else expect(await result).toBe(canvas);
+            expect(maskPatterns.size).toBe(0);
+            expect(Object.getOwnPropertyDescriptor(ctx, 'lang')).toEqual(prior);
+            expect(canvas.lang).toBe('fr');
+            expect(canvas.parentNode).toBeNull();
+        }
+    );
 
     it.each(['missing', 'shadowed', 'native', 'medium', 'failure'])(
         'preserves caller canvas quality state (%s)',

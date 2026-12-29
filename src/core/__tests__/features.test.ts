@@ -139,6 +139,7 @@ const FEATURE_KEYS = [
     'ADWAITA_CONTROLS',
     'WEBKIT_VECTOR_CONTROLS',
     'WEBKIT_RASTER',
+    'WEBKIT_GRADIENT_DITHER',
     'WEBKIT_SKIA',
     'WEBKIT_SINGLE_HIGHLIGHT',
     'WEBKIT_IMAGE_SIZING',
@@ -584,6 +585,32 @@ describe('FEATURES detection paths', () => {
                     [1, 0, 1, 1]
                 ]);
                 expect(context.getImageData).toHaveBeenCalledExactlyOnceWith(0, 0, 2, 1);
+            }
+        }
+    );
+
+    it.each(['dither', 'opaque', 'blank', 'blocked', 'missing', 'other'])(
+        'checks opaque gradient coverage once on Core Graphics (%s)',
+        (mode) => {
+            restoreFeature('WEBKIT_GRADIENT_DITHER');
+            vi.spyOn(FEATURES, 'WEBKIT_RASTER', 'get').mockReturnValue(mode === 'other' ? 'skia' : 'core-graphics');
+            const ctx = {
+                createLinearGradient: () => ({ addColorStop: vi.fn() }),
+                fillRect: vi.fn(),
+                getImageData: () => {
+                    if (mode === 'blocked') throw new Error('Blocked');
+                    return { data: [0, 0, 0, mode === 'opaque' ? 255 : 254, 0, 0, 0, mode === 'blank' ? 0 : 255] };
+                }
+            };
+            const get = vi
+                .spyOn(HTMLCanvasElement.prototype, 'getContext')
+                .mockReturnValue(mode === 'missing' ? null : (ctx as unknown as CanvasRenderingContext2D));
+            expect(FEATURES.WEBKIT_GRADIENT_DITHER).toBe(mode === 'dither');
+            expect(FEATURES.WEBKIT_GRADIENT_DITHER).toBe(mode === 'dither');
+            expect(get).toHaveBeenCalledTimes(mode === 'other' ? 0 : 1);
+            if (mode !== 'other') {
+                expect(get).toHaveBeenCalledWith('2d', { alpha: true });
+                expect(get.mock.contexts[0]).toMatchObject({ width: 0, height: 0 });
             }
         }
     );

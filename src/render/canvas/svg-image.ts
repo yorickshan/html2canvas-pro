@@ -302,32 +302,40 @@ async function decodeViewport(
     imageTimeout: number,
     signal?: AbortSignal
 ): Promise<HTMLImageElement> {
+    // Preserve base64 bytes, including non-ASCII text. Keep derived
+    // images private to this painter, outside the user's URL cache.
+    const head = fitted ? svg.head + ' preserveAspectRatio="none"' : svg.head;
+    const text = head + ' width="' + width + '" height="' + height + '"' + svg.body;
+    const image = await decodeInlineSvg(context, text, { imageTimeout, signal }, svg.base64);
+    if (!image) return svg.image;
+    if (Math.ceil(width) * Math.ceil(height) <= MAX_VIEWPORT_PIXELS) {
+        svg.previous = svg.last;
+        svg.last = { width, height, image, fitted };
+    }
+    return image;
+}
+
+export async function decodeInlineSvg(
+    context: Context,
+    text: string,
+    { imageTimeout = DEFAULT_IMAGE_TIMEOUT_MS, signal }: { imageTimeout?: number; signal?: AbortSignal },
+    base64 = false
+): Promise<HTMLImageElement | undefined> {
     throwIfAborted(signal);
     const controller = signal ? new AbortController() : undefined;
     const cancel = () => controller?.abort();
     try {
         signal?.addEventListener('abort', cancel, { once: true });
         throwIfAborted(signal);
-        // Preserve base64 bytes, including non-ASCII text. Keep derived
-        // images private to this painter, outside the user's URL cache.
-        const head = fitted ? svg.head + ' preserveAspectRatio="none"' : svg.head;
-        const text = head + ' width="' + width + '" height="' + height + '"' + svg.body;
-        const data = svg.base64 ? ';base64,' + btoa(text) : ',' + encodeURIComponent(text);
+        const data = base64 ? ';base64,' + btoa(text) : ',' + encodeURIComponent(text);
         const loader = new ImageLoader(context, { allowTaint: false, useCORS: false, imageTimeout });
         const image = await loader.load('data:image/svg+xml' + data, controller);
         throwIfAborted(signal);
-        if (image?.naturalWidth && image.naturalHeight) {
-            if (Math.ceil(width) * Math.ceil(height) <= MAX_VIEWPORT_PIXELS) {
-                svg.previous = svg.last;
-                svg.last = { width, height, image, fitted };
-            }
-            return image;
-        }
+        if (image?.naturalWidth && image.naturalHeight) return image;
     } catch {
-        // A blocked or unsupported viewport can still use the original.
+        // A blocked image can still use the original painter.
         throwIfAborted(signal);
     } finally {
         signal?.removeEventListener('abort', cancel);
     }
-    return svg.image;
 }

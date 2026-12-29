@@ -11,6 +11,25 @@ import { throwIfAborted, waitWithAbort } from './abort-helper';
 
 const probeBox = (): HTMLDivElement => document.createElement('div');
 
+// Keep layout probes isolated from page rules, including ::before and
+// ::marker. Connect once and discard the host even if measurement fails.
+const testShadowLayout = <T>(fallback: T, measure: (root: ShadowRoot) => T): T => {
+    if (typeof document === 'undefined' || !document.body) return fallback;
+    const host = probeBox();
+    try {
+        host.style.cssText =
+            'all:initial!important;position:fixed!important;contain:strict!important;visibility:hidden!important;' +
+            'inset:0 auto auto 0!important;width:0!important;height:0!important';
+        const root = host.attachShadow({ mode: 'closed' });
+        document.body.appendChild(host);
+        return measure(root);
+    } catch {
+        return fallback;
+    } finally {
+        host.remove();
+    }
+};
+
 // Keep synchronous probes private, including on a readback or context error.
 const testPixels = <T>(
     width: number,
@@ -118,16 +137,8 @@ const systemDisclosure: WebKitDisclosure = {
     rtlInheritsFont: false
 };
 
-const testDisclosure = (): WebKitDisclosure => {
-    if (typeof document === 'undefined' || !document.body) return systemDisclosure;
-    const host = probeBox();
-    host.style.cssText =
-        'all:initial!important;position:fixed!important;contain:strict!important;visibility:hidden!important;' +
-        'inset:0 auto auto 0!important;width:0!important;height:0!important';
-    try {
-        // Compare advances in one layout. Keep page-level ::marker and
-        // ::before rules away from the probe and its reference strings.
-        const root = host.attachShadow({ mode: 'closed' });
+const testDisclosure = (): WebKitDisclosure =>
+    testShadowLayout<WebKitDisclosure>(systemDisclosure, (root) => {
         const items = ['disclosure-closed', '"◂"', '"◂ "', '"◀ "'].map((type) => {
             const item = root.appendChild(probeBox());
             item.style.cssText =
@@ -141,7 +152,6 @@ const testDisclosure = (): WebKitDisclosure => {
             'all:initial;display:list-item;visibility:hidden;writing-mode:vertical-rl;' +
             'font:64px/1 monospace;list-style:outside disclosure-open';
         outside.textContent = 'X';
-        document.body.appendChild(host);
         const [actual, fixed, text, inherited] = items.map((item) => item.getBoundingClientRect().width);
         if (!actual || fixed === text || text === inherited) return systemDisclosure;
         if (actual === fixed || actual === text) {
@@ -161,25 +171,13 @@ const testDisclosure = (): WebKitDisclosure => {
             clockwise,
             rtlInheritsFont: clockwise && actual === inherited
         };
-    } catch {
-        return systemDisclosure;
-    } finally {
-        host.remove();
-    }
-};
+    });
 
 // Early WebKit reports the authored ::marker content even when it
 // paints the original glyph. It can also lay out an outside marker
 // inside a standalone <li>. Compare both advances in one layout.
-const testWebKitMarkers = () => {
-    const fallback = { content: false, standaloneInside: false };
-    if (typeof document === 'undefined' || !document.body) return fallback;
-    const host = probeBox();
-    host.style.cssText =
-        'all:initial!important;position:fixed!important;visibility:hidden!important;contain:strict!important;' +
-        'inset:0 auto auto 0!important;width:0!important;height:0!important';
-    try {
-        const root = host.attachShadow({ mode: 'closed' });
+const testWebKitMarkers = () =>
+    testShadowLayout({ content: false, standaloneInside: false }, (root) => {
         const sheet = new CSSStyleSheet();
         sheet.replaceSync('div:last-child::marker { content: "MMMMMMMM" }');
         root.adoptedStyleSheets = [sheet];
@@ -193,15 +191,9 @@ const testWebKitMarkers = () => {
         standalone.style.listStylePosition = 'outside';
         standalone.textContent = 'X';
         const custom = root.appendChild(plain.cloneNode(true) as HTMLElement);
-        document.body.appendChild(host);
         const width = plain.offsetWidth;
         return { content: custom.offsetWidth > width, standaloneInside: width > 0 && standalone.offsetWidth === width };
-    } catch {
-        return fallback;
-    } finally {
-        host.remove();
-    }
-};
+    });
 
 // A font-sized marker leaves room for the letter. WebKit's other
 // sizing model fills the line and paints image-set() at decoded size.
@@ -455,11 +447,7 @@ const testShadowSnapping = (): boolean =>
 // becomes offsetParent only when it actually establishes the block.
 const testContainingBlocks = () => {
     const fallback = { size: false, filter: true };
-    if (typeof document === 'undefined' || !document.body) return fallback;
-    const host = probeBox();
-    host.style.cssText = 'all:initial;position:fixed;visibility:hidden;inset:0 auto auto 0;width:0;height:0';
-    try {
-        const root = host.attachShadow({ mode: 'closed' });
+    return testShadowLayout(fallback, (root) => {
         const probe = (rule: string) => {
             const parent = root.appendChild(probeBox());
             parent.style.cssText = rule;
@@ -469,14 +457,9 @@ const testContainingBlocks = () => {
         };
         const size = probe('container-type:inline-size');
         const filter = probe('filter:blur(0px)');
-        document.body.appendChild(host);
         if (!size.offsetParent || !filter.offsetParent) return fallback;
         return { size: size.offsetParent === size.parentNode, filter: filter.offsetParent === filter.parentNode };
-    } catch {
-        return fallback;
-    } finally {
-        host.remove();
-    }
+    });
 };
 
 // Some engines paint equal-z-index flex/grid layers in DOM order even
@@ -620,6 +603,31 @@ export const FEATURES = /* @__PURE__ */ lazyFeatures({
     WEBKIT_SKIA(): boolean {
         return FEATURES.WEBKIT_RASTER === 'skia';
     },
+    WEBKIT_GRADIENT_DITHER(): boolean {
+        if (FEATURES.WEBKIT_RASTER !== 'core-graphics') return false;
+        // Some Core Graphics backends dither even the fully opaque
+        // half of a hard stop on accelerated canvases. Check opaque
+        // interiors only, away from the transparent edge.
+        return testPixels(
+            32,
+            8,
+            (ctx) => {
+                const ramp = ctx.createLinearGradient(0, 4, 32, 4);
+                ramp.addColorStop(0.5, 'black');
+                ramp.addColorStop(0.5, 'transparent');
+                ctx.fillStyle = ramp;
+                ctx.fillRect(0, 0, 32, 8);
+                const { data } = ctx.getImageData(0, 0, 15, 8);
+                let dithered = false;
+                for (let i = 3; i < data.length; i += 4) {
+                    if (data[i] === 254) dithered = true;
+                    else if (data[i] !== 255) return false;
+                }
+                return dithered;
+            },
+            true
+        );
+    },
     WEBKIT_SINGLE_HIGHLIGHT(): boolean {
         // WebKit 268265@main changed very dark relief borders in Safari 17.2.
         // CSSOM exposes only the base colour. An embedded iOS view can omit
@@ -648,20 +656,13 @@ export const FEATURES = /* @__PURE__ */ lazyFeatures({
             !document.defaultView?.matchMedia?.('(pointer:fine)').matches
         )
             return false;
-        const host = probeBox();
-        try {
-            host.style.cssText = 'all:initial;position:fixed;contain:strict;visibility:hidden';
+        return testShadowLayout(false, (root) => {
             const field = document.createElement('input');
             field.type = 'search';
             field.style.height = '32px';
-            host.attachShadow({ mode: 'closed' }).appendChild(field);
-            document.body.appendChild(host);
+            root.appendChild(field);
             return field.offsetHeight === 32;
-        } catch {
-            return false;
-        } finally {
-            host.remove();
-        }
+        });
     },
     WEBKIT_IMAGE_SIZING: testWebKitImageSizing,
     SAMPLES_ACROSS_TILES: testTileEdges,

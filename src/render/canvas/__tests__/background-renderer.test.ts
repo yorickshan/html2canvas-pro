@@ -1496,6 +1496,68 @@ describe('BackgroundRenderer', () => {
         }
     );
 
+    it.each(['ready', 'blocked', 'blank', 'tainted', 'unaffected', 'smooth'])(
+        'isolates a spaced Core Graphics gradient and caches only the finished pattern (%s)',
+        async (mode) => {
+            vi.spyOn(FEATURES, 'CSS_PAINT_MODEL', 'get').mockReturnValue('webkit');
+            vi.spyOn(FEATURES, 'WEBKIT_GRADIENT_DITHER', 'get').mockReturnValue(mode !== 'unaffected');
+            const { renderer, ctx } = createRenderer();
+            Object.assign(ctx.canvas, { ownerDocument: document });
+            const source = Object.defineProperties(document.createElement('img'), {
+                naturalWidth: { value: 28 },
+                naturalHeight: { value: 18 }
+            });
+            const load = vi.spyOn(ImageLoader.prototype, 'load').mockImplementation(async () => {
+                if (mode === 'blocked') throw new Error('Blocked by CSP');
+                source.src = 'data:,';
+                return source;
+            });
+            const tile = createMockContext();
+            vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValueOnce(tile);
+            vi.mocked(tile.getImageData).mockImplementation(() => {
+                if (mode === 'tainted') throw new DOMException('Tainted', 'SecurityError');
+                return { data: new Uint8ClampedArray([0, 0, 255, mode === 'blank' ? 0 : 254]) } as ImageData;
+            });
+            const element = container({
+                backgroundImage: [
+                    {
+                        type: CSSImageType.LINEAR_GRADIENT,
+                        angle: Math.PI / 2,
+                        stops: [
+                            { color: 0x0000ffff, stop: px(14) },
+                            { color: 0xff0000ff, stop: px(mode === 'smooth' ? 19 : 14) }
+                        ]
+                    }
+                ],
+                backgroundSize: [parseSizeLayer('28px 18px')],
+                backgroundRepeat: [['space', 'no-repeat']]
+            });
+            const work = renderer.renderBackgroundImage(element);
+            const eligible = mode !== 'unaffected' && mode !== 'smooth';
+            if (eligible) expect(ctx.fill).not.toHaveBeenCalled();
+            await work;
+            await renderer.renderBackgroundImage(element);
+            expect(load).toHaveBeenCalledTimes(eligible ? 1 : 0);
+            if (eligible) {
+                const url = decodeURIComponent(load.mock.calls[0]![0]);
+                expect(url).toContain('<foreignObject width="28" height="18">');
+                expect(url).toContain(
+                    'linear-gradient(to right,rgb(0,0,255) 50%,rgb(255,0,0) 50%) 0 0 / 28px 18px no-repeat'
+                );
+            }
+            expect(source.hasAttribute('src')).toBe(false);
+            expect(ctx.getImageData).not.toHaveBeenCalled();
+            expect(ctx.createPattern).toHaveBeenCalledOnce();
+            expect(ctx.fill).toHaveBeenCalledTimes(2);
+            if (mode === 'ready') {
+                expect(tile.drawImage).toHaveBeenCalledWith(source, 0, 0, 28, 18);
+                expect(tile.createLinearGradient).not.toHaveBeenCalled();
+            } else {
+                expect((createdContexts[0] ?? tile).createLinearGradient).toHaveBeenCalledOnce();
+            }
+        }
+    );
+
     it('keeps both the drawn size and the transparent gap in the tile cache key', async () => {
         const { renderer, ctx } = createRenderer();
         const image = { width: 28, height: 18 } as HTMLImageElement;

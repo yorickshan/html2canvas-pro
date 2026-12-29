@@ -4,6 +4,7 @@ import { ImageLoader } from '../../../core/image-loader';
 import { createRealContext } from '../../../core/__mocks__/render-context';
 import { FEATURES } from '../../../core/features';
 import { paintMaskLayers, type MaskLayerStyles } from '../mask-renderer';
+import type { MaskPatterns } from '../webkit-gradient';
 import { TokenType } from '../../../css/syntax/tokenizer';
 import { BACKGROUND_REPEAT } from '../../../css/property-descriptors/background-repeat';
 import {
@@ -144,6 +145,128 @@ describe('paintMaskLayers', () => {
         expect(c.drawImage).toHaveBeenNthCalledWith(1, decoded, 0, 0, 50, 20);
         expect(c.drawImage).toHaveBeenNthCalledWith(2, decoded, 0, 0, 50, 20);
         expect(c.drawImage).toHaveBeenNthCalledWith(3, replacement, 0, 0, 50, 20);
+    });
+
+    it.each(['ready', 'abort', 'luminance', 'oversized', 'single'])(
+        'prepares repeated Core Graphics alpha masks before compositing (%s)',
+        async (mode) => {
+            vi.spyOn(FEATURES, 'CSS_PAINT_MODEL', 'get').mockReturnValue('webkit');
+            vi.spyOn(FEATURES, 'WEBKIT_GRADIENT_DITHER', 'get').mockReturnValue(true);
+            const c = ctx();
+            Object.assign(c.canvas, { width: 200, height: 80, ownerDocument: document });
+            const tile = ctx();
+            vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(tile);
+            vi.mocked(tile.getImageData).mockReturnValue({ data: new Uint8ClampedArray([0, 0, 0, 255]) } as ImageData);
+            const controller = new AbortController();
+            const source = Object.defineProperties(document.createElement('img'), {
+                naturalWidth: { value: 50 },
+                naturalHeight: { value: 20 }
+            });
+            const load = vi.spyOn(ImageLoader.prototype, 'load').mockImplementation(async () => {
+                if (mode === 'abort') controller.abort();
+                return source;
+            });
+            const layer: CSSLinearGradientImage = {
+                type: CSSImageType.LINEAR_GRADIENT,
+                angle: Math.PI,
+                stops: [
+                    { color: 0, stop: FIFTY_PERCENT },
+                    { color: 0xffffffff, stop: FIFTY_PERCENT }
+                ]
+            };
+            const result = paintMaskLayers(
+                c,
+                [layer],
+                styles({
+                    maskRepeat: [mode === 'single' ? BACKGROUND_REPEAT.NO_REPEAT : BACKGROUND_REPEAT.REPEAT_X],
+                    maskMode: [mode === 'luminance'],
+                    maskSize: [[FIFTY_PERCENT, FIFTY_PERCENT]]
+                }),
+                { left: 0, top: 0, width: mode === 'oversized' ? 20000 : 100, height: 40 },
+                async () => undefined,
+                2,
+                undefined,
+                { context: createRealContext(), options: { signal: controller.signal }, svgImages: {} }
+            );
+            if (mode === 'abort') {
+                await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+                expect(load.mock.calls[0]?.[1]?.signal.aborted).toBe(true);
+                expect(c.save).not.toHaveBeenCalled();
+                expect(c.fillRect).not.toHaveBeenCalled();
+                expect(c.createPattern).not.toHaveBeenCalled();
+            } else {
+                await result;
+                if (mode === 'ready') {
+                    const url = decodeURIComponent(load.mock.calls[0]![0]);
+                    expect(url).toContain('<foreignObject width="100" height="40">');
+                    expect(url).toContain('background:linear-gradient(to bottom,');
+                    expect(url).toContain('/ 50px 20px repeat');
+                    expect(tile.drawImage).toHaveBeenCalledWith(source, 0, 0, 50, 20);
+                    expect(tile.getImageData).toHaveBeenCalledWith(0, 39, 1, 1);
+                    expect(c.createPattern).toHaveBeenCalledWith(expect.any(HTMLCanvasElement), 'repeat-x');
+                    expect(tile.createLinearGradient).not.toHaveBeenCalled();
+                } else {
+                    expect(load).not.toHaveBeenCalled();
+                    expect((mode === 'single' ? c : tile).createLinearGradient).toHaveBeenCalledOnce();
+                }
+            }
+            expect(c.globalCompositeOperation).toBe('source-over');
+        }
+    );
+
+    it('shares finished mask tiles across groups while bounding entries and separating scales and repeat axes', async () => {
+        vi.spyOn(FEATURES, 'CSS_PAINT_MODEL', 'get').mockReturnValue('webkit');
+        vi.spyOn(FEATURES, 'WEBKIT_GRADIENT_DITHER', 'get').mockReturnValue(true);
+        const tile = ctx();
+        vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(tile);
+        vi.mocked(tile.getImageData).mockReturnValue({ data: new Uint8ClampedArray([0, 0, 0, 255]) } as ImageData);
+        const load = vi.spyOn(ImageLoader.prototype, 'load').mockImplementation(async () =>
+            Object.defineProperties(document.createElement('img'), {
+                naturalWidth: { value: 50 },
+                naturalHeight: { value: 20 }
+            })
+        );
+        const tiles: MaskPatterns = {};
+        const context = createRealContext();
+        const paint = async (width = 100, scale = 1, repeat = BACKGROUND_REPEAT.REPEAT_X) => {
+            const c = ctx();
+            Object.assign(c.canvas, { ownerDocument: document });
+            const layer: CSSLinearGradientImage = {
+                type: CSSImageType.LINEAR_GRADIENT,
+                angle: Math.PI / 2,
+                stops: [
+                    { color: 0xff, stop: FIFTY_PERCENT },
+                    { color: 0, stop: FIFTY_PERCENT }
+                ]
+            };
+            await paintMaskLayers(
+                c,
+                [layer],
+                styles({ maskRepeat: [repeat], maskSize: [[FIFTY_PERCENT, FIFTY_PERCENT]] }),
+                { left: 0, top: 0, width, height: 40 },
+                async () => undefined,
+                scale,
+                undefined,
+                { context, options: {}, svgImages: {}, tiles }
+            );
+            expect(c.fillRect).toHaveBeenCalledOnce();
+            return c.fillStyle;
+        };
+        load.mockRejectedValueOnce(new Error('Blocked'));
+        const fallback = await paint();
+        expect(tiles.maskPatterns).toBeUndefined();
+        const first = await paint();
+        expect(first).not.toBe(fallback);
+        expect(await paint()).toBe(first);
+        expect(load).toHaveBeenCalledTimes(2);
+        await paint(100, 2);
+        await paint(100, 1, BACKGROUND_REPEAT.REPEAT_Y);
+        await paint(120);
+        expect(tiles.maskPatterns?.size).toBe(4);
+        await paint(140);
+        expect(tiles.maskPatterns?.size).toBe(4);
+        expect(await paint()).not.toBe(first);
+        expect(load).toHaveBeenCalledTimes(7);
     });
 
     it('aborts a pending viewport before drawing or changing the mask operation', async () => {
