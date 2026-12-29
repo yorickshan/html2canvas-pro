@@ -9,13 +9,15 @@
 
 import { throwIfAborted, waitWithAbort } from './abort-helper';
 
+const probeBox = (): HTMLDivElement => document.createElement('div');
+
 // Keep synchronous probes private, including on a readback or context error.
-const testPixels = (
+const testPixels = <T>(
     width: number,
     height: number,
-    test: (ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement) => boolean,
+    test: (ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement) => T,
     alpha = false
-): boolean => {
+): T | false => {
     if (typeof document === 'undefined') return false;
     const canvas = document.createElement('canvas');
     try {
@@ -43,10 +45,12 @@ const testRec2020Gamma = (): boolean => {
     });
 };
 
-// At a 2x seam WebKit's Skia backend interpolates 1/4 of the black
-// pixel across the pattern boundary. Core Graphics clamps to transparent.
-const testPatternWrap = (): boolean =>
-    testPixels(
+// Skia interpolates 1/4 of the black pixel across a 2x seam. Core
+// Graphics clamps to transparent. Check the opaque control pixel too:
+// blank or blocked readback cannot identify the raster backend.
+type WebKitRaster = 'skia' | 'core-graphics' | false;
+const testWebKitRaster = (): WebKitRaster =>
+    testPixels<WebKitRaster>(
         2,
         1,
         (ctx, canvas) => {
@@ -56,7 +60,9 @@ const testPatternWrap = (): boolean =>
             pattern.setTransform({ a: 2, d: 2 });
             ctx.fillStyle = pattern;
             ctx.fillRect(0, 0, 1, 1);
-            return Math.abs(ctx.getImageData(0, 0, 1, 1).data[3]! - 64) < 4;
+            const { data } = ctx.getImageData(0, 0, 2, 1);
+            if (Math.abs(data[3]! - 64) < 4) return 'skia';
+            return data[3] === 0 && data[7] === 255 && 'core-graphics';
         },
         true
     );
@@ -114,7 +120,7 @@ const systemDisclosure: WebKitDisclosure = {
 
 const testDisclosure = (): WebKitDisclosure => {
     if (typeof document === 'undefined' || !document.body) return systemDisclosure;
-    const host = document.createElement('div');
+    const host = probeBox();
     host.style.cssText =
         'all:initial!important;position:fixed!important;contain:strict!important;visibility:hidden!important;' +
         'inset:0 auto auto 0!important;width:0!important;height:0!important';
@@ -123,14 +129,14 @@ const testDisclosure = (): WebKitDisclosure => {
         // ::before rules away from the probe and its reference strings.
         const root = host.attachShadow({ mode: 'closed' });
         const items = ['disclosure-closed', '"◂"', '"◂ "', '"◀ "'].map((type) => {
-            const item = root.appendChild(document.createElement('div'));
+            const item = root.appendChild(probeBox());
             item.style.cssText =
                 'all:initial;display:list-item;visibility:hidden;direction:rtl;font:64px/1 sans-serif;' +
                 `width:max-content;white-space:pre;list-style:inside ${type}`;
             item.textContent = 'X';
             return item;
         });
-        const outside = root.appendChild(document.createElement('div'));
+        const outside = root.appendChild(probeBox());
         outside.style.cssText =
             'all:initial;display:list-item;visibility:hidden;writing-mode:vertical-rl;' +
             'font:64px/1 monospace;list-style:outside disclosure-open';
@@ -168,7 +174,7 @@ const testDisclosure = (): WebKitDisclosure => {
 const testWebKitMarkers = () => {
     const fallback = { content: false, standaloneInside: false };
     if (typeof document === 'undefined' || !document.body) return fallback;
-    const host = document.createElement('div');
+    const host = probeBox();
     host.style.cssText =
         'all:initial!important;position:fixed!important;visibility:hidden!important;contain:strict!important;' +
         'inset:0 auto auto 0!important;width:0!important;height:0!important';
@@ -177,7 +183,7 @@ const testWebKitMarkers = () => {
         const sheet = new CSSStyleSheet();
         sheet.replaceSync('div:last-child::marker { content: "MMMMMMMM" }');
         root.adoptedStyleSheets = [sheet];
-        const plain = root.appendChild(document.createElement('div'));
+        const plain = root.appendChild(probeBox());
         plain.style.cssText =
             'all:initial;visibility:hidden;display:list-item;list-style:inside disclosure-closed;' +
             'font:16px monospace;width:max-content;white-space:pre';
@@ -201,7 +207,7 @@ const testWebKitMarkers = () => {
 // sizing model fills the line and paints image-set() at decoded size.
 const testFontSizedMarkers = (): boolean => {
     if (!document.body) return false;
-    const item = document.createElement('div');
+    const item = probeBox();
     item.style.cssText =
         'all:initial;position:fixed;top:0;left:0;visibility:hidden;overflow:hidden;width:100px;max-height:64px;' +
         'display:list-item;font:20px/32px sans-serif;list-style:inside linear-gradient(red,red)';
@@ -219,10 +225,10 @@ const testFontSizedMarkers = (): boolean => {
 const testLineBoxSnapping = (): boolean => {
     if (!document.body) return false;
     const range = document.createRange();
-    const probe = document.createElement('div');
+    const probe = probeBox();
     probe.style.cssText = 'all:initial;position:fixed;visibility:hidden;top:0;left:0;width:100px';
     const lines = [32, 33].map((height) => {
-        const line = document.createElement('div');
+        const line = probeBox();
         line.style.cssText = `all:initial;display:block;font:16px/${height}px sans-serif`;
         line.textContent = 'Mg';
         return probe.appendChild(line);
@@ -342,7 +348,7 @@ const testWebKitImageSizing = async (): Promise<WebKitSizing | undefined> => {
         if (candidate.width === 8) known = { objectFit: 'density', percentageViewport: false };
         else if (candidate.width !== 4) return;
 
-        const box = document.createElement('div');
+        const box = probeBox();
         box.style.cssText = 'width:8px;height:8px';
         if (known) {
             // The upper image determined object-fit. Test whether a quarter
@@ -406,7 +412,7 @@ const testTileEdges = async (): Promise<boolean | undefined> => {
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
         ctx.fillRect(1, 0, 1, 1);
-        const tile = document.createElement('div');
+        const tile = probeBox();
         tile.style.cssText = `width:100%;height:100%;background:url("${canvas.toDataURL()}") 0 0/4px 2px repeat`;
         image = await loadSerializedSVG(createForeignObjectSVG(32, 2, 0, 0, tile), controller.signal);
         ctx.clearRect(0, 0, 2, 1);
@@ -450,14 +456,14 @@ const testShadowSnapping = (): boolean =>
 const testContainingBlocks = () => {
     const fallback = { size: false, filter: true };
     if (typeof document === 'undefined' || !document.body) return fallback;
-    const host = document.createElement('div');
+    const host = probeBox();
     host.style.cssText = 'all:initial;position:fixed;visibility:hidden;inset:0 auto auto 0;width:0;height:0';
     try {
         const root = host.attachShadow({ mode: 'closed' });
         const probe = (rule: string) => {
-            const parent = root.appendChild(document.createElement('div'));
+            const parent = root.appendChild(probeBox());
             parent.style.cssText = rule;
-            const child = parent.appendChild(document.createElement('div'));
+            const child = parent.appendChild(probeBox());
             child.style.position = 'absolute';
             return child;
         };
@@ -477,9 +483,9 @@ const testContainingBlocks = () => {
 // though regular items honor CSS order. Probe only for reordered layers.
 const testLayerOrder = (): boolean => {
     if (typeof document === 'undefined' || !document.body || !document.elementsFromPoint) return true;
-    const grid = document.createElement('div');
-    const first = document.createElement('div');
-    const last = document.createElement('div');
+    const grid = probeBox();
+    const first = probeBox();
+    const last = probeBox();
     grid.style.cssText =
         'all:initial;position:fixed;display:grid;inset:0 auto auto 0;width:2px;height:2px;opacity:0;contain:strict';
     first.style.cssText = last.style.cssText = 'all:initial;display:block;grid-area:1/1;width:2px;height:2px;z-index:1';
@@ -494,11 +500,22 @@ const testLayerOrder = (): boolean => {
     }
 };
 
-// Replace a lazy getter with its result (including a pending Promise).
-// A thrown probe leaves the getter installed for the next request.
-const remember = <K extends keyof typeof FEATURES>(key: K, value: (typeof FEATURES)[K]): (typeof FEATURES)[K] => {
-    Object.defineProperty(FEATURES, key, { value });
-    return value;
+// Keep the probe name and the cache key together. A pending Promise is
+// cached like any other value. A probe that throws can be retried.
+const lazyFeatures = <T extends Record<string, () => unknown>>(probes: T) => {
+    const features = {} as { readonly [K in keyof T]: ReturnType<T[K]> };
+    for (const [key, probe] of Object.entries(probes)) {
+        Object.defineProperty(features, key, {
+            configurable: true,
+            enumerable: true,
+            get() {
+                const value = probe();
+                Object.defineProperty(features, key, { value });
+                return value;
+            }
+        });
+    }
+    return features;
 };
 
 // Older engines return zoom-local CSS pixels from both Element and Range.
@@ -513,8 +530,8 @@ const unscaledZoomRects = (): boolean => {
         !CSS.supports?.('zoom', '2')
     )
         return false;
-    const host = document.createElement('div');
-    const child = host.appendChild(document.createElement('div'));
+    const host = probeBox();
+    const child = host.appendChild(probeBox());
     const box = 'all:initial!important;display:block!important;width:4px!important;visibility:hidden!important;';
     host.style.cssText = box + 'position:fixed!important;contain:strict!important';
     child.style.cssText = box + 'zoom:2!important';
@@ -554,125 +571,97 @@ const blinkVersion = (): number =>
         ? NaN
         : Number(/\b(?:(?:Headless)?Chrome|Chromium)\/(\d+)\./.exec(navigator.userAgent)?.[1]);
 
-export const FEATURES = {
-    get CONTAINING_BLOCKS(): { size: boolean; filter: boolean } {
-        return remember('CONTAINING_BLOCKS', testContainingBlocks());
-    },
-    get GRAY_TABLE_BORDER(): boolean {
-        return remember('GRAY_TABLE_BORDER', grayTableBorder());
-    },
-    get SNAPS_BACKGROUND_SOURCE(): boolean {
+export const FEATURES = /* @__PURE__ */ lazyFeatures({
+    CONTAINING_BLOCKS: testContainingBlocks,
+    GRAY_TABLE_BORDER: grayTableBorder,
+    SNAPS_BACKGROUND_SOURCE(): boolean {
         // Only consulted for a Blink no-repeat bitmap. BackgroundImageGeometry
         // used the aligned area for both source and destination until M122.
         // CSSOM exposes the percentage, not the sampled source rectangle.
-        return remember('SNAPS_BACKGROUND_SOURCE', blinkVersion() < 122);
+        return blinkVersion() < 122;
     },
-    get SVG_OBJECT_SIZE(): 'decoded' | 'density' | 'natural' {
+    SVG_OBJECT_SIZE(): 'decoded' | 'density' | 'natural' {
         // M134 switched from the decoded viewport to natural dimensions.
         // In that release scale-down applied the srcset density twice.
         const version = blinkVersion();
-        return remember('SVG_OBJECT_SIZE', version < 134 ? 'decoded' : version === 134 ? 'density' : 'natural');
+        return version < 134 ? 'decoded' : version === 134 ? 'density' : 'natural';
     },
-    get BACKDROP_ROOTS(): { blendHint: boolean; clipPath: boolean; maskHint: boolean; aliases: boolean } {
+    BACKDROP_ROOTS(): { blendHint: boolean; clipPath: boolean; maskHint: boolean; aliases: boolean } {
         // The computed declarations stayed the same when Blink added
         // compositing reasons for clip-path/blend hints, then actual
         // clips (crbug.com/40947850), then mask hints and their aliases.
         const version = blinkVersion() || Infinity;
-        return remember('BACKDROP_ROOTS', {
+        return {
             blendHint: version >= 138,
             clipPath: version >= 142,
             maskHint: version >= 146,
             aliases: version >= 148
-        });
+        };
     },
-    get SIGNED_LOCAL_SCROLL(): boolean {
+    SIGNED_LOCAL_SCROLL(): boolean {
         // crbug.com/416697801. M147 switched AdjustRectForScrolledContent
         // from a signed offset to a scroll position.
-        return remember('SIGNED_LOCAL_SCROLL', blinkVersion() < 147);
+        return blinkVersion() < 147;
     },
-    get UNSCALED_ZOOM_RECTS(): boolean {
-        return remember('UNSCALED_ZOOM_RECTS', unscaledZoomRects());
-    },
-    get GECKO_DEFAULT_ACCENT(): number {
+    UNSCALED_ZOOM_RECTS: unscaledZoomRects,
+    GECKO_DEFAULT_ACCENT(): number {
         // Gecko can expose the same CSS AccentColor on both platforms,
         // even when the native Mac theme paints a different blue. Preserve
         // the previous fallback if feature detection isn't available.
         const standard = typeof CSS !== 'undefined' && CSS.supports?.('-moz-osx-font-smoothing', 'grayscale') === false;
-        return remember('GECKO_DEFAULT_ACCENT', standard ? 0x0060dfff : 0x007affff);
+        return standard ? 0x0060dfff : 0x007affff;
     },
-    get GECKO_FILTER_ROUNDING(): boolean {
-        return remember('GECKO_FILTER_ROUNDING', FEATURES.CSS_PAINT_MODEL === 'gecko' && testFilterRounding());
+    GECKO_FILTER_ROUNDING(): boolean {
+        return FEATURES.CSS_PAINT_MODEL === 'gecko' && testFilterRounding();
     },
-    get WEBKIT_SKIA(): boolean {
-        return remember('WEBKIT_SKIA', FEATURES.CSS_PAINT_MODEL === 'webkit' && testPatternWrap());
+    WEBKIT_RASTER(): WebKitRaster {
+        return FEATURES.CSS_PAINT_MODEL === 'webkit' && testWebKitRaster();
     },
-    get WEBKIT_SINGLE_HIGHLIGHT(): boolean {
+    WEBKIT_SKIA(): boolean {
+        return FEATURES.WEBKIT_RASTER === 'skia';
+    },
+    WEBKIT_SINGLE_HIGHLIGHT(): boolean {
         // WebKit 268265@main changed very dark relief borders in Safari 17.2.
         // CSSOM exposes only the base colour. An embedded iOS view can omit
         // Version/. Keep the current algorithm for unrecognised releases.
-        return remember(
-            'WEBKIT_SINGLE_HIGHLIGHT',
+        return (
             typeof navigator !== 'undefined' &&
-                /\bVersion\/17\.[01]\b|\bCPU (?:iPhone )?OS 17_[01](?:_|\b)/.test(navigator.userAgent)
+            /\bVersion\/17\.[01]\b|\bCPU (?:iPhone )?OS 17_[01](?:_|\b)/.test(navigator.userAgent)
         );
     },
-    get ADWAITA_CONTROLS(): boolean {
+    ADWAITA_CONTROLS(): boolean {
         // A graphics backend alone does not identify the widget palette.
-        return remember(
-            'ADWAITA_CONTROLS',
+        return (
             FEATURES.WEBKIT_SKIA &&
-                typeof CSS !== 'undefined' &&
-                CSS.supports?.('color', '-webkit-control-background') === false
+            typeof CSS !== 'undefined' &&
+            CSS.supports?.('color', '-webkit-control-background') === false
         );
     },
-    get WEBKIT_IMAGE_SIZING(): Promise<WebKitSizing | undefined> {
-        return remember('WEBKIT_IMAGE_SIZING', testWebKitImageSizing());
-    },
-    get SAMPLES_ACROSS_TILES(): Promise<boolean | undefined> {
-        return remember('SAMPLES_ACROSS_TILES', testTileEdges());
-    },
-    get SRGB_GRADIENT_DEFAULT(): boolean {
+    WEBKIT_IMAGE_SIZING: testWebKitImageSizing,
+    SAMPLES_ACROSS_TILES: testTileEdges,
+    SRGB_GRADIENT_DEFAULT(): boolean {
         // Firefox 125 and 126 accept modern colors but mix them in sRGB.
         // Only override the default if the gradient syntax is rejected.
-        return remember(
-            'SRGB_GRADIENT_DEFAULT',
+        return (
             typeof CSS !== 'undefined' &&
-                CSS.supports?.('background-image', 'linear-gradient(in oklab, red, blue)') === false
+            CSS.supports?.('background-image', 'linear-gradient(in oklab, red, blue)') === false
         );
     },
-    get REC2020_GAMMA_24(): boolean {
-        return remember('REC2020_GAMMA_24', testRec2020Gamma());
-    },
-    get SUPPORT_LCD_TEXT(): boolean {
-        return remember('SUPPORT_LCD_TEXT', testLCDText());
-    },
+    REC2020_GAMMA_24: testRec2020Gamma,
+    SUPPORT_LCD_TEXT: testLCDText,
     // CSSOM does not expose used colours for relief borders or automatic
     // decoration metrics. Only check style support when painting needs it.
-    get CSS_PAINT_MODEL(): 'gecko' | 'webkit' | 'blink' {
-        const value =
-            typeof CSS !== 'undefined' && CSS.supports?.('-moz-appearance', 'none')
-                ? 'gecko'
-                : typeof CSS !== 'undefined' && CSS.supports?.('-webkit-hyphens', 'auto')
-                  ? 'webkit'
-                  : 'blink';
-        return remember('CSS_PAINT_MODEL', value);
+    CSS_PAINT_MODEL(): 'gecko' | 'webkit' | 'blink' {
+        return typeof CSS !== 'undefined' && CSS.supports?.('-moz-appearance', 'none')
+            ? 'gecko'
+            : typeof CSS !== 'undefined' && CSS.supports?.('-webkit-hyphens', 'auto')
+              ? 'webkit'
+              : 'blink';
     },
-    get WEBKIT_DISCLOSURE(): WebKitDisclosure {
-        return remember('WEBKIT_DISCLOSURE', testDisclosure());
-    },
-    get WEBKIT_MARKERS(): { content: boolean; standaloneInside: boolean } {
-        return remember('WEBKIT_MARKERS', testWebKitMarkers());
-    },
-    get FONT_SIZED_MARKERS(): boolean {
-        return remember('FONT_SIZED_MARKERS', testFontSizedMarkers());
-    },
-    get SNAPS_LINE_BOXES(): boolean {
-        return remember('SNAPS_LINE_BOXES', testLineBoxSnapping());
-    },
-    get SUPPORT_LAYER_ORDER(): boolean {
-        return remember('SUPPORT_LAYER_ORDER', testLayerOrder());
-    },
-    get SNAPS_SHADOW_OFFSETS(): boolean {
-        return remember('SNAPS_SHADOW_OFFSETS', testShadowSnapping());
-    }
-};
+    WEBKIT_DISCLOSURE: testDisclosure,
+    WEBKIT_MARKERS: testWebKitMarkers,
+    FONT_SIZED_MARKERS: testFontSizedMarkers,
+    SNAPS_LINE_BOXES: testLineBoxSnapping,
+    SUPPORT_LAYER_ORDER: testLayerOrder,
+    SNAPS_SHADOW_OFFSETS: testShadowSnapping
+});

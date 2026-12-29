@@ -14,7 +14,9 @@
   ],
   "sideEffects": false,
   "files": [
-    "dist/",
+    "dist/*.cjs",
+    "dist/*.js",
+    "dist/types/",
     "LICENSE"
   ],
   "exports": {

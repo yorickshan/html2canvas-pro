@@ -1,18 +1,59 @@
 // Check the exact files sent to npm without workspace paths or dev dependencies.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+    copyFileSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    rmSync,
+    statSync,
+    writeFileSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { runInNewContext } from 'node:vm';
+import { gzipSync } from 'node:zlib';
 import { rolldown } from 'rolldown';
 
 const tarball = resolve(process.argv[2]);
 const cwd = mkdtempSync(join(tmpdir(), 'html2canvas-consumer-'));
 const run = (command, args) => execFileSync(command, args, { cwd, stdio: 'inherit' });
 
+// Check the actual tarball. Source maps are distributed separately, so no
+// entry point should trigger a request for a missing debug asset.
+function checkDistribution(dest) {
+    let unpacked = 0;
+    for (const entry of readdirSync(dest, { recursive: true, withFileTypes: true })) {
+        if (!entry.isFile()) continue;
+        assert.ok(!entry.name.endsWith('.map'), `Unexpected npm source map: ${entry.name}`);
+        unpacked += statSync(join(entry.parentPath, entry.name)).size;
+    }
+    const packed = statSync(tarball).size;
+    console.info(`Package: ${packed} bytes compressed, ${unpacked} bytes unpacked`);
+    // Keep the archive and installed files below half their 54d8444 sizes.
+    assert.ok(packed * 2 < 2_554_176, 'Packed size regression');
+    assert.ok(unpacked * 2 < 10_083_727, 'Unpacked size regression');
+    // The regular entries have also halved. Keep the previously minified
+    // entry and all gzip transfers below the old minified sizes.
+    const original = { cjs: 859_832, 'esm.js': 859_563, js: 878_715, 'min.js': 454_954 };
+    for (const [suffix, baseline] of Object.entries(original)) {
+        const file = `html2canvas-pro.${suffix}`;
+        const code = readFileSync(join(dest, 'dist', file));
+        assert.ok(code.includes('Released under MIT License'), `${file} is missing its MIT notice`);
+        assert.ok(!code.includes('sourceMappingURL='), `${file} has a dangling sourceMappingURL`);
+        if (suffix === 'js' || suffix === 'min.js') {
+            assert.equal(code.indexOf('\uFEFF'), 0, `${file} must identify its encoding on non-UTF-8 pages`);
+        }
+        const gzip = gzipSync(code, { level: 9 }).length;
+        console.info(`${file}: ${code.length} bytes, ${gzip} bytes gzip`);
+        assert.ok(code.length < (suffix === 'min.js' ? baseline : baseline / 2), `${file} size regression`);
+        assert.ok(gzip < 160_667, `${file} exceeds the previous minified gzip size`);
+    }
+}
+
 // Import the helpers from the installed package, with no renderer entry point.
-// Keep names readable so the check identifies which subsystem leaked in.
+// Check stable browser property names as well as unmangled source identifiers.
 async function checkHelperImports() {
     const helpers = [
         'Html2CanvasConfig',
@@ -31,9 +72,10 @@ async function checkHelperImports() {
         assert.deepEqual(chunk.imports, []);
         assert.deepEqual([...chunk.exports].sort(), helpers);
         const retained = chunk.code.match(
-            /\b(?:Tokenizer|ImageLoader|CanvasRenderer|parseFunctionArgs|borderColorForSide|VALID_VALUES|SVG_STYLE_PROPERTIES|GEORGIAN)\b/g
+            /\b(?:Tokenizer|ImageLoader|CanvasRenderer|parseFunctionArgs|borderColorForSide|VALID_VALUES|SVG_STYLE_PROPERTIES|GEORGIAN|createElement|getImageData|drawImage|hypot|fround)\b/g
         );
         assert.deepEqual([...new Set(retained)], [], 'Helper imports retained rendering code');
+        assert.ok(Buffer.byteLength(chunk.code) < 14 * 1024, 'Helper-only bundle exceeded 14 KiB');
     } finally {
         await bundle.close();
     }
@@ -47,31 +89,10 @@ try {
     assert.deepEqual(Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies }), [], 'runtime dependencies');
     const workspace = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
     assert.deepEqual(pkg.browserslist, workspace.browserslist, 'browser support policy');
+    checkDistribution(dest);
     await checkHelperImports();
-    for (const filename of ['html2canvas-pro.js', 'html2canvas-pro.min.js']) {
-        // Run the packed UMD as a script without a Node module loader.
-        const browser = {};
-        browser.window = browser;
-        runInNewContext(readFileSync(join(dest, 'dist', filename), 'utf8'), browser, { filename });
-        assert.equal(typeof browser.html2canvas, 'function');
-        assert.equal(browser.html2canvas, browser.html2canvasExports.default);
-        assert.equal(browser.html2canvas, browser.html2canvasExports.html2canvas);
-        assert.equal(typeof browser.html2canvasExports.createStrictValidator, 'function');
-    }
-    run(process.execPath, [
-        '--input-type=module',
-        '-e',
-        `import assert from 'node:assert/strict';
-         import { createRequire } from 'node:module';
-         import render, { html2canvas, createStrictValidator } from 'html2canvas-pro';
-         assert.equal(typeof render, 'function');
-         assert.equal(render, html2canvas);
-         assert.equal(typeof createStrictValidator, 'function');
-         const cjs = createRequire(import.meta.url)('html2canvas-pro');
-         assert.equal(typeof cjs.html2canvas, 'function');
-         assert.equal(cjs.default, cjs.html2canvas);
-         assert.equal(typeof cjs.createStrictValidator, 'function');`
-    ]);
+    copyFileSync(new URL('./check-package-runtime.mjs', import.meta.url), join(cwd, 'runtime.mjs'));
+    run(process.execPath, ['runtime.mjs']);
     const checks = `
         const canvas: Promise<HTMLCanvasElement> = render(document.body, { scale: 2, imageTimeout: 500 });
         const options: Partial<import('html2canvas-pro').Options> = {

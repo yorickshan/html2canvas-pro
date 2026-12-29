@@ -31,8 +31,8 @@ jobs:
               run: |
                   echo "## Bundle Size Report" >> "$GITHUB_STEP_SUMMARY"
                   for file in dist/html2canvas-pro.cjs dist/html2canvas-pro.js dist/html2canvas-pro.min.js dist/html2canvas-pro.esm.js; do
-                    if [ ! -s "$file" ]; then
-                      echo "::error file=$file::Missing or empty bundle"
+                    if [ ! -s "$file" ] || [ ! -s "$file.map" ]; then
+                      echo "::error file=$file::Missing or empty bundle or release source map"
                       exit 1
                     fi
                     size=$(stat -c%s "$file")
@@ -278,3 +278,4 @@ jobs:
                     dist/html2canvas-pro.js
                     dist/html2canvas-pro.min.js
                     dist/html2canvas-pro.esm.js
+                    dist/*.map

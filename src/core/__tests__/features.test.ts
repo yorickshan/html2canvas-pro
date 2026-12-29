@@ -137,6 +137,7 @@ const FEATURE_KEYS = [
     'GECKO_FILTER_ROUNDING',
     'SRGB_GRADIENT_DEFAULT',
     'ADWAITA_CONTROLS',
+    'WEBKIT_RASTER',
     'WEBKIT_SKIA',
     'WEBKIT_SINGLE_HIGHLIGHT',
     'WEBKIT_IMAGE_SIZING',
@@ -171,6 +172,39 @@ describe('FEATURES detection paths', () => {
         vi.restoreAllMocks();
         vi.unstubAllGlobals();
         vi.useRealTimers();
+    });
+
+    it('leaves a failed probe lazy and caches only its first successful result', () => {
+        const key = 'SNAPS_BACKGROUND_SOURCE';
+        restoreFeature(key);
+        const readAgent = vi
+            .fn()
+            .mockImplementationOnce(() => {
+                throw new Error('unavailable');
+            })
+            .mockReturnValue('Chrome/120.0.0.0');
+        vi.stubGlobal('navigator', {
+            get userAgent() {
+                return readAgent();
+            }
+        });
+        try {
+            expect(Object.keys(FEATURES).sort()).toEqual([...FEATURE_KEYS].sort());
+            expect(readAgent).not.toHaveBeenCalled();
+            expect(() => FEATURES[key]).toThrow('unavailable');
+            expect(Object.getOwnPropertyDescriptor(FEATURES, key)?.get).toBe(originalDescriptors[key].get);
+            expect(FEATURES[key]).toBe(true);
+            expect(FEATURES[key]).toBe(true);
+            expect(readAgent).toHaveBeenCalledTimes(2);
+            expect(Object.getOwnPropertyDescriptor(FEATURES, key)).toEqual({
+                configurable: true,
+                enumerable: true,
+                writable: false,
+                value: true
+            });
+        } finally {
+            restoreFeature(key);
+        }
     });
 
     it.each([
@@ -526,9 +560,10 @@ describe('FEATURES detection paths', () => {
         }
     );
 
-    it.each(['wrap', 'clamp', 'blocked', 'missing', 'other'])(
+    it.each(['wrap', 'clamp', 'blank', 'ambiguous', 'blocked', 'missing', 'other'])(
         'distinguishes WebKit raster backends with a scaled two-pixel pattern (%s)',
         (mode) => {
+            restoreFeature('WEBKIT_RASTER');
             restoreFeature('WEBKIT_SKIA');
             vi.spyOn(FEATURES, 'CSS_PAINT_MODEL', 'get').mockReturnValue(mode === 'other' ? 'blink' : 'webkit');
             const setTransform = vi.fn();
@@ -537,11 +572,13 @@ describe('FEATURES detection paths', () => {
                 createPattern: () => (mode === 'missing' ? null : { setTransform }),
                 getImageData: () => {
                     if (mode === 'blocked') throw new Error('Readback blocked');
-                    return { data: [0, 0, 0, mode === 'clamp' ? 0 : 64] };
+                    const alpha = mode === 'wrap' ? 64 : mode === 'ambiguous' ? 25 : 0;
+                    return { data: [0, 0, 0, alpha, 0, 0, 0, mode === 'blank' ? 0 : 255] };
                 }
             } as unknown as CanvasRenderingContext2D);
             expect(FEATURES.WEBKIT_SKIA).toBe(mode === 'wrap');
             expect(FEATURES.WEBKIT_SKIA).toBe(mode === 'wrap');
+            expect(FEATURES.WEBKIT_RASTER).toBe(mode === 'wrap' ? 'skia' : mode === 'clamp' ? 'core-graphics' : false);
             expect(get).toHaveBeenCalledTimes(mode === 'other' ? 0 : 1);
             if (mode !== 'other') {
                 expect(get).toHaveBeenCalledWith('2d', { alpha: true });

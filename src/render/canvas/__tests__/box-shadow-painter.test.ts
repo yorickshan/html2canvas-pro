@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Bounds } from '../../../css/layout/bounds';
 import { BoxShadow } from '../../../css/property-descriptors/box-shadow';
 import { SHADOW_MASK_OFFSET } from '../../../core/constants';
+import { FEATURES } from '../../../core/features';
 import { ElementPaint } from '../../stacking-context';
 import { Vector } from '../../vector';
 import { paintBoxShadow } from '../box-shadow-painter';
@@ -28,6 +29,8 @@ const context = () => ({
     scale: vi.fn(),
     translate: vi.fn(),
     setTransform: vi.fn(),
+    globalCompositeOperation: 'source-over',
+    filter: 'none',
     shadowOffsetX: 0,
     shadowOffsetY: 0,
     shadowBlur: 0,
@@ -84,6 +87,50 @@ beforeEach(() => {
 });
 
 describe('box-shadow painter', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it.each([1, 1.25, 2])(
+        'bounds the WebKit Core Graphics knockout to the shadow on a tall page at scale %s',
+        async (scale) => {
+            vi.spyOn(FEATURES, 'WEBKIT_RASTER', 'get').mockReturnValue('core-graphics');
+            const s = setup(scale);
+            s.ctx.canvas.height = 25230 * scale;
+            const value = shadow();
+            value.spread.number = -7.25;
+            await s.run(value);
+            // Leave room for both offsets, absolute spread, blur and subpixel coverage.
+            expect(s.ctx.rect).toHaveBeenCalledWith(36, 16, 248, 218);
+            expect(s.ctx.clip).toHaveBeenCalledWith('evenodd');
+            expect(s.ctx.fill).toHaveBeenCalledOnce();
+        }
+    );
+
+    it.each([
+        [false, 1, 'source-over', 'none'],
+        ['skia', 1, 'source-over', 'none'],
+        ['core-graphics', 0.5, 'source-over', 'none'],
+        ['core-graphics', 2, 'copy', 'none'],
+        ['core-graphics', 2, 'source-over', 'blur(60px)']
+    ] as const)(
+        'retains the viewport clip for WebKit raster=%s, scale=%s, %s, %s',
+        async (raster, scale, operation, filter) => {
+            vi.spyOn(FEATURES, 'WEBKIT_RASTER', 'get').mockReturnValue(raster);
+            const s = setup(scale);
+            s.ctx.globalCompositeOperation = operation;
+            s.ctx.filter = filter;
+            await s.run();
+            expect(s.ctx.rect).toHaveBeenCalledWith(40, 30, 320, 260);
+        }
+    );
+
+    it('preserves the inverse viewport for rotated WebKit paths', async () => {
+        vi.spyOn(FEATURES, 'WEBKIT_RASTER', 'get').mockReturnValue('core-graphics');
+        const s = setup(1);
+        s.ctx.getTransform.mockReturnValue({ a: 0, b: 1, c: -1, d: 0, e: 320, f: 0 });
+        await s.run();
+        expect(s.ctx.rect).toHaveBeenCalledWith(0, 0, 260, 320);
+    });
+
     it.each([0.5, 1, 2, 3])('scales native shadow metrics at capture scale %s', async (scale) => {
         const s = setup(scale);
         await s.run();

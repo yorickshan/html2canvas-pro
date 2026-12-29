@@ -14,6 +14,7 @@
  *   BENCH_BASELINE=/path/to/previous/html2canvas-pro.js corepack pnpm bench:render
  *   BENCH_LAYERS=1 BENCH_FORMS=1 BENCH_DOM=1 BENCH_BITMAP=1 BENCH_PIXELS=1 BENCH_BASELINE=/path/to/before.js corepack pnpm bench:render
  *   BENCH_BROWSER=firefox BENCH_BITMAP=1 BENCH_BASELINE=/path/to/before.js corepack pnpm bench:render
+ *   BENCH_BROWSER=webkit BENCH_READBACK=1 BENCH_PIXELS=1 BENCH_BASELINE=/path/to/before.js corepack pnpm bench:render
  *   BENCH_GRADIENTS=1 BENCH_PIXELS=1 BENCH_BASELINE=/path/to/before.js corepack pnpm bench:render
  */
 
@@ -35,6 +36,7 @@ const engines = { chromium, firefox, webkit };
 const engine = process.env.BENCH_BROWSER ?? 'chromium';
 if (!Object.hasOwn(engines, engine)) throw new Error(`Unknown benchmark browser: ${engine}`);
 const checkPixels = process.env.BENCH_PIXELS === '1';
+const timeReadback = process.env.BENCH_READBACK === '1';
 if (checkPixels && !BASELINE) throw new Error('BENCH_PIXELS requires a local BENCH_BASELINE');
 const RUNS = 10;
 const WARMUP = 2;
@@ -292,19 +294,26 @@ const inlineTiles = () => {
 
 // Both bundles expose the global `html2canvas`, so the pro build is loaded first
 // and aliased before the upstream build overwrites the global.
-const installBench = () => {
+const installBench = (readback) => {
     window.html2canvasPro = window.html2canvas;
     window.__run = async (globalName, selector) => {
         const start = performance.now();
+        let canvas;
         try {
-            const canvas = await window[globalName](document.querySelector(selector), { logging: false, scale: 1 });
-            const result = { ms: performance.now() - start, width: canvas.width, height: canvas.height };
-            // Each invocation owns its output. Release the backing bitmap
-            // after timing, before the next measured capture allocates one.
-            canvas.width = canvas.height = 0;
-            return result;
+            canvas = await window[globalName](document.querySelector(selector), { logging: false, scale: 1 });
+            const { width, height } = canvas;
+            if (readback) {
+                // A deferred draw can otherwise be charged to the next library.
+                // Read all pixels without allocating a second full-page bitmap.
+                const ctx = canvas.getContext('2d');
+                for (let y = 0; y < height; y += 256) ctx.getImageData(0, y, width, Math.min(256, height - y));
+            }
+            return { ms: performance.now() - start, width, height };
         } catch (err) {
             return { error: String(err && err.message ? err.message : err) };
+        } finally {
+            // Release the bitmap after timing, including on readback errors.
+            if (canvas) canvas.width = canvas.height = 0;
         }
     };
 };
@@ -323,7 +332,7 @@ const stats = (values) => {
 
 const fmt = (ms) => (ms == null ? '   n/a    ' : `${ms.toFixed(1)} ms`.padStart(9));
 
-// Keep pixel readback out of every timed run. Compare in strips so a
+// Keep the pixel comparison outside the timed runs. Compare in strips so a
 // long page needs no additional full-size pair of RGBA arrays.
 const comparePixels = async (selector) => {
     const element = document.querySelector(selector);
@@ -368,7 +377,7 @@ const benchFixture = async (page, label, fixture, check, count, selector = 'body
         throw new Error(`Unexpected benchmark content in ${label}`);
     }
     await page.addScriptTag({ path: PRO_UMD });
-    await page.evaluate(installBench);
+    await page.evaluate(installBench, timeReadback);
     await page.addScriptTag({ path: COMPARISON_UMD });
     const run = (name) =>
         evaluateWithTimeout(page, name, ([name, selector]) => window.__run(name, selector), [name, selector]);
@@ -445,6 +454,7 @@ const pkg = JSON.parse(await readFile(path.join(ROOT, 'package.json'), 'utf8'));
 
 console.log(`\nRender benchmark — html2canvas-pro ${pkg.version} vs ${comparison}`);
 if (BASELINE) console.log(`Baseline: ${COMPARISON_UMD}`);
+if (timeReadback) console.log('Timed runs include full canvas pixel readback in 256-row strips.');
 console.log('Playwright (headless), scale: 1 pinned for both, runs interleaved\n');
 
 const browser = await engines[engine].launch();

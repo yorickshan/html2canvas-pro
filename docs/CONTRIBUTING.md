@@ -25,8 +25,14 @@ corepack pnpm pack --out tmp/html2canvas-pro.tgz
 node scripts/check-package.mjs tmp/html2canvas-pro.tgz
 ```
 
-The check loads ESM, CommonJS and both UMD bundles. It compiles consumers
-with both compilers against the packaged declarations. It also bundles a
+The check measures the archive, unpacked files and each standalone entry
+in bytes, including gzip at level 9. Compare like-for-like entries across
+revisions. Removing source maps reduces install size without changing
+the number of JavaScript bytes served to a browser.
+
+The check loads ESM, CommonJS and both UMD bundles, exercises their public
+APIs and compiles consumers with both compilers against the packaged
+declarations. It also bundles a
 browser client that imports only the configuration, validators and
 performance monitor. That client should not pull in the CSS tokenizer,
 image loader, canvas renderer, function argument parser or border
@@ -152,11 +158,12 @@ corepack pnpm build
 BENCH_BASELINE=/path/to/previous/html2canvas-pro.js corepack pnpm bench:render
 BENCH_LAYERS=1 BENCH_FORMS=1 BENCH_DOM=1 BENCH_BITMAP=1 BENCH_PIXELS=1 BENCH_BASELINE=/path/to/previous/html2canvas-pro.js corepack pnpm bench:render
 BENCH_BROWSER=firefox BENCH_BITMAP=1 BENCH_BASELINE=/path/to/previous/html2canvas-pro.js corepack pnpm bench:render
+BENCH_BROWSER=webkit BENCH_READBACK=1 BENCH_PIXELS=1 BENCH_BASELINE=/path/to/previous/html2canvas-pro.js corepack pnpm bench:render
 BENCH_GRADIENTS=1 BENCH_PIXELS=1 BENCH_BASELINE=/path/to/previous/html2canvas-pro.js corepack pnpm bench:render
 BENCH_BASELINE=/path/to/previous/html2canvas-pro.js node scripts/benchmarks/cancellation.bench.mjs
 ```
 
-The benchmark interleaves runs and checks canvas dimensions. Each timed
+The benchmark interleaves runs and checks canvas dimensions. By default, each timed
 run measures the call through promise resolution and releases its output
 bitmap after recording the time and size. This keeps a large preceding
 capture from depending on the timing of browser garbage collection.
@@ -175,6 +182,11 @@ Use `BENCH_BROWSER` to select `chromium`
 (the default), `firefox` or `webkit`. Compare timings within one engine
 on the same machine. The output must say `local baseline` when comparing
 two local builds.
+
+`BENCH_READBACK=1` includes reading all pixels in 256-row strips in each
+timed run. Use it to measure the cost of obtaining the bitmap on engines
+that defer drawing until the next canvas operation. This timing includes
+the pixel transfer. Compare the two builds with the same setting.
 
 `BENCH_PIXELS`
 requires a local baseline. It compares a separate pair of captures in
@@ -285,11 +297,25 @@ Rolldown → CJS bundle (dist/html2canvas-pro.cjs)
 ```
 
 - `corepack pnpm build` — full build (tsc + rolldown + reftest list)
-- All bundles retain licences. ESM and CommonJS also retain the annotations
+- All four entries are standalone and minified. The standard UMD, ESM and
+  CommonJS entries preserve public function and class names. All bundles
+  retain licences. ESM and CommonJS also retain the annotations
   that let downstream bundlers remove unused initializers. Only mark an
   initializer as pure if dropping its result cannot change other code.
-  Find API documentation in the declarations and original TypeScript in the
-  source maps.
+- `scripts/bundle-properties.ts` selects internal names across the full
+  module graph. A property can occur on more than one type. Reserve names
+  used by host APIs, options or dynamic keys across the entire bundle.
+  When adding a browser extension, declare its keys in `src/global.d.ts`
+  or explicitly exclude the spelling and test the packed bundle.
+- `scripts/bundle-numerics.ts` shares frequently used, receiver-independent
+  math operations. Keep each binding separate for tree shaking.
+- Keep the UTF-8 byte order mark at the start of both UMD files. Without
+  a charset in the response, classic scripts can inherit the page encoding
+  and corrupt non-ASCII list markers or fail to parse.
+- The declarations contain API documentation. Local builds write hidden
+  source maps with embedded TypeScript to `dist/`. The release workflow
+  attaches them to the matching GitHub release. Keep the maps out of npm
+  and avoid dangling `sourceMappingURL` comments.
 - Git hooks (Husky + lint-staged) run prettier + eslint on staged files
 
 ## Release Process

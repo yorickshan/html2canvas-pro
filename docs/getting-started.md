@@ -35,7 +35,16 @@ If you don't use a bundler, load the UMD bundle directly — it exposes the glob
 </script>
 ```
 
-Other bundles in the npm package: `html2canvas-pro.esm.js` (ESM), `html2canvas-pro.cjs` (CommonJS), `html2canvas-pro.js` (UMD), `html2canvas-pro.min.js` (UMD, minified).
+Each entry in `dist/` includes the full renderer and works without fetching additional JavaScript.
+The npm package supplies `html2canvas-pro.esm.js` for ESM, `html2canvas-pro.cjs` for CommonJS
+and two UMD scripts. Use `html2canvas-pro.min.js` for the smallest script or
+`html2canvas-pro.js` to preserve public function names.
+
+All four files are minified. For TypeScript debugging, download the matching
+`.map` file from the [same release](https://github.com/yorickshan/html2canvas-pro/releases)
+and attach it to the corresponding script in your developer tools. Local builds
+produce these maps alongside the scripts. The npm package omits the maps and
+the scripts do not request them automatically.
 
 ## Interactive Demo
 

@@ -175,7 +175,7 @@ export const paintBoxShadow = async (
         (await paintShadowSurface(ctx, paint, shadow, options, budget, space))
     )
         return;
-    const padding = paddingBox(paint.container);
+    const box = shadow.inset ? paddingBox(paint.container) : paint.container.bounds;
     ctx.save();
     try {
         if (shadow.inset && shadow.blur.number === 0) {
@@ -183,7 +183,7 @@ export const paintBoxShadow = async (
             ctx.clip();
             complement(
                 ctx,
-                padding,
+                box,
                 transformPath(insetHole(paint, shadow), shadow.offsetX.number, shadow.offsetY.number, 0, 0)
             );
             ctx.fillStyle = asString(shadow.color);
@@ -199,9 +199,8 @@ export const paintBoxShadow = async (
             ) + 2;
         // Displace in OUTPUT pixels, not along a CSS axis. A rotated or reflected
         // local x axis need not point off the left edge of the output bitmap.
-        const sourceBounds = shadow.inset
-            ? padding.add(-margin, -margin, 2 * margin, 2 * margin)
-            : paint.container.bounds.add(-spread, -spread, 2 * spread, 2 * spread);
+        const grow = shadow.inset ? margin : spread;
+        const sourceBounds = grow === 0 ? box : box.add(-grow, -grow, 2 * grow, 2 * grow);
         const { a, b, c, d, e, f } = matrix;
         const right = sourceBounds.left + sourceBounds.width;
         const bottom = sourceBounds.top + sourceBounds.height;
@@ -212,17 +211,29 @@ export const paintBoxShadow = async (
             a * sourceBounds.left + c * bottom + e
         );
         const displacement = Math.max(SHADOW_MASK_OFFSET, maxX + margin * space.scale + 2);
-        if (shadow.inset) {
+        const border = shadow.inset ? null : calculateBorderBoxPath(paint.curves);
+        if (border) {
+            // Core Graphics can rasterize a page-sized clip per outer shadow.
+            // On WebKit's Skia backend even an axis-aligned clip can change
+            // rounded-edge coverage. Filters can also extend the painted area.
+            const local =
+                FEATURES.WEBKIT_RASTER === 'core-graphics' &&
+                a === d &&
+                a >= 1 &&
+                b === 0 &&
+                c === 0 &&
+                ctx.globalCompositeOperation === 'source-over' &&
+                (!ctx.filter || ctx.filter === 'none');
+            complement(ctx, local ? box.add(-margin, -margin, 2 * margin, 2 * margin) : viewport, border);
+            ctx.clip('evenodd');
+        } else {
             createCanvasPath(ctx, calculatePaddingBoxPath(paint.curves));
             ctx.clip();
-        } else {
-            complement(ctx, viewport, calculateBorderBoxPath(paint.curves));
-            ctx.clip('evenodd');
         }
         // Current paths retain their device coordinates across transform changes.
         ctx.setTransform(a, b, c, d, e - displacement, f);
-        if (shadow.inset) complement(ctx, sourceBounds, insetHole(paint, shadow));
-        else createCanvasPath(ctx, spreadShadowPath(calculateBorderBoxPath(paint.curves), spread));
+        if (border) createCanvasPath(ctx, spreadShadowPath(border, spread));
+        else complement(ctx, sourceBounds, insetHole(paint, shadow));
         ctx.setTransform(a, b, c, d, e, f);
         const offsetX = displacement + a * shadow.offsetX.number + c * shadow.offsetY.number;
         const offsetY = b * shadow.offsetX.number + d * shadow.offsetY.number;
