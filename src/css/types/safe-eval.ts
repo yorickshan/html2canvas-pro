@@ -1,80 +1,61 @@
-import { at } from '../../core/util';
+import { CSSValue, Parser } from '../syntax/parser';
+import { TokenType } from '../syntax/tokenizer';
+
 /**
- * Safe arithmetic expression evaluator — replaces `new Function()`.
- *
- * Supports only: numbers, +, -, *, /, parentheses.
- * Does NOT execute arbitrary code. Returns NaN on any illegal token.
+ * Evaluate one CSS sum directly from the parser's tokens. A signed number
+ * is a single token. Keep the last product separate until the next + or -
+ * so multiplication and division bind first, without allocating an RPN
+ * stack or re-tokenizing values after unit and channel substitution.
  */
+export const evaluateCalc = <T>(
+    tokens: readonly CSSValue[],
+    context: T,
+    resolve: (context: T, token: CSSValue) => number
+): number => {
+    let sum = 0;
+    let product = 0;
+    let operator = '+';
+    for (const token of tokens) {
+        if (token.type === TokenType.WHITESPACE_TOKEN) continue;
+        if (!operator) {
+            if (token.type !== TokenType.DELIM_TOKEN || !'+-*/'.includes(token.value)) return NaN;
+            operator = token.value;
+            continue;
+        }
+        if (token.type === TokenType.DELIM_TOKEN) return NaN;
+        const value =
+            (token.type === TokenType.FUNCTION && token.name === 'calc') ||
+            (token.type === TokenType.LEFT_PARENTHESIS_TOKEN && 'values' in token)
+                ? evaluateCalc(token.values, context, resolve)
+                : resolve(context, token);
+        if (!Number.isFinite(value)) return NaN;
+        if (operator === '*') {
+            product *= value;
+        } else if (operator === '/') {
+            if (value === 0) return NaN;
+            product /= value;
+        } else {
+            sum += product;
+            product = operator === '-' ? -value : value;
+        }
+        operator = '';
+    }
+    const result = sum + product;
+    return !operator && Number.isFinite(result) ? result : NaN;
+};
 
-// Regex that matches a token: number (int or float) | operator | parentheses
-const ARITH_TOKEN_RE = /(\d+(?:\.\d+)?|[+\-*/()])/g;
-
+// Standalone arithmetic also permits compact sums such as 7+2*3, and
+// unlike CSS it must reject unmatched parentheses at end of input.
 const safeEvalArithmetic = (expr: string): number => {
-    const tokens = expr.match(ARITH_TOKEN_RE);
-    if (!tokens) {
-        return NaN;
+    if (/[^\d.eE\s+*/()-]/.test(expr)) return NaN;
+    let depth = 0;
+    for (const ch of expr) {
+        if (ch === '(') depth++;
+        if (ch === ')' && --depth < 0) return NaN;
     }
-
-    // Shunting-yard algorithm: infix → postfix (RPN), then evaluate.
-    const output: (number | string)[] = [];
-    const ops: string[] = [];
-    const precedence: Record<string, number> = { '+': 1, '-': 1, '*': 2, '/': 2 };
-
-    for (const tok of tokens) {
-        if (/^\d+(?:\.\d+)?$/.test(tok)) {
-            output.push(parseFloat(tok));
-        } else if (tok === '(') {
-            ops.push(tok);
-        } else if (tok === ')') {
-            while (ops.length && ops[ops.length - 1] !== '(') {
-                output.push(ops.pop()!);
-            }
-            if (!ops.length) return NaN; // mismatched parens
-            ops.pop(); // discard '('
-        } else {
-            // operator: + - * /
-            while (ops.length && (precedence[at(ops, ops.length - 1)] ?? 0) >= (precedence[tok] ?? 0)) {
-                output.push(ops.pop()!);
-            }
-            ops.push(tok);
-        }
-    }
-
-    while (ops.length) {
-        const op = ops.pop()!;
-        if (op === '(') return NaN; // mismatched parens
-        output.push(op);
-    }
-
-    // Evaluate RPN
-    const stack: number[] = [];
-    for (const item of output) {
-        if (typeof item === 'number') {
-            stack.push(item);
-        } else {
-            const b = stack.pop();
-            const a = stack.pop();
-            if (a === undefined || b === undefined) return NaN;
-            switch (item) {
-                case '+':
-                    stack.push(a + b);
-                    break;
-                case '-':
-                    stack.push(a - b);
-                    break;
-                case '*':
-                    stack.push(a * b);
-                    break;
-                case '/':
-                    stack.push(b === 0 ? NaN : a / b);
-                    break;
-                default:
-                    return NaN;
-            }
-        }
-    }
-
-    return stack.length === 1 ? (stack[0] ?? NaN) : NaN;
+    if (depth) return NaN;
+    const tokens = Parser.parseValues(expr.replace(/([\d)])\s*([+-])/g, '$1 $2 '));
+    return evaluateCalc(tokens, null, (_, token) => (token.type === TokenType.NUMBER_TOKEN ? token.number : NaN));
 };
 
 export default safeEvalArithmetic;

@@ -10,6 +10,8 @@
  */
 import { describe, it, expect } from 'vitest';
 import { CSSParsedDeclaration } from '../index';
+import { OVERFLOW } from '../property-descriptors/overflow';
+import { CONTAIN } from '../property-descriptors/contain';
 import { Parser } from '../syntax/parser';
 import { Context } from '../../core/context';
 import { Tokenizer, TokenType } from '../syntax/tokenizer';
@@ -77,6 +79,84 @@ const declaration = (overrides: Record<string, string>): CSSStyleDeclaration => 
         }
     });
 };
+
+describe('paint containment', () => {
+    it.each(['paint', 'strict', 'content', 'inline-size paint'])(
+        'uses the padding edge for %s even with visible overflow',
+        (contain) => {
+            const parsed = new CSSParsedDeclaration(context, declaration({ contain }));
+            expect([parsed.overflowX, parsed.overflowY]).toEqual([OVERFLOW.CLIP, OVERFLOW.CLIP]);
+        }
+    );
+    it('keeps scrollable overflow and adds the implicit isolation of auto content', () => {
+        const parsed = new CSSParsedDeclaration(
+            context,
+            declaration({ contentVisibility: 'auto', overflow: 'hidden auto' })
+        );
+        expect(parsed.contain).toBe(CONTAIN.PAINT_ISOLATION);
+        expect([parsed.overflowX, parsed.overflowY]).toEqual([OVERFLOW.HIDDEN, OVERFLOW.AUTO]);
+    });
+    it.each(['layout', 'style', 'size layout'])('does not turn %s into paint containment', (contain) => {
+        const parsed = new CSSParsedDeclaration(context, declaration({ contain }));
+        expect([parsed.overflowX, parsed.overflowY]).toEqual([OVERFLOW.VISIBLE, OVERFLOW.VISIBLE]);
+    });
+    it.each(['contents', 'inline', 'inline list-item', 'table-row', 'table-row-group', 'ruby'])(
+        'does not clip a %s box to its bounds',
+        (display) => {
+            const parsed = new CSSParsedDeclaration(context, declaration({ display, contain: 'paint' }));
+            expect([parsed.overflowX, parsed.overflowY]).toEqual([OVERFLOW.VISIBLE, OVERFLOW.VISIBLE]);
+        }
+    );
+});
+
+describe('horizontal text decoration', () => {
+    it.each(['under', 'from-font', 'under right'])('keeps %s on the declaring box', (position) => {
+        const parsed = new CSSParsedDeclaration(
+            context,
+            declaration({
+                textDecorationLine: 'underline',
+                textUnderlinePosition: position
+            })
+        );
+        expect(parsed.textUnderlinePosition).toBe(position);
+    });
+
+    it('does not read underline positions for undecorated text', () => {
+        const style = new Proxy(declaration({ textDecorationLine: 'none' }), {
+            get(target, key) {
+                if (key === 'textUnderlinePosition') throw new Error('unexpected style read');
+                return Reflect.get(target, key);
+            }
+        });
+        expect(new CSSParsedDeclaration(context, style).textUnderlinePosition).toBeUndefined();
+    });
+});
+
+describe('background attachment', () => {
+    it('retains the attachment of a scrollable solid colour', () => {
+        const style = declaration({ backgroundColor: 'red', overflow: 'hidden', backgroundAttachment: 'local' });
+        expect(new CSSParsedDeclaration(context, style).backgroundAttachment).toEqual(['local']);
+    });
+
+    it('preserves positions of inactive layers in computed lists', () => {
+        const style = declaration({
+            backgroundImage: 'none, linear-gradient(red, blue), none, linear-gradient(blue, red)',
+            backgroundAttachment: 'scroll, fixed, scroll'
+        });
+        const parsed = new CSSParsedDeclaration(context, style);
+        expect(parsed.background.attachment).toEqual(['scroll', 'fixed', 'scroll']);
+    });
+
+    it('does not read an attachment for the default background', () => {
+        const style = new Proxy(declaration({}), {
+            get(target, key) {
+                if (key === 'backgroundAttachment') throw new Error('unexpected style read');
+                return Reflect.get(target, key);
+            }
+        });
+        expect(new CSSParsedDeclaration(context, style).backgroundAttachment).toBeUndefined();
+    });
+});
 
 describe('CSSParsedDeclaration with whitespace-only computed values (issue #225)', () => {
     it('does not throw when color is whitespace-only', () => {

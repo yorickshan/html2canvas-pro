@@ -11,7 +11,7 @@ html2canvas-pro has several advantages over the original html2canvas, including:
 
 ## Layout & Rendering
 - **`clip-path` support** — `inset()`, `rect()`, `xywh()`, `circle()`, `ellipse()`, `polygon()`, `path()`
-- **`mask-image` support** — alpha masks with position / size / repeat, composited on a dedicated surface
+- **[CSS masking](./features.md#mask-support)** supports alpha and luminance layers, independent clipping and the four standard composition operations.
 - **`backdrop-filter`** — frosted-glass captures with the same filter-chain support as the filter surface path (see [Backdrop-filter support](./features#backdrop-filter-support))
 - **`background-clip: text`** — gradient text rendered on a device-pixel surface, sharp at any `devicePixelRatio`
 - **Complete gradient family** — `linear-gradient()`, `radial-gradient()`, `conic-gradient()` and all `repeating-*` variants
@@ -23,8 +23,8 @@ html2canvas-pro has several advantages over the original html2canvas, including:
 - **Counters & quotes** — `counter-increment` / `counter-reset` and the `quotes` property for `content`
 
 ## DOM Coverage
-- **Shadow DOM & Web Components** — slot assignment, shadow-root cloning, and automatic iframe placement inside the shadow root
-- **Custom elements** — shadow roots and attributes are preserved in clones
+- **Shadow DOM & Web Components** — open shadow roots, named and manual slots, fallback content and automatic iframe placement
+- **Custom elements** — clones preserve attributes and composed children without re-running the component constructor
 - **Fieldset & legend** — legend bounds are centered like the browser does
 - **CJK text** — correct alphabetic baseline with `letter-spacing`, and `white-space` aware textarea wrapping
 

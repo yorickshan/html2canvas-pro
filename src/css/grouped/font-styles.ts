@@ -1,4 +1,6 @@
 import type { CSSParsedDeclaration } from '../index';
+import { isDimensionToken } from '../syntax/parser';
+import { isBlink, isWebKit } from '../../core/paint-model';
 
 /**
  * Read-only grouped accessor for font/text-related CSS properties.
@@ -95,3 +97,83 @@ export class FontStyles {
         return this.styles.paintOrder;
     }
 }
+
+export type CanvasFontStyle = Pick<
+    CSSParsedDeclaration,
+    'fontFamily' | 'fontKerning' | 'fontWeight' | 'fontSize' | 'fontStyle' | 'fontVariant' | 'direction' | 'language'
+>;
+
+// The DOM baseline probe and the canvas must resolve the same typeface.
+export const fontComponents = (styles: CanvasFontStyle): [string, string, string] => {
+    const fontVariant = styles.fontVariant
+        .filter((variant) => variant === 'normal' || variant === 'small-caps')
+        .join('');
+    const fontFamily = styles.fontFamily.join(', ');
+    const fontSize = isDimensionToken(styles.fontSize)
+        ? `${styles.fontSize.number}${styles.fontSize.unit}`
+        : `${styles.fontSize.number}px`;
+
+    return [[styles.fontStyle, fontVariant, styles.fontWeight, fontSize, fontFamily].join(' '), fontFamily, fontSize];
+};
+
+// Earlier Blink and WebKit resolve generic faces from the canvas's computed
+// language. Only a private canvas may be bound, and only inside the clone.
+// One slot per capture also bounds retention across nested masks and layers.
+export class CanvasLanguage {
+    private root?: ShadowRoot;
+    private bound?: { canvas: HTMLCanvasElement; owner: Document; original: string | null };
+    constructor(private readonly doc: Document) {}
+
+    select(canvas: HTMLCanvasElement, language: string): void {
+        if (this.bound?.canvas !== canvas || language === 'inherit') this.release();
+        if (language === 'inherit' || !this.doc.body) return;
+        if (!this.bound) {
+            if (canvas.parentNode) return;
+            if (!this.root) {
+                const host = this.doc.createElement('div');
+                host.style.cssText =
+                    'all:initial!important;position:fixed!important;inset:0 auto auto 0!important;width:0!important;height:0!important;visibility:hidden!important;contain:strict!important';
+                try {
+                    this.root = host.attachShadow({ mode: 'closed' });
+                } catch {
+                    return;
+                }
+            }
+            this.bound = { canvas, owner: canvas.ownerDocument, original: canvas.getAttribute('lang') };
+            this.doc.body.appendChild(this.root.host);
+            this.root.appendChild(canvas);
+        }
+        if (canvas.getAttribute('lang') !== language) canvas.lang = language;
+    }
+
+    release(): void {
+        if (!this.bound) return;
+        const { canvas, owner, original } = this.bound;
+        this.bound = undefined;
+        canvas.remove();
+        this.root!.host.remove();
+        if (original === null) canvas.removeAttribute('lang');
+        else canvas.lang = original;
+        if (owner !== canvas.ownerDocument) owner.adoptNode(canvas);
+    }
+}
+
+// Use the same shaping when checking an advance and painting it. Blink
+// can kern across spaces in layout while Canvas "auto" shapes each word.
+export const setCanvasFont = (
+    ctx: CanvasRenderingContext2D,
+    font: string,
+    kerning: string,
+    language = 'inherit',
+    languages?: CanvasLanguage
+): void => {
+    // Set the language before resolving the font, including an explicit reset.
+    if ('lang' in ctx) {
+        if (ctx.lang !== language) ctx.lang = language;
+    } else if (languages && (isBlink() || isWebKit()))
+        languages.select((ctx as CanvasRenderingContext2D).canvas, language);
+    ctx.font = font;
+    if (typeof ctx.fontKerning !== 'string') return;
+    const mode = kerning === 'none' || kerning === 'normal' ? kerning : isBlink() ? 'normal' : 'auto';
+    if (ctx.fontKerning !== mode) ctx.fontKerning = mode;
+};

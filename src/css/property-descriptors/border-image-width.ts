@@ -1,5 +1,5 @@
 import { IPropertyListDescriptor, PropertyDescriptorParsingType } from '../property-descriptor';
-import { at } from '../../core/util';
+import { expandBorderSides } from '../types';
 import { CSSValue, isIdentToken } from '../syntax/parser';
 import { TokenType } from '../syntax/tokenizer';
 import { Context } from '../../core/context';
@@ -10,12 +10,7 @@ export type BorderImageWidthSide =
     | { kind: 'percentage'; value: number }
     | { kind: 'number'; value: number };
 
-// Expand one to four shorthand values in physical top/right/bottom/left order.
-export const expandBorderSides = <T>(sides: T[]): [T, T, T, T] => {
-    const top = at(sides, 0);
-    const right = sides[1] ?? top;
-    return [top, right, sides[2] ?? top, sides[3] ?? right];
-};
+export { expandBorderSides };
 
 const parseSide = (token: CSSValue): BorderImageWidthSide | null => {
     if (isIdentToken(token) && token.value === 'auto') {

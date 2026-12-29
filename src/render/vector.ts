@@ -17,3 +17,15 @@ export class Vector implements IPath {
 }
 
 export const isVector = (path: Path): path is Vector => path.type === PathType.VECTOR;
+
+export const rectanglePath = (
+    left: number,
+    top: number,
+    right: number,
+    bottom: number
+): [Vector, Vector, Vector, Vector] => [
+    new Vector(left, top),
+    new Vector(right, top),
+    new Vector(right, bottom),
+    new Vector(left, bottom)
+];

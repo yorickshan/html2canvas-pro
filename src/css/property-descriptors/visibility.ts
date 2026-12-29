@@ -1,25 +1,12 @@
-import { IPropertyIdentValueDescriptor, PropertyDescriptorParsingType } from '../property-descriptor';
-import { Context } from '../../core/context';
+import { keyword } from '../property-descriptor';
+
 export const enum VISIBILITY {
     VISIBLE = 0,
     HIDDEN = 1,
     COLLAPSE = 2
 }
 
-export const visibility: IPropertyIdentValueDescriptor<VISIBILITY> = {
-    name: 'visibility',
-    initialValue: 'none',
-    prefix: false,
-    type: PropertyDescriptorParsingType.IDENT_VALUE,
-    parse: (_context: Context, visibility: string) => {
-        switch (visibility) {
-            case 'hidden':
-                return VISIBILITY.HIDDEN;
-            case 'collapse':
-                return VISIBILITY.COLLAPSE;
-            case 'visible':
-            default:
-                return VISIBILITY.VISIBLE;
-        }
-    }
-};
+export const visibility = keyword<VISIBILITY>('visibility', 'none', VISIBILITY.VISIBLE, {
+    hidden: VISIBILITY.HIDDEN,
+    collapse: VISIBILITY.COLLAPSE
+});

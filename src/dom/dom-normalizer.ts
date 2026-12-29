@@ -5,6 +5,10 @@
  */
 
 import { CSSParsedDeclaration } from '../css';
+import { isReliefStyle } from '../css/property-descriptors/border-style';
+import { isBlink } from '../core/paint-model';
+import { showAutoContent } from './content-visibility';
+import { restoreInlineStyle } from './copy-css-styles';
 import { isHTMLElementNode, isSVGElementNode } from './node-type-guards';
 
 export interface OriginalStyles {
@@ -18,6 +22,35 @@ export interface OriginalStyles {
  * This includes disabling animations and neutralizing transforms.
  */
 export class DOMNormalizer {
+    // Blink uses a neutral base for currentColor on 3D borders. CSSOM
+    // resolves it to the text colour, which can also be an explicit RGB.
+    // A batch can supply an active probe. Otherwise change only the
+    // element in the cloned document and restore its exact inline styles.
+    static resolveBorderColors(
+        element: Element,
+        s: CSSParsedDeclaration,
+        computed: CSSStyleDeclaration,
+        activeProbe?: string
+    ): void {
+        const top = isReliefStyle(s.borderTopStyle) && s.borderTopColor === s.color;
+        const right = isReliefStyle(s.borderRightStyle) && s.borderRightColor === s.color;
+        const bottom = isReliefStyle(s.borderBottomStyle) && s.borderBottomColor === s.color;
+        const left = isReliefStyle(s.borderLeftStyle) && s.borderLeftColor === s.color;
+        if (!(top || right || bottom || left) || !isBlink() || !isHTMLElementNode(element)) return;
+
+        const original = activeProbe ? undefined : { inline: element.getAttribute('style') };
+        const probe = activeProbe ?? (computed.color === 'rgb(1, 2, 3)' ? 'rgb(4, 5, 6)' : 'rgb(1, 2, 3)');
+        try {
+            if (original) element.style.setProperty('color', probe, 'important');
+            if (top && computed.borderTopColor === probe) s.borderTopColor = 0xeeeeeeff;
+            if (right && computed.borderRightColor === probe) s.borderRightColor = 0xeeeeeeff;
+            if (bottom && computed.borderBottomColor === probe) s.borderBottomColor = 0xeeeeeeff;
+            if (left && computed.borderLeftColor === probe) s.borderLeftColor = 0xeeeeeeff;
+        } finally {
+            if (original) DOMNormalizer.restoreElement(element, original);
+        }
+    }
+
     /**
      * Normalize a single element and return original styles.
      *
@@ -52,16 +85,27 @@ export class DOMNormalizer {
      * @param styles - Parsed CSS styles
      * @returns Original inline style for restoration, if anything changed
      */
-    static normalizeElement(element: Element, styles: CSSParsedDeclaration): OriginalStyles | undefined {
+    static normalizeElement(
+        element: Element,
+        styles: CSSParsedDeclaration,
+        computed?: CSSStyleDeclaration
+    ): OriginalStyles | undefined {
+        // A nested frame or a new rule in a clone hook may introduce
+        // automatic content that wasn't present in the source document.
+        const automatic = computed?.contentVisibility === 'auto';
         const transformed = styles.isTransformed();
         const animated = styles.animationDuration.some((duration) => duration > 0);
         // The common path needs neither a style snapshot nor a DOM reference.
-        if ((!transformed && !animated) || (!isHTMLElementNode(element) && !isSVGElementNode(element))) {
+        if ((!automatic && !transformed && !animated) || (!isHTMLElementNode(element) && !isSVGElementNode(element))) {
             return undefined;
         }
 
         const original = { inline: element.getAttribute('style') };
         const style = element.style;
+        // The clone's stylesheet cannot reach a shadow tree or override
+        // inline !important transitions while neutralizing transforms.
+        style.setProperty('transition-property', 'none', 'important');
+        if (automatic) showAutoContent(style, computed.contain);
         if (animated) style.setProperty('animation-duration', '0s', 'important');
         // Author !important rules must also be neutralised for measurement.
         // An identity transform keeps the containing block for descendants
@@ -74,8 +118,6 @@ export class DOMNormalizer {
     }
 
     static restoreElement(element: Element, original?: OriginalStyles): void {
-        if (!original) return;
-        if (original.inline === null) element.removeAttribute('style');
-        else element.setAttribute('style', original.inline);
+        if (original) restoreInlineStyle(element, original.inline);
     }
 }

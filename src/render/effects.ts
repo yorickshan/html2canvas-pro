@@ -2,6 +2,7 @@ import { Matrix } from '../css/property-descriptors/transform';
 import { at } from '../core/util';
 import { MixBlendMode, MIX_BLEND_MODE } from '../css/property-descriptors/mix-blend-mode';
 import { Path } from './path';
+import type { Box } from './box-sizing';
 
 export const enum EffectType {
     TRANSFORM = 0,
@@ -22,6 +23,25 @@ export interface IElementEffect {
     readonly target: number;
 }
 
+/** Shared ancestor prefix. Materialise only when switching branches or
+ * projecting a complete group. A deep chain retains one link per effect. */
+export class EffectPath {
+    readonly length: number;
+
+    constructor(
+        readonly parent: EffectPath | undefined,
+        readonly effect: IElementEffect
+    ) {
+        this.length = (parent?.length ?? 0) + 1;
+    }
+
+    toArray(): IElementEffect[] {
+        const effects = new Array<IElementEffect>(this.length);
+        for (let path: EffectPath | undefined = this; path; path = path.parent) effects[path.length - 1] = path.effect;
+        return effects;
+    }
+}
+
 export class TransformEffect implements IElementEffect {
     readonly type: EffectType = EffectType.TRANSFORM;
     readonly target: number = EffectTarget.BACKGROUND_BORDERS | EffectTarget.CONTENT;
@@ -36,10 +56,15 @@ export class TransformEffect implements IElementEffect {
 export class ClipEffect implements IElementEffect {
     readonly type: EffectType = EffectType.CLIP;
 
+    declare readonly strip?: { axis: 'x' | 'y'; start: number; size: number; limit?: Box };
+
     constructor(
         readonly path: Path[],
-        readonly target: EffectTarget
-    ) {}
+        readonly target: EffectTarget,
+        strip?: ClipEffect['strip']
+    ) {
+        if (strip) this.strip = strip;
+    }
 }
 
 export class OpacityEffect implements IElementEffect {
@@ -62,29 +87,10 @@ export class ClipPathEffect implements IElementEffect {
     constructor(readonly applyClip: (ctx: CanvasRenderingContext2D) => void) {}
 }
 
-/**
- * Maps a CSS mix-blend-mode value to the corresponding Canvas {@link GlobalCompositeOperation}.
- * All CSS blend mode values are supported by the Canvas 2D API except 'normal',
- * which maps to the default 'source-over'.
- */
-const MIX_BLEND_MODE_TO_COMPOSITE: Record<MixBlendMode, GlobalCompositeOperation> = {
-    [MIX_BLEND_MODE.NORMAL]: 'source-over',
-    [MIX_BLEND_MODE.MULTIPLY]: 'multiply',
-    [MIX_BLEND_MODE.SCREEN]: 'screen',
-    [MIX_BLEND_MODE.OVERLAY]: 'overlay',
-    [MIX_BLEND_MODE.DARKEN]: 'darken',
-    [MIX_BLEND_MODE.LIGHTEN]: 'lighten',
-    [MIX_BLEND_MODE.COLOR_DODGE]: 'color-dodge',
-    [MIX_BLEND_MODE.COLOR_BURN]: 'color-burn',
-    [MIX_BLEND_MODE.HARD_LIGHT]: 'hard-light',
-    [MIX_BLEND_MODE.SOFT_LIGHT]: 'soft-light',
-    [MIX_BLEND_MODE.DIFFERENCE]: 'difference',
-    [MIX_BLEND_MODE.EXCLUSION]: 'exclusion',
-    [MIX_BLEND_MODE.HUE]: 'hue',
-    [MIX_BLEND_MODE.SATURATION]: 'saturation',
-    [MIX_BLEND_MODE.COLOR]: 'color',
-    [MIX_BLEND_MODE.LUMINOSITY]: 'luminosity'
-};
+// Canvas adds premultiplied channels and alpha with 'lighter'.
+// https://drafts.csswg.org/compositing-2/#plus-lighter
+export const blendOperation = (mode: MixBlendMode): GlobalCompositeOperation =>
+    mode === MIX_BLEND_MODE.NORMAL ? 'source-over' : mode === 'plus-lighter' ? 'lighter' : mode;
 
 export class BlendEffect implements IElementEffect {
     readonly type: EffectType = EffectType.BLEND;
@@ -92,7 +98,7 @@ export class BlendEffect implements IElementEffect {
     readonly compositeOperation: GlobalCompositeOperation;
 
     constructor(readonly mixBlendMode: MixBlendMode) {
-        this.compositeOperation = MIX_BLEND_MODE_TO_COMPOSITE[mixBlendMode];
+        this.compositeOperation = blendOperation(mixBlendMode);
     }
 }
 

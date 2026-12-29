@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { paddingBox, contentBox } from '../box-sizing';
+import { blinkLayoutGrid, paddingBox, contentBox } from '../box-sizing';
 import { Context } from '../../core/context';
 import { Html2CanvasConfig } from '../../config';
 import { Bounds } from '../../css/layout/bounds';
@@ -127,6 +127,14 @@ const createMockContext = (computedStyleOverrides: Record<string, string> = {}):
         config
     );
 };
+
+it('uses the display grid and accumulated CSS zoom for Blink border widths', () => {
+    const layoutZoom = { scale: 1.125, x: 4, y: -7 };
+    expect(blinkLayoutGrid({ blinkGrid: undefined })).toBe(1);
+    expect(blinkLayoutGrid({ blinkGrid: 1.5 })).toBe(1.5);
+    expect(blinkLayoutGrid({ blinkGrid: undefined, layoutZoom })).toBe(1.125);
+    expect(blinkLayoutGrid({ blinkGrid: 2, layoutZoom })).toBe(2.25);
+});
 
 describe('paddingBox', () => {
     it('returns a Bounds instance', () => {

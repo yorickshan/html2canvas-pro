@@ -30,6 +30,17 @@ describe('safeEvalArithmetic', () => {
         expect(safeEvalArithmetic('3.5 * 2')).toBe(7);
     });
 
+    it('accepts signed operands, exponents and compact sums', () => {
+        expect(safeEvalArithmetic('-.5 * -2.5')).toBe(1.25);
+        expect(safeEvalArithmetic('1e-7 * 1e8 + 3')).toBe(13);
+        expect(safeEvalArithmetic('7+2*3-1')).toBe(12);
+    });
+
+    it.each(['1px + 2', '3 xyz', '5 6 +', '() 2', '2(3)', '1 + 2)', '1 + (2 * )', '1e999'])(
+        'rejects malformed or nonfinite expressions such as %s',
+        (value) => expect(safeEvalArithmetic(value)).toBeNaN()
+    );
+
     it('returns NaN for division by zero', () => {
         expect(safeEvalArithmetic('1 / 0')).toBeNaN();
     });

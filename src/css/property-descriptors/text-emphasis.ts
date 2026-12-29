@@ -84,6 +84,8 @@ export interface TextEmphasisPosition {
     over: boolean;
     /** Vertical-writing side for horizontal default; kept for completeness. */
     right: boolean;
+    /** Resolve the horizontal side against the document's language in Gecko. */
+    auto?: boolean;
 }
 
 export const textEmphasisPosition: IPropertyListDescriptor<TextEmphasisPosition> = {
@@ -97,6 +99,8 @@ export const textEmphasisPosition: IPropertyListDescriptor<TextEmphasisPosition>
         for (const token of tokens) {
             if (!isIdentToken(token)) continue;
             switch (token.value) {
+                case 'auto':
+                    return { over: true, right: true, auto: true };
                 case 'over':
                     over = true;
                     break;

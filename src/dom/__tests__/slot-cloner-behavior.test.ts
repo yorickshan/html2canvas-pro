@@ -37,6 +37,22 @@ describe('SlotCloner with real shadow DOM', () => {
         expect(clone.shadowRoot!.querySelector('p.inner')?.textContent).toBe('shadow text');
     });
 
+    it('visits each light child once and lets the clone distribute it to a named slot', () => {
+        const host = document.createElement('div');
+        host.attachShadow({ mode: 'open' }).innerHTML = '<slot name="title">fallback</slot>';
+        host.innerHTML = '<span slot="title">title</span><span slot="other">other</span>';
+        const clone = document.createElement('div');
+        const root = clone.attachShadow({ mode: 'open' });
+        const copy = vi.fn((node: Node) => node.cloneNode(true));
+        new SlotCloner(copy, { copyStyles: false }, createContext()).cloneChildNodes(host, clone, false);
+        expect(copy.mock.calls.filter(([node]) => node === host.firstChild)).toHaveLength(1);
+        const slot = root.querySelector('slot')!;
+        expect(slot.assignedNodes()).toEqual([clone.firstChild]);
+        expect(slot.textContent).toBe('fallback');
+        expect(clone.firstChild?.textContent).toBe('title');
+        expect(clone.children).toHaveLength(2);
+    });
+
     it('resolves slotted light-DOM content into the cloned shadow root', () => {
         const context = createContext();
         const cloner = createCloner(context);
@@ -54,8 +70,13 @@ describe('SlotCloner with real shadow DOM', () => {
 
         cloner.cloneChildNodes(host, clone, false);
 
-        const shadowText = clone.shadowRoot!.textContent ?? '';
-        expect(shadowText).toContain('slotted label');
+        // Only the first default slot should render the label, even if
+        // the target already contained one. textContent would count an
+        // extra copy inside the shadow tree instead of distributed content.
+        const assigned = Array.from(clone.shadowRoot!.querySelectorAll('slot'), (slot) => slot.assignedNodes()).flat();
+        expect(assigned).toEqual([clone.firstChild]);
+        expect(assigned[0]?.textContent).toBe('slotted label');
+        expect(clone.shadowRoot!.textContent).not.toContain('slotted label');
     });
 
     it('falls back to slot fallback content when nothing is assigned', () => {

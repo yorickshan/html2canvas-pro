@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { Context } from '../../../core/context';
 import { OLElementContainer } from '../ol-element-container';
 import { LIElementContainer } from '../li-element-container';
@@ -92,6 +92,43 @@ describe('LIElementContainer', () => {
 });
 
 describe('SelectElementContainer', () => {
+    it('reads row paint properties only for visible list options', () => {
+        const select = document.createElement('select');
+        select.multiple = true;
+        select.innerHTML = '<option>Above</option><option label="Shown">raw</option><option>Below</option>';
+        select.getBoundingClientRect = () => new DOMRect(0, 20, 100, 20);
+        Array.from(select.options).forEach((option, i) => {
+            option.getBoundingClientRect = () => new DOMRect(0, i * 20, 100, 20);
+        });
+        const context = createMockContext();
+        const css = context.config.window.getComputedStyle;
+        const inspected: Element[] = [];
+        vi.spyOn(context.config.window, 'getComputedStyle').mockImplementation((element) => {
+            if (element === select) return css(element);
+            inspected.push(element);
+            return Object.defineProperty(css(element), 'backgroundImage', {
+                get() {
+                    throw new Error('option requested an unused background resource');
+                }
+            });
+        });
+        const list = new SelectElementContainer(context, select);
+        expect(inspected).toEqual([select.options[1]]);
+        expect(list.hasText).toBe(true);
+        expect(list.rows?.map((row) => row.label)).toEqual(['Shown']);
+    });
+
+    it('shows the option label and falls back to text for an empty label', () => {
+        const select = document.createElement('select');
+        select.innerHTML = '<option label="Badge">value</option><option label="">empty</option>';
+        const display = () => new SelectElementContainer(createMockContext(), select).value;
+        expect(display()).toBe('Badge');
+        select.selectedIndex = 1;
+        expect(display()).toBe('empty');
+        select.selectedIndex = -1;
+        expect(display()).toBe('');
+    });
+
     it('constructs with value property from selected option', () => {
         const select = document.createElement('select');
         const option = document.createElement('option');

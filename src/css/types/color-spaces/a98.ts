@@ -3,7 +3,7 @@
  */
 
 import { multiplyMatrices, packSrgbLinear } from '../color-utilities';
-import { RGBA4 } from '../color-math';
+import { RGB3, RGBA4 } from '../color-math';
 import { xyz2rgbLinear } from './srgb';
 
 /**
@@ -76,12 +76,14 @@ export const a98FromXYZ = (args: [number, number, number, number]): [number, num
     return [r, g, b, args[3]];
 };
 
+export const a98ToXYZ = (rgb: RGB3): RGB3 => a98Linear2xyz(a982a98Linear(rgb));
+
 /**
  * Convert A98 to XYZ and Pack
  *
  * @param args
  */
 export const convertA98rgb = (args: RGBA4): number => {
-    const srgb_linear = xyz2rgbLinear(a98Linear2xyz(a982a98Linear([args[0], args[1], args[2]])));
+    const srgb_linear = xyz2rgbLinear(a98ToXYZ([args[0], args[1], args[2]]));
     return packSrgbLinear([srgb_linear[0], srgb_linear[1], srgb_linear[2], args[3]]);
 };

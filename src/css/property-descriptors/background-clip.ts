@@ -10,6 +10,11 @@ export const enum BACKGROUND_CLIP {
 
 export type BackgroundClip = BACKGROUND_CLIP[];
 
+// Extra clip values without a corresponding image layer have no effect.
+export const hasTextBackgroundClip = (clips: BackgroundClip, images: number): boolean =>
+    clips[0] === BACKGROUND_CLIP.TEXT ||
+    (images > 1 && clips.some((clip, i) => clip === BACKGROUND_CLIP.TEXT && i < images));
+
 export const backgroundClip: IPropertyListDescriptor<BackgroundClip> = {
     name: 'background-clip',
     initialValue: 'border-box',

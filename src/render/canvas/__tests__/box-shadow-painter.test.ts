@@ -107,13 +107,15 @@ describe('box-shadow painter', () => {
         expect(s.ctx.setTransform).toHaveBeenLastCalledWith(1, 0, 0, 1, -40, -30);
     });
 
-    it('moves the mask relative to the existing CTM when getTransform is unavailable', async () => {
+    it('preserves a fractional transform origin while displacing the shadow mask', async () => {
         const s = setup(2);
-        const ctx = { ...s.ctx, getTransform: undefined };
-        await paintBoxShadow(ctx as unknown as CanvasRenderingContext2D, paint, shadow(), s.options, s.budget);
-        expect(ctx.setTransform).not.toHaveBeenCalled();
-        expect(ctx.translate).toHaveBeenNthCalledWith(1, -SHADOW_MASK_OFFSET / 2, 0);
-        expect(ctx.translate).toHaveBeenLastCalledWith(SHADOW_MASK_OFFSET / 2, 0);
+        const ctx = s.ctx;
+        ctx.getTransform.mockReturnValue({ a: 2, b: 0, c: 0, d: 2, e: -43.25, f: 17.625 });
+        await s.run();
+        expect(ctx.getTransform).toHaveBeenCalledOnce();
+        expect(ctx.translate).not.toHaveBeenCalled();
+        expect(ctx.setTransform).toHaveBeenNthCalledWith(1, 2, 0, 0, 2, -43.25 - SHADOW_MASK_OFFSET, 17.625);
+        expect(ctx.setTransform).toHaveBeenLastCalledWith(2, 0, 0, 2, -43.25, 17.625);
         expect(ctx.shadowOffsetX).toBe(SHADOW_MASK_OFFSET + 36);
         expect(ctx.shadowOffsetY).toBe(-24);
         expect(ctx.fill).toHaveBeenCalledOnce();

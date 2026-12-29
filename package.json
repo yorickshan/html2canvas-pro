@@ -6,6 +6,12 @@
   "module": "dist/html2canvas-pro.esm.js",
   "typings": "dist/types/index.d.ts",
   "browser": "dist/html2canvas-pro.esm.js",
+  "browserslist": [
+    "chrome >= 120",
+    "edge >= 120",
+    "firefox >= 125",
+    "safari >= 17.0"
+  ],
   "sideEffects": false,
   "files": [
     "dist/",

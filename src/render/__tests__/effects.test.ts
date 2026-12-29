@@ -14,6 +14,7 @@ import {
     EffectTarget
 } from '../effects';
 import type { Matrix } from '../../css/property-descriptors/transform';
+import { MIX_BLEND_MODE } from '../../css/property-descriptors/mix-blend-mode';
 
 describe('Effect classes', () => {
     describe('TransformEffect', () => {
@@ -42,6 +43,12 @@ describe('Effect classes', () => {
     });
 
     describe('BlendEffect', () => {
+        it('maps CSS normal and plus-lighter and preserves the shared Canvas operation names', () => {
+            for (const mode of Object.values(MIX_BLEND_MODE)) {
+                expect(new BlendEffect(mode).compositeOperation).toBe(mode === 'normal' ? 'source-over' : mode);
+            }
+            expect(new BlendEffect('plus-lighter').compositeOperation).toBe('lighter');
+        });
         it('constructs with mix-blend-mode and resolves composite operation', () => {
             const effect = new BlendEffect('multiply' as const);
             expect(effect.type).toBe(EffectType.BLEND);

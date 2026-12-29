@@ -1,7 +1,7 @@
 import { deepStrictEqual, fail } from 'assert';
 import { expect, vi } from 'vitest';
-import { FEATURES } from '../features';
 import { Cache } from '../cache-storage';
+import { isSVG, proxyImage } from '../image-loader';
 import { Context } from '../context';
 import { Bounds } from '../../css/layout/bounds';
 import { Html2CanvasConfig } from '../../config';
@@ -58,8 +58,10 @@ const xhr: XMLHttpRequestMock[] = [];
 const sleep = async (timeout: number) => await new Promise((resolve) => setTimeout(resolve, timeout));
 
 class ImageMock {
+    declare complete?: boolean;
+    declare decode?: () => Promise<void>;
     src?: string;
-    crossOrigin?: string;
+    crossOrigin: string | undefined = undefined;
     onload?: () => void;
     onerror?: (error?: Error) => void;
     constructor() {
@@ -118,22 +120,10 @@ Object.defineProperty(global, 'XMLHttpRequest', {
     writable: true
 });
 
-const setFeatures = (opts: { [key: string]: boolean } = {}) => {
-    const defaults: { [key: string]: boolean } = {
-        SUPPORT_SVG_DRAWING: true,
-        SUPPORT_CORS_IMAGES: true
-    };
-
-    Object.keys(defaults).forEach((key) => {
-        Object.defineProperty(FEATURES, key, {
-            value: typeof opts[key] === 'boolean' ? opts[key] : defaults[key],
-            writable: true
-        });
-    });
-};
-
 describe('cache-storage', () => {
-    beforeEach(() => setFeatures());
+    beforeEach(() => {
+        ImageMock.prototype.decode = () => Promise.resolve();
+    });
     afterEach(() => {
         xhr.splice(0, xhr.length);
         images.splice(0, images.length);
@@ -168,13 +158,38 @@ describe('cache-storage', () => {
             deepStrictEqual(images[1]?.src, 'http://example.com/test2.svg');
         });
 
-        it('should omit svg images if not supported', async () => {
-            setFeatures({ SUPPORT_SVG_DRAWING: false });
-            const { cache } = createMockContext('http://example.com');
-            await cache.addImage('http://example.com/test.svg');
-            await cache.addImage('http://example.com/test2.svg');
-
-            deepStrictEqual(images.length, 0);
+        it.each([
+            'http://example.com/icon.svg',
+            'http://example.com/icon.svg?v=2#shape',
+            'http://cdn.example.com/icon.svg',
+            'http://cdn.example.com/picture.png',
+            'blob:http://example.com/icon.svg',
+            'data:image/svg+xml,<svg/>'
+        ])('requests only the actual image and needs no canvas readback for %s', async (src) => {
+            const { cache } = createMockContext('http://example.com', { proxy: undefined });
+            const get = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => {
+                throw new Error('no canvas available');
+            });
+            const read = vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(() => {
+                throw new DOMException('Readback blocked', 'SecurityError');
+            });
+            try {
+                await cache.addImage(src);
+                await cache.addImage(src);
+                expect(images).toHaveLength(1);
+                const image = images[0]!;
+                expect(image.src).toBe(src);
+                if (src.startsWith('http://cdn.')) expect(image.crossOrigin).toBe('anonymous');
+                image.onload!();
+                await expect(cache.match(src)).resolves.toBe(image);
+                expect(image.onload).toBeNull();
+                expect(image.onerror).toBeNull();
+                expect(get).not.toHaveBeenCalled();
+                expect(read).not.toHaveBeenCalled();
+            } finally {
+                get.mockRestore();
+                read.mockRestore();
+            }
         });
     });
 
@@ -212,16 +227,51 @@ describe('cache-storage', () => {
             deepStrictEqual(images[0]?.crossOrigin, 'anonymous');
         });
 
-        it('addImage should not add images if cors enabled but not supported', async () => {
-            setFeatures({ SUPPORT_CORS_IMAGES: false });
+        it.each(['missing', 'ignored'])(
+            'does not send a request if the configured image has %s CORS support',
+            async (mode) => {
+                const { cache, config } = createMockContext('http://example.com', { useCORS: true, proxy: undefined });
+                class RestrictedImage extends ImageMock {
+                    constructor() {
+                        super();
+                        Reflect.deleteProperty(this, 'crossOrigin');
+                        if (mode === 'ignored')
+                            Object.defineProperty(this, 'crossOrigin', { get: () => null, set: () => {} });
+                    }
+                }
+                Object.defineProperty(config.window, 'Image', { value: RestrictedImage });
+                const src = 'http://html2canvas.hertzen.com/test.jpg';
+                await cache.addImage(src);
+                await expect(cache.match(src)).resolves.toBeUndefined();
+                expect(images).toHaveLength(1);
+                expect(images[0]).toBeInstanceOf(RestrictedImage);
+                expect(images[0]?.src).toBeUndefined();
+                expect(xhr).toHaveLength(0);
+            }
+        );
 
-            const { cache } = createMockContext('http://example.com', {
-                useCORS: true,
-                proxy: undefined
-            });
-            await cache.addImage('http://html2canvas.hertzen.com/test.jpg');
-            deepStrictEqual(images.length, 0);
-        });
+        it.each([false, true])(
+            'sets anonymous mode in the configured window before loading (useCORS = %s)',
+            async (useCORS) => {
+                const { cache, config } = createMockContext('http://example.com', { useCORS, proxy: undefined });
+                const src = 'http://cdn.example.com/icon.svg';
+                const sent = vi.fn();
+                class RealmImage extends ImageMock {
+                    constructor() {
+                        super();
+                        Object.defineProperty(this, 'src', { set: (url: string) => sent(url, this.crossOrigin) });
+                    }
+                }
+                Object.defineProperty(config.window, 'Image', { value: RealmImage });
+                await cache.addImage(src);
+                expect(sent).toHaveBeenCalledExactlyOnceWith(src, 'anonymous');
+                expect(images).toHaveLength(1);
+                expect(images[0]).toBeInstanceOf(RealmImage);
+                images[0]!.onload!();
+                await expect(cache.match(src)).resolves.toBe(images[0]);
+                expect(xhr).toHaveLength(0);
+            }
+        );
 
         it('addImage should not add images to proxy if cors enabled', async () => {
             const { cache } = createMockContext('http://example.com', { useCORS: true });
@@ -326,14 +376,10 @@ describe('cache-storage', () => {
 
     describe('defer mode', () => {
         beforeEach(() => {
-            // preloadAll now waits for real load completion (its documented
-            // contract), so give the mock images an auto-settling decode path.
-            (ImageMock.prototype as any).complete = true;
-            (ImageMock.prototype as any).decode = () => Promise.resolve();
+            ImageMock.prototype.complete = true;
         });
         afterEach(() => {
-            delete (ImageMock.prototype as any).complete;
-            delete (ImageMock.prototype as any).decode;
+            delete ImageMock.prototype.complete;
         });
 
         it('should collect URLs without loading and batch load them in preloadAll', async () => {
@@ -349,21 +395,22 @@ describe('cache-storage', () => {
             deepStrictEqual(await cache.keys(), ['http://example.com/a.jpg', 'http://example.com/b.jpg']);
         });
 
-        it('should ignore duplicates and non-renderable URLs while deferring', async () => {
-            setFeatures({ SUPPORT_SVG_DRAWING: false });
+        it('defers SVG and bitmap loads and deduplicates each URL', async () => {
             const { cache } = createMockContext('http://example.com', { proxy: null });
             cache.startDefer();
             await cache.addImage('http://example.com/a.jpg');
             await cache.addImage('http://example.com/a.jpg'); // duplicate: already collected
-            await cache.addImage('http://example.com/pic.svg'); // svg unsupported: not renderable
+            await cache.addImage('http://example.com/pic.svg');
+            await cache.addImage('http://example.com/pic.svg');
             await cache.addImage('blob:http://example.com/uuid'); // blob: collected
-
+            expect(images).toHaveLength(0);
             await cache.preloadAll();
 
-            deepStrictEqual(images.length, 2);
+            deepStrictEqual(images.length, 3);
             deepStrictEqual(images.map((img) => img.src).sort(), [
                 'blob:http://example.com/uuid',
-                'http://example.com/a.jpg'
+                'http://example.com/a.jpg',
+                'http://example.com/pic.svg'
             ]);
         });
 
@@ -394,6 +441,156 @@ describe('cache-storage', () => {
             finishSecond();
             expect(cache.size()).toBe(1);
             expect(cache.match('http://example.com/b.jpg')).toBeUndefined();
+        });
+
+        it('bounds idle entries while overlapping captures keep the shared cache continuously busy', async () => {
+            const { cache } = createMockContext('http://example.com', { proxy: null, maxCacheSize: 2 });
+            const release = cache.retainForRender();
+            const held = ['first', 'second', 'third'].map((name) => `http://example.com/${name}.jpg`);
+            cache.startDefer();
+            for (const src of held) await cache.addImage(src);
+            await cache.preloadAll();
+            const loaded = held.map((src) => cache.match(src));
+            const recent: string[] = [];
+            for (let i = 0; i < 24; i++) {
+                const other = createMockContext('http://example.com', { cache }).cache;
+                const finish = other.retainForRender();
+                const src = `http://example.com/repeated-${i}.jpg`;
+                recent.push(src);
+                other.startDefer();
+                await other.addImage(src);
+                await other.preloadAll();
+                expect(await other.match(src)).toBeDefined();
+                finish();
+                finish();
+            }
+            expect(await cache.keys()).toEqual([...held, ...recent.slice(-2)]);
+            held.forEach((src, i) => expect(cache.match(src)).toBe(loaded[i]));
+            release();
+            expect(await cache.keys()).toEqual(held.slice(-2));
+        });
+
+        it('protects a resource shared by active renders without retaining their unrelated entries', async () => {
+            const { cache } = createMockContext('http://example.com', { proxy: null, maxCacheSize: 1 });
+            const other = createMockContext('http://example.com', { cache }).cache;
+            const producer = createMockContext('http://example.com', { cache }).cache;
+            const first = cache.retainForRender();
+            const second = other.retainForRender();
+            const src = 'http://example.com/shared.jpg';
+            await cache.addImage(src);
+            const value = cache.match(src);
+            await other.addImage(src);
+            await other.addImage(src);
+            first();
+            for (const name of ['a', 'b', 'c']) await producer.addImage(`http://example.com/${name}.jpg`);
+            expect(await producer.keys()).toEqual([src, 'http://example.com/c.jpg']);
+            expect(other.match(src)).toBe(value);
+            second();
+            expect(await producer.keys()).toEqual([src]);
+        });
+
+        it.each([false, true])('protects URLs waiting for a preload slot (render=%s)', async (render) => {
+            const { cache } = createMockContext('http://example.com', { proxy: null, maxCacheSize: 1 });
+            const other = createMockContext('http://example.com', { cache }).cache;
+            const warm = 'http://example.com/warm.jpg';
+            const late = 'http://example.com/late.jpg';
+            await other.addImage(warm);
+            const cached = other.match(warm);
+            await cached;
+            const release = render ? cache.retainForRender() : undefined;
+            cache.startDefer();
+            for (const src of ['http://example.com/slow.jpg', warm, late]) await cache.addImage(src);
+            const loading = cache.preloadAll(1);
+            // The only worker is busy. A different consumer loads the last
+            // queued URL and pushes the shared cache over its idle limit.
+            void other.addImage(late);
+            const arriving = other.match(late);
+            void other.addImage('http://example.com/a.jpg');
+            void other.addImage('http://example.com/b.jpg');
+            expect(other.match(warm)).toBe(cached);
+            expect(other.match(late)).toBe(arriving);
+            expect(other.size()).toBe(4);
+            await loading;
+            expect(images).toHaveLength(5);
+            release?.();
+            expect(await other.keys()).toEqual([late]);
+        });
+
+        it('retains an existing deferred queue when painting begins after registration', async () => {
+            const { cache } = createMockContext('http://example.com', { proxy: null, maxCacheSize: 1 });
+            const other = createMockContext('http://example.com', { cache }).cache;
+            const first = 'http://example.com/first.jpg';
+            const next = 'http://example.com/next.jpg';
+            cache.startDefer();
+            await cache.addImage(first);
+            await cache.addImage(next);
+            const release = cache.retainForRender();
+            await cache.preloadAll();
+            await other.addImage('http://example.com/idle.jpg');
+            expect(await cache.keys()).toEqual([first, next, 'http://example.com/idle.jpg']);
+            release();
+            expect(await cache.keys()).toEqual(['http://example.com/idle.jpg']);
+        });
+
+        it('drops standalone claims after a throwing callback without releasing another render', async () => {
+            const { cache } = createMockContext('http://example.com', { proxy: null, maxCacheSize: 1 });
+            const other = createMockContext('http://example.com', { cache }).cache;
+            const active = 'http://example.com/active.jpg';
+            const unused = 'http://example.com/unloaded.jpg';
+            const release = cache.retainForRender();
+            await cache.addImage(active);
+            other.startDefer();
+            await other.addImage(active);
+            await other.addImage(unused);
+            await expect(
+                other.preloadAll(1, () => {
+                    throw new Error('stopped');
+                })
+            ).rejects.toThrow('stopped');
+            expect(images).toHaveLength(1);
+            await other.addImage(unused);
+            await other.addImage('http://example.com/last.jpg');
+            expect(await cache.keys()).toEqual([active, 'http://example.com/last.jpg']);
+            release();
+            expect(await cache.keys()).toEqual(['http://example.com/last.jpg']);
+        });
+
+        it('does not count cleared or cancelled URLs as cached images when enforcing the idle limit', async () => {
+            const { cache } = createMockContext('http://example.com', { proxy: null, maxCacheSize: 1 });
+            const other = createMockContext('http://example.com', { cache }).cache;
+            const release = cache.retainForRender();
+            await cache.addImage('http://example.com/cleared.jpg');
+            other.clear();
+            const ctrl = new AbortController();
+            cache.startDefer();
+            await cache.addImage('http://example.com/cancelled.jpg');
+            await expect(cache.preloadAll(1, () => ctrl.abort(), ctrl.signal)).rejects.toMatchObject({
+                name: 'AbortError'
+            });
+            await other.addImage('http://example.com/a.jpg');
+            await other.addImage('http://example.com/b.jpg');
+            expect(await cache.keys()).toEqual(['http://example.com/b.jpg']);
+            release();
+        });
+
+        it('keeps the queue and resources until the last release on the same cache view', async () => {
+            const { cache } = createMockContext('http://example.com', { proxy: null, maxCacheSize: 1 });
+            const other = createMockContext('http://example.com', { cache }).cache;
+            const first = cache.retainForRender();
+            const a = 'http://example.com/first.jpg';
+            const b = 'http://example.com/second.jpg';
+            const idle = 'http://example.com/idle.jpg';
+            cache.startDefer();
+            await cache.addImage(a);
+            const second = cache.retainForRender();
+            await cache.addImage(b);
+            first();
+            first();
+            await cache.preloadAll();
+            await other.addImage(idle);
+            expect(await cache.keys()).toEqual([a, b, idle]);
+            second();
+            expect(await cache.keys()).toEqual([idle]);
         });
 
         it('drops unfinished parse state and restores eviction on failure', async () => {
@@ -514,7 +711,7 @@ describe('cache-storage', () => {
     });
 
     it('should resolve via the img.complete fallback for already-cached images', async () => {
-        (ImageMock.prototype as any).complete = true;
+        ImageMock.prototype.complete = true;
         try {
             const { cache } = createMockContext('http://example.com', { proxy: null });
             const operation = cache.addImage('http://example.com/test.jpg');
@@ -527,7 +724,7 @@ describe('cache-storage', () => {
             const response = await cache.match('http://example.com/test.jpg');
             deepStrictEqual((response as HTMLImageElement).src, 'http://example.com/test.jpg');
         } finally {
-            delete (ImageMock.prototype as any).complete;
+            delete ImageMock.prototype.complete;
         }
     });
 
@@ -563,14 +760,27 @@ describe('cache-storage', () => {
             deepStrictEqual(images[0]?.crossOrigin, 'anonymous'); // CORS attempt (issue #229)
         });
 
-        it('should skip images when the custom check reports cross-origin and CORS is unsupported', async () => {
-            setFeatures({ SUPPORT_CORS_IMAGES: false });
-            const { cache } = createMockContext('http://example.com', {
-                proxy: undefined as any,
-                customIsSameOrigin: () => false
+        it('enforces anonymous CORS on the actual image after a custom origin check', async () => {
+            const { cache, config } = createMockContext('http://example.com', {
+                proxy: undefined,
+                customIsSameOrigin: async () => false
             });
-            await cache.addImage('http://other.example.com/test.jpg');
-            deepStrictEqual(images.length, 0);
+            const setSrc = vi.fn();
+            const create = vi.fn(function Image() {
+                return {
+                    set src(value: string) {
+                        setSrc(value);
+                    }
+                };
+            });
+            Object.defineProperty(config.window, 'Image', { value: create });
+            const src = 'http://example.com/test.jpg';
+            await cache.addImage(src);
+            await expect(cache.match(src)).resolves.toBeUndefined();
+            expect(create).toHaveBeenCalledOnce();
+            expect(setSrc).not.toHaveBeenCalled();
+            expect(images).toHaveLength(0);
+            expect(xhr).toHaveLength(0);
         });
     });
 
@@ -639,9 +849,55 @@ describe('cache-storage', () => {
             }
         });
 
-        it('should throw when proxy() is invoked without a proxy option', () => {
-            const { cache } = createMockContext('http://example.com', { proxy: undefined as any });
-            expect(() => (cache as any).proxy('http://example.com/x.jpg')).toThrow('No proxy defined');
+        it('rejects a proxy request without a proxy option', () => {
+            expect(() => proxyImage('http://example.com/x.jpg', { imageTimeout: 0 })).toThrow('No proxy defined');
+            expect(xhr).toHaveLength(0);
+        });
+
+        it.each(['abort', 'error'])('detaches both proxy listeners on a reader %s', async (outcome) => {
+            const controller = new AbortController();
+            const add = vi.spyOn(controller.signal, 'addEventListener');
+            const remove = vi.spyOn(controller.signal, 'removeEventListener');
+            let reader!: FileReader;
+            const read = vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(function (
+                this: FileReader
+            ) {
+                reader = this;
+            });
+            const abort = vi.spyOn(FileReader.prototype, 'abort').mockImplementation(function (this: FileReader) {
+                this.dispatchEvent(new ProgressEvent('abort'));
+                this.dispatchEvent(new ProgressEvent('loadend'));
+            });
+            try {
+                const result = proxyImage(
+                    'https://cdn.example.org/test.png',
+                    { proxy, imageTimeout: 0 },
+                    controller.signal
+                );
+                await xhr[0]!.load(200, new Blob(['image']));
+                expect(read).toHaveBeenCalledOnce();
+                expect(add).toHaveBeenCalledTimes(2);
+                expect(remove).toHaveBeenCalledExactlyOnceWith('abort', add.mock.calls[0]![1]);
+                if (outcome === 'abort') {
+                    controller.abort();
+                    await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+                    expect(abort).toHaveBeenCalledOnce();
+                } else {
+                    const error = new DOMException('Unreadable payload', 'NotReadableError');
+                    Object.defineProperty(reader, 'error', { value: error });
+                    reader.dispatchEvent(new ProgressEvent('error'));
+                    reader.dispatchEvent(new ProgressEvent('loadend'));
+                    await expect(result).rejects.toBe(error);
+                    controller.abort();
+                    expect(abort).not.toHaveBeenCalled();
+                }
+                expect(remove).toHaveBeenCalledTimes(2);
+                expect(remove).toHaveBeenCalledWith('abort', add.mock.calls[1]![1]);
+                expect(xhr[0]!.aborted).toBe(false);
+            } finally {
+                read.mockRestore();
+                abort.mockRestore();
+            }
         });
     });
 
@@ -656,21 +912,27 @@ describe('cache-storage', () => {
             deepStrictEqual(images[0]?.crossOrigin, undefined);
         });
 
-        it('recognizes SVG paths without treating query values as the image type', async () => {
-            setFeatures({ SUPPORT_SVG_DRAWING: false });
-            const { cache } = createMockContext('http://example.com');
-            await cache.addImage('http://example.com/test.SVG?v=3');
-            await cache.addImage('http://example.com/test.svg#shape');
-            const png = 'http://example.com/preview.png?file=source.svg';
-            await cache.addImage(png);
-            expect(images.map((img) => img.src)).toEqual([png]);
+        it.each([
+            ['http://example.com/test.SVG?v=3', true],
+            ['http://example.com/test.svg#shape', true],
+            ['http://example.com/preview.png?file=source.svg', false],
+            ['data:image/svg+xml,<svg/>', true]
+        ] as const)('recognizes SVG paths without treating query values as the image type (%s)', (src, svg) => {
+            expect(isSVG(src)).toBe(svg);
         });
 
-        it('should skip inline SVG data URLs when SVG drawing is unsupported', async () => {
-            setFeatures({ SUPPORT_SVG_DRAWING: false });
+        it('decodes inline SVG and propagates a real decode failure', async () => {
             const { cache } = createMockContext('http://example.com', { proxy: null });
-            await cache.addImage("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'></svg>");
-            deepStrictEqual(images.length, 0);
+            const src = 'data:image/svg+xml,<invalid/>';
+            await cache.addImage(src);
+            expect(images).toHaveLength(1);
+            expect(images[0]?.src).toBe(src);
+            images[0]!.decode = vi.fn().mockRejectedValue(new Error('broken'));
+            images[0]!.onload!();
+            await expect(cache.match(src)).rejects.toThrow('Failed to decode image');
+            expect(images[0]?.decode).toHaveBeenCalledOnce();
+            expect(images[0]?.onload).toBeNull();
+            expect(images[0]?.onerror).toBeNull();
         });
     });
 
@@ -686,7 +948,7 @@ describe('cache-storage', () => {
 
         it.each([true, false])('waits for decode even when load fires first (cached=%s)', async (cached) => {
             const { cache } = createMockContext('http://example.com');
-            const proto = ImageMock.prototype as ImageMock & { complete?: boolean; decode?: () => Promise<void> };
+            const proto = ImageMock.prototype;
             let ready!: () => void;
             const decoded = new Promise<void>((resolve) => {
                 ready = resolve;
@@ -715,9 +977,70 @@ describe('cache-storage', () => {
             }
         });
 
+        it.each([true, false])(
+            'releases cancelled and failed subscriptions to the same decode (success=%s)',
+            async (success) => {
+                const proto = ImageMock.prototype;
+                let resolve!: () => void;
+                let reject!: (reason: Error) => void;
+                const decoded = new Promise<void>((yes, no) => {
+                    resolve = yes;
+                    reject = no;
+                });
+                const subscribe = vi.spyOn(decoded, 'then');
+                proto.complete = true;
+                // A spy around decode() would attach its own handlers to the
+                // returned promise and contaminate the subscription count.
+                let decodes = 0;
+                proto.decode = () => {
+                    decodes++;
+                    return decoded;
+                };
+                const onError = vi.fn();
+                const { cache } = createMockContext('http://example.com', { onError });
+                try {
+                    for (let i = 0; i < 4; i++) {
+                        const controller = new AbortController();
+                        cache.startDefer();
+                        cache.addImage('http://example.com/aborted.png');
+                        const wait = cache.preloadAll(1, undefined, controller.signal);
+                        await sleep(0);
+                        controller.abort();
+                        await expect(wait).rejects.toMatchObject({ name: 'AbortError' });
+                    }
+                    cache.addImage('http://example.com/failed.png');
+                    await sleep(0);
+                    images[4]?.onerror?.(new Error('image error'));
+                    await expect(cache.match('http://example.com/failed.png')).rejects.toThrow('image error');
+                    const src = 'http://example.com/live.png';
+                    cache.addImage(src);
+                    await sleep(0);
+                    expect(decodes).toBe(6);
+                    expect(subscribe).toHaveBeenCalledOnce();
+                    if (success) {
+                        resolve();
+                        await expect(cache.match(src)).resolves.toBe(images[5]);
+                    } else {
+                        reject(new Error('decode failed'));
+                        await expect(cache.match(src)).rejects.toThrow('Failed to decode image');
+                    }
+                    expect(onError).toHaveBeenCalledTimes(success ? 1 : 2);
+                    for (const img of images) {
+                        expect(img.onload).toBeNull();
+                        expect(img.onerror).toBeNull();
+                    }
+                } finally {
+                    resolve();
+                    delete proto.complete;
+                    delete proto.decode;
+                    subscribe.mockRestore();
+                }
+            }
+        );
+
         it('disposes image handlers after a cached decode failure', async () => {
             const { cache } = createMockContext('http://example.com');
-            const proto = ImageMock.prototype as ImageMock & { complete?: boolean; decode?: () => Promise<void> };
+            const proto = ImageMock.prototype;
             proto.complete = true;
             proto.decode = () => Promise.reject(new Error('malformed bitmap'));
             const src = 'http://example.com/invalid.png';
@@ -732,29 +1055,71 @@ describe('cache-storage', () => {
             }
         });
 
-        it('uses and clears the fallback timer on images without decode()', async () => {
-            const proto = ImageMock.prototype as ImageMock & { complete?: boolean };
+        it('starts exactly one decode for cached images without scheduling a delay', async () => {
+            const proto = ImageMock.prototype;
             proto.complete = true;
+            proto.decode = vi.fn(() => Promise.resolve());
             vi.useFakeTimers();
             try {
                 const { cache } = createMockContext('http://example.com');
                 const src = 'http://example.com/cached.png';
                 cache.addImage(src);
-                await vi.runAllTimersAsync();
+                expect(vi.getTimerCount()).toBe(0);
                 await expect(cache.match(src)).resolves.toBe(images[0]);
                 expect(vi.getTimerCount()).toBe(0);
                 cache.addImage(src + '?second');
                 images[1]?.onload?.();
-                await cache.match(src + '?second');
+                await expect(cache.match(src + '?second')).resolves.toBe(images[1]);
+                expect(proto.decode).toHaveBeenCalledTimes(2);
                 expect(vi.getTimerCount()).toBe(0);
             } finally {
                 delete proto.complete;
                 vi.useRealTimers();
             }
         });
+
+        it('cleans up a synchronous decode failure without issuing a second request', async () => {
+            const { cache } = createMockContext('http://example.com');
+            ImageMock.prototype.decode = () => {
+                throw new Error('invalid image');
+            };
+            const src = 'http://example.com/image.png';
+            cache.addImage(src);
+            images[0]?.onload?.();
+            await expect(cache.match(src)).rejects.toThrow('Failed to decode image');
+            expect(images).toHaveLength(1);
+            expect(images[0]?.onload).toBeNull();
+            expect(images[0]?.onerror).toBeNull();
+        });
     });
 
     describe('onError hook', () => {
+        it('delivers every resource error when silent hooks share a pending result', async () => {
+            let fail!: (error: Error) => void;
+            const result = new Promise<void>((_, reject) => {
+                fail = reject;
+            });
+            const subscribe = vi.spyOn(result, 'then');
+            let calls = 0;
+            const onError = () => {
+                calls++;
+                return result;
+            };
+            const a = createMockContext('http://example.com', { onError });
+            const b = createMockContext('http://example.com', { onError });
+            try {
+                a.onError!(new Error('first'));
+                b.onError!(new Error('second'));
+                a.onError!(new Error('third'));
+                expect(calls).toBe(3);
+                expect(subscribe).toHaveBeenCalledTimes(1);
+            } finally {
+                subscribe.mockRestore();
+                fail(new Error('reported later'));
+                await Promise.resolve();
+            }
+        });
+
         it.each([false, true])('isolates failing resource callbacks (async=%s)', async (asyncFailure) => {
             const onError = () => {
                 if (asyncFailure) return Promise.reject(new Error('async callback'));
@@ -768,6 +1133,53 @@ describe('cache-storage', () => {
             await expect(context.cache.match(src)).rejects.toThrow('load failed');
             expect(logged).toHaveBeenCalledWith(expect.stringContaining('onError callback failed'));
         });
+        it('isolates onError exceptions with no string conversion', () => {
+            const context = createMockContext('http://example.com', {
+                onError: () => {
+                    throw Object.create(null);
+                }
+            });
+            const logged = vi.spyOn(context.logger, 'error');
+            context.onError!(new Error('original'));
+            expect(logged).toHaveBeenCalledWith(expect.stringContaining('onError callback failed'));
+        });
+
+        it.each([
+            ['no primitive value', Object.create(null)],
+            [
+                'single read',
+                Object.defineProperty(new Error(), 'message', {
+                    get: vi
+                        .fn((): string => {
+                            throw new Error('second read');
+                        })
+                        .mockReturnValueOnce('failure')
+                })
+            ],
+            [
+                'throwing message',
+                Object.defineProperty(new Error(), 'message', {
+                    get: () => {
+                        throw new Error('read');
+                    }
+                })
+            ]
+        ] as const)('reports an unprintable origin check failure (%s) and finishes the queue', async (_, reason) => {
+            const onError = vi.fn();
+            const { cache } = createMockContext('http://example.com', {
+                customIsSameOrigin: () => Promise.reject(reason),
+                onError
+            });
+            const src = 'http://example.com/unavailable.png';
+            cache.startDefer();
+            await cache.addImage(src);
+            await expect(cache.preloadAll()).resolves.toBeUndefined();
+            expect(onError).toHaveBeenCalledOnce();
+            expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(Error);
+            expect(onError.mock.calls[0]?.[0].message).toContain(src);
+            await expect(cache.match(src)).rejects.toBe(reason);
+        });
+
         it('reports failed image loads to onError exactly once', async () => {
             const onError = vi.fn();
             const { cache } = createMockContext('http://example.com', { proxy: null, onError });
@@ -834,6 +1246,44 @@ describe('cache-storage', () => {
             cache.startDefer();
             for (const url of urls) await cache.addImage(url);
         };
+
+        it('uses one abort listener across parallel loads and cached batches', async () => {
+            const seed = createMockContext('http://example.com');
+            for (const cached of [false, true]) {
+                const controller = new AbortController();
+                const add = vi.spyOn(controller.signal, 'addEventListener');
+                const remove = vi.spyOn(controller.signal, 'removeEventListener');
+                const { cache } = createMockContext('http://example.com', { cache: seed.cache });
+                await collect(cache);
+                const progress = vi.fn();
+                const loading = cache.preloadAll(4, progress, controller.signal);
+                if (!cached) for (const img of images) img.onload?.();
+                await loading;
+                expect(images).toHaveLength(4);
+                expect(progress.mock.calls).toEqual([
+                    [0, 4],
+                    [4, 4]
+                ]);
+                expect(add).toHaveBeenCalledOnce();
+                expect(remove).toHaveBeenCalledExactlyOnceWith('abort', add.mock.calls[0]![1]);
+            }
+        });
+
+        it('stops a cached queue before reporting the next batch when aborted between hits', async () => {
+            const { cache } = createMockContext('http://example.com');
+            await collect(cache);
+            const filled = cache.preloadAll(4);
+            for (const img of images) img.onload?.();
+            await filled;
+            await collect(cache);
+            const progress = vi.fn();
+            const controller = new AbortController();
+            const loading = cache.preloadAll(2, progress, controller.signal);
+            controller.abort();
+            await expect(loading).rejects.toMatchObject({ name: 'AbortError' });
+            expect(progress.mock.calls).toEqual([[0, 4]]);
+            expect(images).toHaveLength(4);
+        });
 
         it('fills a free slot without waiting for the slowest URL', async () => {
             const onError = vi.fn();
@@ -942,6 +1392,135 @@ describe('cache-storage', () => {
             }
         );
 
+        it('keeps the last queued image alive when a second queue exits through its progress hook', async () => {
+            const first = createMockContext('http://example.com', { imageTimeout: 0 }).cache;
+            const middle = createMockContext('http://example.com', { cache: first }).cache;
+            const last = createMockContext('http://example.com', { cache: first }).cache;
+            const signal = new AbortController();
+            const shared = urls[0]!;
+            first.startDefer();
+            await first.addImage(shared);
+            const original = first.preloadAll(1, undefined, signal.signal);
+            middle.startDefer();
+            await middle.addImage(urls[1]!);
+            await middle.addImage(shared);
+            const stopped = middle.preloadAll(1, (loaded) => {
+                if (loaded) throw new Error('stop this queue');
+            });
+            last.startDefer();
+            await last.addImage(urls[2]!);
+            await last.addImage(shared);
+            const survivor = last.preloadAll(1);
+            signal.abort();
+            await expect(original).rejects.toMatchObject({ name: 'AbortError' });
+            images[1]?.onload?.();
+            await expect(stopped).rejects.toThrow('stop this queue');
+            expect(images[0]?.onload).toBeTypeOf('function');
+            images[0]?.onload?.();
+            images[2]?.onload?.();
+            await survivor;
+            expect(images).toHaveLength(3);
+            await expect(last.match(shared)).resolves.toBe(images[0]);
+        });
+
+        it('releases a queued retry when the worker can only use its earlier failure', async () => {
+            const first = createMockContext('http://example.com', { imageTimeout: 0 }).cache;
+            const second = createMockContext('http://example.com', { cache: first }).cache;
+            const shared = urls[0]!;
+            const release = first.retainForRender();
+            first.startDefer();
+            await first.addImage(shared);
+            const attempt = first.preloadAll(1);
+            images[0]?.onerror?.(new Error('first failed'));
+            await attempt;
+            const failed = first.match(shared);
+            await expect(failed).rejects.toThrow('first failed');
+
+            second.startDefer();
+            await second.addImage(shared);
+            const controller = new AbortController();
+            const retry = second.preloadAll(1, undefined, controller.signal);
+            first.startDefer();
+            await first.addImage(urls[1]!);
+            await first.addImage(shared);
+            const repeat = first.preloadAll(1);
+            controller.abort();
+            await expect(retry).rejects.toMatchObject({ name: 'AbortError' });
+            expect(images).toHaveLength(3);
+            images[2]?.onload?.();
+            await repeat;
+            expect(first.match(shared)).toBe(failed);
+            expect(images[1]?.onload).toBeNull();
+            expect(second.match(shared)).toBeUndefined();
+            release();
+        });
+
+        it.each(['finish', 'abort', 'clear', 'direct', 'retry'])(
+            'keeps an image needed by a queued consumer until the last owner releases it (%s)',
+            async (outcome) => {
+                const firstError = vi.fn();
+                const secondError = vi.fn();
+                const first = createMockContext('http://example.com', { onError: firstError });
+                const second = createMockContext('http://example.com', { cache: first.cache, onError: secondError });
+                const a = new AbortController();
+                const b = new AbortController();
+                const shared = urls[0]!;
+                const release = outcome === 'abort' || outcome === 'retry' ? undefined : second.cache.retainForRender();
+                first.cache.startDefer();
+                await first.cache.addImage(shared);
+                const firstLoad = first.cache.preloadAll(1, undefined, a.signal);
+
+                // The shared URL is already registered but the only worker
+                // cannot subscribe until the first image in this queue loads.
+                second.cache.startDefer();
+                await second.cache.addImage(urls[1]!);
+                await second.cache.addImage(shared);
+                const secondLoad = second.cache.preloadAll(1, undefined, b.signal);
+                expect(images).toHaveLength(2);
+                a.abort();
+                await expect(firstLoad).rejects.toMatchObject({ name: 'AbortError' });
+                expect(images[0]?.onload).toBeTypeOf('function');
+
+                if (outcome === 'abort' || outcome === 'clear' || outcome === 'direct') {
+                    const direct = outcome === 'direct' ? first.cache.match(shared) : undefined;
+                    if (outcome === 'clear') {
+                        first.cache.clear();
+                        // The image loader detaches its callbacks in the
+                        // rejection microtask after aborting the request.
+                        await Promise.resolve();
+                        expect(images[0]?.onload).toBeNull();
+                        expect(images[1]?.onload).toBeTypeOf('function');
+                    }
+                    b.abort();
+                    await expect(secondLoad).rejects.toMatchObject({ name: 'AbortError' });
+                    release?.();
+                    if (outcome === 'direct') {
+                        images[0]?.onload?.();
+                        await expect(direct).resolves.toBe(images[0]);
+                    } else {
+                        expect(first.cache.size()).toBe(0);
+                        expect(images[0]?.onload).toBeNull();
+                    }
+                    expect(images[1]?.onerror).toBeNull();
+                } else {
+                    if (outcome === 'retry') {
+                        images[0]?.onerror?.(new Error('failed before dequeue'));
+                        await sleep(0);
+                    }
+                    images[1]?.onload?.();
+                    await sleep(0);
+                    expect(images).toHaveLength(outcome === 'retry' ? 3 : 2);
+                    const index = outcome === 'retry' ? 2 : 0;
+                    images[index]?.onload?.();
+                    await secondLoad;
+                    await expect(second.cache.match(shared)).resolves.toBe(images[index]);
+                    release?.();
+                }
+                expect(firstError).not.toHaveBeenCalled();
+                expect(secondError).not.toHaveBeenCalled();
+            }
+        );
+
         it.each(['addImage', 'match'])('keeps independent %s consumers alive after abort', async (type) => {
             const first = createMockContext('http://example.com');
             const second = createMockContext('http://example.com', { cache: first.cache });
@@ -957,6 +1536,77 @@ describe('cache-storage', () => {
             expect(images).toHaveLength(1);
             images[0]?.onload?.();
             await expect(second.cache.match(src)).resolves.toBe(images[0]);
+        });
+
+        it('retries a pinned load that failed after its only preloader was cancelled', async () => {
+            const onError = vi.fn();
+            const first = createMockContext('http://example.com', { onError });
+            const second = createMockContext('http://example.com', { cache: first.cache });
+            const controller = new AbortController();
+            const src = urls[0]!;
+            first.cache.startDefer();
+            await first.cache.addImage(src);
+            const loading = first.cache.preloadAll(1, undefined, controller.signal);
+            const pinned = second.cache.match(src);
+            controller.abort();
+            await expect(loading).rejects.toMatchObject({ name: 'AbortError' });
+            images[0]?.onerror?.(new Error('pinned failure'));
+            await expect(pinned).rejects.toThrow('pinned failure');
+            expect(onError).not.toHaveBeenCalled();
+            await second.cache.addImage(src);
+            expect(images).toHaveLength(2);
+            images[1]?.onload?.();
+            await expect(second.cache.match(src)).resolves.toBe(images[1]);
+        });
+
+        it('releases each cancelled waiter before the surviving request completes', async () => {
+            const src = urls[0]!;
+            const seed = createMockContext('http://example.com');
+            const onError = vi.fn();
+            seed.cache.startDefer();
+            await seed.cache.addImage(src);
+            const loading = seed.cache.preloadAll();
+            for (let i = 0; i < 3; i++) {
+                const { cache } = createMockContext('http://example.com', { cache: seed.cache, onError });
+                const controller = new AbortController();
+                const add = vi.spyOn(controller.signal, 'addEventListener');
+                const remove = vi.spyOn(controller.signal, 'removeEventListener');
+                cache.startDefer();
+                await cache.addImage(src);
+                const cancelled = cache.preloadAll(1, undefined, controller.signal);
+                controller.abort();
+                await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
+                expect(add).toHaveBeenCalled();
+                for (const [, handler] of add.mock.calls) expect(remove).toHaveBeenCalledWith('abort', handler);
+            }
+            expect(images).toHaveLength(1);
+            images[0]?.onerror?.(new Error('late failure'));
+            await loading;
+            expect(onError).not.toHaveBeenCalled();
+        });
+
+        it('shares the original promise when the origin hook returns a Promise subclass', async () => {
+            class Check extends Promise<boolean> {}
+            let done!: (value: boolean) => void;
+            const result = new Check((resolve) => {
+                done = resolve;
+            });
+            const then = vi.spyOn(result, 'then');
+            try {
+                const { cache } = createMockContext('http://example.com', { customIsSameOrigin: () => result });
+                for (let n = 0; n < 4; n++) {
+                    const controller = new AbortController();
+                    await collect(cache);
+                    const wait = cache.preloadAll(2, undefined, controller.signal);
+                    controller.abort();
+                    await expect(wait).rejects.toMatchObject({ name: 'AbortError' });
+                }
+                expect(images).toHaveLength(0);
+                expect(then).toHaveBeenCalledOnce();
+            } finally {
+                done(true);
+                then.mockRestore();
+            }
         });
 
         it('will not start a delayed origin check result after cancellation', async () => {
@@ -1009,6 +1659,36 @@ describe('cache-storage', () => {
             await expect(third.cache.match(src)).resolves.toBe(images[1]);
         });
 
+        it('does not let a later retry replace a failed image while the first render is painting', async () => {
+            const src = urls[0]!;
+            const onError = vi.fn();
+            const first = createMockContext('http://example.com', { onError }).cache;
+            const second = createMockContext('http://example.com', { cache: first }).cache;
+            const release = first.retainForRender();
+            first.startDefer();
+            await first.addImage(src);
+            const loading = first.preloadAll();
+            images[0]?.onerror?.(new Error('first load failed'));
+            await loading;
+            const failed = first.match(src);
+            await expect(failed).rejects.toThrow('first load failed');
+
+            const retry = new AbortController();
+            second.startDefer();
+            await second.addImage(src);
+            const retrying = second.preloadAll(1, undefined, retry.signal);
+            expect(images).toHaveLength(2);
+            const painted = first.match(src);
+            retry.abort();
+            await expect(retrying).rejects.toMatchObject({ name: 'AbortError' });
+            expect(painted).toBe(failed);
+            expect(images[1]?.onload).toBeNull();
+            expect(first.size()).toBe(0);
+            expect(onError).toHaveBeenCalledOnce();
+            release();
+            expect(first.match(src)).toBeUndefined();
+        });
+
         it('does not begin loading after an async origin check times out', async () => {
             let resolve!: (value: boolean) => void;
             const check = new Promise<boolean>((done) => {
@@ -1026,17 +1706,11 @@ describe('cache-storage', () => {
             expect(images).toHaveLength(0);
         });
 
-        it('distinguishes SVG file extensions from arbitrary suffixes and data payloads', async () => {
-            setFeatures({ SUPPORT_SVG_DRAWING: false });
-            const { cache } = createMockContext('http://example.com');
-            await cache.addImage('http://example.com/remote.SVG?version=12');
-            await cache.addImage('http://example.com/other.svg#icon');
-            await cache.addImage('http://example.com/notsvg');
-            await cache.addImage('data:image/png;name=fake.svg;base64,svg');
-            expect(images.map((image) => image.src)).toEqual([
-                'http://example.com/notsvg',
-                'data:image/png;name=fake.svg;base64,svg'
-            ]);
+        it('distinguishes SVG file extensions from arbitrary suffixes and data payloads', () => {
+            expect(isSVG('http://example.com/remote.SVG?version=12')).toBe(true);
+            expect(isSVG('http://example.com/other.svg#icon')).toBe(true);
+            expect(isSVG('http://example.com/notsvg')).toBe(false);
+            expect(isSVG('data:image/png;name=fake.svg;base64,svg')).toBe(false);
         });
     });
 

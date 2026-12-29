@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { translate, TranslateValue } from '../translate';
 import { scale, ScaleValue } from '../scale';
 import { Parser } from '../../syntax/parser';
-import { getAbsoluteValue, ZERO_LENGTH } from '../../types/length-percentage';
+import { getAbsoluteValueForTuple, ZERO_LENGTH } from '../../types/length-percentage';
 
 const parseTranslate = (value: string): TranslateValue => translate.parse({} as never, Parser.parseValues(value));
 
@@ -32,14 +32,19 @@ describe('translate descriptor (CSS Transforms L2)', () => {
         expect(value![1]).toMatchObject({ number: 25 });
     });
 
-    it('parses calc() on either axis', () => {
-        const value = parseTranslate('10px calc(50% - 10px)');
-        expect(value![0]).toMatchObject({ number: 10, unit: 'px' });
-        expect(getAbsoluteValue(value![1], 80)).toBe(30);
-    });
+    it.each(['min(50%, 40px) 10px', '12px max(10px, 40%)', 'clamp(5px, 25%, 20px)'])(
+        'leaves %s in layout when an axis cannot be resolved',
+        (value) => {
+            expect(parseTranslate(value)).toBeNull();
+        }
+    );
 
-    it('drops the whole value when one axis cannot be resolved', () => {
-        expect(parseTranslate('10px min(50%, 10px)')).toBeNull();
+    it('keeps the axes of mixed pixel and percentage offsets in order', () => {
+        const dx = parseTranslate('calc(50% - 10px) 5px 0px')!;
+        expect(getAbsoluteValueForTuple(dx, 100, 40)).toEqual([40, 5]);
+        expect(getAbsoluteValueForTuple(dx, 60, 20)).toEqual([20, 5]);
+        expect(getAbsoluteValueForTuple(parseTranslate('2px calc(25% - 14px)')!, 100, 40)).toEqual([2, -4]);
+        expect(getAbsoluteValueForTuple(parseTranslate('calc(10% - 4px)')!, 50, 80)).toEqual([1, 0]);
     });
 });
 

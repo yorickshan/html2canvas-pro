@@ -13,10 +13,3 @@ interface CSSStyleDeclaration {
 interface DocumentType extends Node, ChildNode {
     readonly internalSubset: string | null;
 }
-
-interface Document {
-    /** Override TS lib's FontFaceSet — we access .ready on documentClone.fonts */
-    fonts?: {
-        ready?: Promise<void>;
-    };
-}

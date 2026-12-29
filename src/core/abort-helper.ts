@@ -16,24 +16,67 @@ export const throwIfAborted = (signal?: AbortSignal): void => {
     }
 };
 
-/** Stop waiting immediately on cancellation. Always observe the underlying
- * promise and release the listener, even if the underlying work never settles. */
+// A pending Promise retains each .then() pair until it settles. Many
+// captures can wait for the same image, font set or custom origin check.
+// Keep one subscription and detach individual callers as they cancel.
+type Subscriber = (fulfilled: boolean, result: unknown) => void;
+const pending = new WeakMap<object, Set<Subscriber>>();
+
+const waitersFor = (work: object): Set<Subscriber> => {
+    const active = pending.get(work);
+    if (active) return active;
+    // Promise.resolve creates a fresh wrapper for subclasses and other
+    // realms. Index the original result before adopting its value.
+    const promise = Promise.resolve(work);
+    const waiters = new Set<Subscriber>();
+    pending.set(work, waiters);
+    const settle = (fulfilled: boolean, result: unknown) => {
+        pending.delete(work);
+        for (const resume of waiters) resume(fulfilled, result);
+    };
+    promise.then(
+        (value) => settle(true, value),
+        (reason) => settle(false, reason)
+    );
+    return waiters;
+};
+
+// Image errors and cancellation can both end a load before decode()
+// settles. Let the loader release its handlers on either path.
+export const observeSettlement = (work: Promise<unknown>, resume: Subscriber): (() => void) => {
+    const waiters = waitersFor(work);
+    waiters.add(resume);
+    return () => {
+        waiters.delete(resume);
+    };
+};
+
+/** Stop waiting without cancelling the underlying work. */
 export const waitWithAbort = <T>(work: Promise<T>, signal?: AbortSignal): Promise<T> => {
-    if (!signal) return work;
+    return signal ? waitForResult(work, signal) : work;
+};
+
+/** Allow hooks to return a value or an existing promise from any realm. */
+export const waitForResult = <T>(work: T | Promise<T>, signal?: AbortSignal): Promise<T> => {
+    if (!signal || work === null || (typeof work !== 'object' && typeof work !== 'function')) {
+        return Promise.resolve(work);
+    }
     return new Promise<T>((resolve, reject) => {
-        const onAbort = () => reject(new DOMException('The operation was aborted.', 'AbortError'));
-        const cleanup = () => signal.removeEventListener('abort', onAbort);
-        work.then(
-            (value) => {
-                cleanup();
-                resolve(value);
-            },
-            (error) => {
-                cleanup();
-                reject(error);
-            }
-        );
+        const waiters = waitersFor(work);
+        const resume: Subscriber = (fulfilled, result) => {
+            signal.removeEventListener('abort', onAbort);
+            // This subscriber belongs to the original work, which resolves to T.
+            if (fulfilled) resolve(result as T);
+            else reject(result);
+        };
+        const onAbort = () => {
+            if (waiters.delete(resume)) signal.removeEventListener('abort', onAbort);
+            reject(new DOMException('The operation was aborted.', 'AbortError'));
+        };
         if (signal.aborted) onAbort();
-        else signal.addEventListener('abort', onAbort, { once: true });
+        else {
+            waiters.add(resume);
+            signal.addEventListener('abort', onAbort, { once: true });
+        }
     });
 };

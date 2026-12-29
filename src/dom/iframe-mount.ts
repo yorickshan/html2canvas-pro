@@ -1,3 +1,4 @@
+import type { FrameStyles } from './frame-styles';
 /**
  * Mounts the cloned document into a hidden iframe and waits for it to become
  * paintable.
@@ -10,10 +11,24 @@
 
 import { Bounds } from '../css/layout/bounds';
 import { Context } from '../core/context';
+import { isBlink, isWebKit } from '../core/paint-model';
 import { CLONE_READY_TIMEOUT_MS, IFRAME_LOAD_WATCHDOG_MS, IFRAME_READY_POLL_MS } from '../core/constants';
-import { cloneResourcesReady } from './clone-resources';
-import { throwIfAborted, waitWithAbort } from '../core/abort-helper';
+import { cloneResourcesReady, updatedImagesReady } from './clone-resources';
+import type { ExpiredImages } from './responsive-images';
+import { throwIfAborted, waitForResult, waitWithAbort } from '../core/abort-helper';
+import { replayFrameScroll, type FrameScroll } from './frame-scroll';
 import { IGNORE_ATTRIBUTE } from './slot-cloner';
+import { effectiveZoom } from './layout-zoom';
+import { isElementNode, isSelectElement } from './node-type-guards';
+
+interface FrameCopy {
+    frame: HTMLIFrameElement;
+    copy: CloneMountOptions;
+    baseURI: string;
+    doctype: string;
+    x: number;
+    y: number;
+}
 
 export interface CloneMountOptions {
     /** Cloned <html> root to adopt into the iframe document. */
@@ -24,6 +39,10 @@ export interface CloneMountOptions {
     referenceElementName: string;
     /** [clonedNode, scrollLeft, scrollTop] pairs captured during cloning. */
     scrolledElements: [Element, number, number][];
+    /** Child documents created by script have no navigation to replay. */
+    frames?: FrameCopy[];
+    frameScroll?: [HTMLIFrameElement, FrameScroll][];
+    frameStyles?: FrameStyles;
     /** Consumer hook, invoked with the cloned document before measuring. */
     onclone?: (document: Document, element: HTMLElement) => void;
     /** Mount the iframe inside a shadow root instead of <body>. */
@@ -100,6 +119,7 @@ export const createIFrameContainer = (
     // lay the clone out at another size, so the content box is pinned with
     // !important inline declarations, which no page rule overrides.
     const contentBox: [string, string][] = [
+        ['display', 'block'],
         ['width', `${bounds.width}px`],
         ['height', `${bounds.height}px`],
         ['min-width', '0px'],
@@ -113,14 +133,35 @@ export const createIFrameContainer = (
     for (const [property, value] of contentBox) {
         cloneIframeContainer.style.setProperty(property, value, 'important');
     }
+    // A hairline outline exposes Blink's layout grid without affecting
+    // the content box, introducing a probe node or depending on page CSS.
+    if (isBlink()) cloneIframeContainer.style.setProperty('outline', '0.1px solid transparent', 'important');
     cloneIframeContainer.scrolling = 'no'; // ios won't scroll without it
     cloneIframeContainer.setAttribute(IGNORE_ATTRIBUTE, 'true');
 
-    // Use custom container if provided, otherwise use body
-    const container = customContainer || ownerDocument.body;
-    container.appendChild(cloneIframeContainer);
-
-    return cloneIframeContainer;
+    // The clone reproduces the page's own zoom. Inheriting it a second
+    // time from the mount can change DPR, source selection and borders.
+    // A frame under display:none can have no layout or computed styles.
+    // Honour an explicit mount even when the caller keeps it detached.
+    const body = ownerDocument.body;
+    const container =
+        customContainer ??
+        (body && ownerDocument.defaultView?.getComputedStyle(body).display !== 'none'
+            ? body
+            : ownerDocument.documentElement);
+    const neutralizeZoom = (parent: Element) =>
+        cloneIframeContainer.style.setProperty('zoom', String(1 / effectiveZoom(parent)), 'important');
+    neutralizeZoom(isElementNode(container) ? container : container.host);
+    try {
+        container.appendChild(cloneIframeContainer);
+        // A custom host can assign the frame to a zoomed slot on insertion.
+        const slot = cloneIframeContainer.assignedSlot;
+        if (slot) neutralizeZoom(slot);
+        return cloneIframeContainer;
+    } catch (error) {
+        cloneIframeContainer.remove();
+        throw error;
+    }
 };
 
 /**
@@ -238,19 +279,57 @@ export const serializeDoctype = (doctype?: DocumentType | null): string => {
     return str;
 };
 
-const restoreOwnerScroll = (ownerDocument: Document | null, x: number, y: number) => {
-    if (
-        ownerDocument &&
-        ownerDocument.defaultView &&
-        (x !== ownerDocument.defaultView.pageXOffset || y !== ownerDocument.defaultView.pageYOffset)
-    ) {
-        ownerDocument.defaultView.scrollTo(x, y);
+// Numerical scrollTo and direct property writes honor scroll-behavior.
+// A smooth scroll would still be in flight when the hook reads layout.
+const scrollImmediately = (target: Element | Window, left: number, top: number): boolean => {
+    if (typeof target.scrollTo !== 'function') return false;
+    try {
+        target.scrollTo({ left, top, behavior: 'instant' });
+        return true;
+    } catch {
+        // An overridden method can reject the options. Keep the numeric
+        // fallback for windows and direct writes for elements.
+        return false;
     }
 };
 
+const scrollWindow = (view: Window, x: number, y: number) => {
+    if (!scrollImmediately(view, x, y)) view.scrollTo(x, y);
+};
+
+const restoreOwnerScroll = (ownerDocument: Document | null, x: number, y: number) => {
+    const view = ownerDocument?.defaultView;
+    if (view && (x !== view.pageXOffset || y !== view.pageYOffset)) scrollWindow(view, x, y);
+};
+
 const restoreNodeScroll = ([element, x, y]: [Element, number, number]) => {
-    element.scrollLeft = x;
-    element.scrollTop = y;
+    // WebKit listboxes accept scrollTo without moving the native list.
+    if ((isSelectElement(element) && isWebKit()) || !scrollImmediately(element, x, y)) {
+        element.scrollLeft = x;
+        element.scrollTop = y;
+    }
+};
+
+const scrollCorrection = (wanted: number, actual: number): number =>
+    Number.isInteger(wanted) && Math.abs(actual) < Math.abs(wanted) ? Math.sign(wanted) : 0;
+
+export const restoreScrollPositions = (positions: CloneMountOptions['scrolledElements']) => {
+    if (!positions.length) return;
+    positions.forEach(restoreNodeScroll);
+    if (!isWebKit()) return;
+    // At zoom < 1 WebKit can truncate both the scaled offset and its
+    // CSS pixel readback. An offset set to 17 at .8 reads as 16, but
+    // writing 16 back gives 15. Retry one input unit further from zero,
+    // only on the affected axes. Batch reads before any corrections.
+    let retries: typeof positions | undefined;
+    for (const [element, x, y] of positions) {
+        const dx = x && scrollCorrection(x, element.scrollLeft);
+        const dy = y && scrollCorrection(y, element.scrollTop);
+        // Scroll rounding includes any zoom of the embedding frame.
+        // Older WebKit builds expose only the readback, not the scale.
+        if ((dx || dy) && (element.currentCSSZoom ?? 0) < 1) (retries ??= []).push([element, x + dx, y + dy]);
+    }
+    retries?.forEach(restoreNodeScroll);
 };
 
 /**
@@ -271,14 +350,15 @@ const populateClone = async (
     ownerDocument: Document,
     documentClone: Document,
     mount: CloneMountOptions,
-    signal: AbortSignal
-): Promise<void> => {
+    signal: AbortSignal,
+    child?: FrameCopy
+): Promise<ExpiredImages | undefined> => {
     const ownerWindow = ownerDocument.defaultView!;
     const scrollX = ownerWindow.pageXOffset;
     const scrollY = ownerWindow.pageYOffset;
-    const baseUri = ownerDocument.baseURI;
+    const baseUri = child?.baseURI ?? ownerDocument.baseURI;
     documentClone.open();
-    const rawHTML = serializeDoctype(ownerDocument.doctype) + '<html></html>';
+    const rawHTML = (child?.doctype ?? serializeDoctype(ownerDocument.doctype)) + '<html></html>';
     try {
         const policy = resolveTrustedTypesPolicy(ownerWindow);
         documentClone.write(policy ? policy.createHTML(rawHTML) : rawHTML);
@@ -290,10 +370,75 @@ const populateClone = async (
     // Close before adopting the real root. Adopting into an open document
     // breaks matching of uppercase class names in Chrome.
     documentClone.close();
+    // Adoption can resolve images and inline CSS before the incoming
+    // <base> is connected. A child frame may inherit the caller's URL.
+    if (documentClone.baseURI !== baseUri) addBase(documentClone.documentElement, baseUri);
     const adoptedNode = documentClone.adoptNode(mount.documentElement);
     addBase(adoptedNode, baseUri);
     documentClone.replaceChild(adoptedNode, documentClone.documentElement);
-    await cloneResourcesReady(documentClone, { logger: context.logger, signal, imageTimeout: mount.imageTimeout });
+    mount.frameStyles?.restoreIfBlocked(adoptedNode);
+    const expired: ExpiredImages | undefined = mount.onclone ? new WeakMap() : undefined;
+    await cloneResourcesReady(documentClone, {
+        expired,
+        target: mount.clonedReferenceElement,
+        logger: context.logger,
+        signal,
+        imageTimeout: mount.imageTimeout
+    });
+    return expired;
+};
+
+const restoreLayout = (view: Window, positions: CloneMountOptions['scrolledElements'], x: number, y: number): void => {
+    restoreScrollPositions(positions);
+    scrollWindow(view, x, y);
+};
+
+const finishLayout = async (
+    context: Context,
+    cloneWindow: Window,
+    mount: CloneMountOptions,
+    x: number,
+    y: number,
+    signal: AbortSignal
+): Promise<void> => {
+    const documentClone = cloneWindow.document;
+    if (mount.frames) {
+        await Promise.all(
+            mount.frames.map(async (child) => {
+                throwIfAborted(signal);
+                const doc = child.frame.contentDocument;
+                const view = doc?.defaultView;
+                if (!doc || !view || doc.URL !== 'about:blank') return;
+                // Only the clone owns the mounted frame. Its source may have
+                // been removed or navigated since synchronous cloning.
+                await populateClone(context, documentClone, doc, child.copy, signal, child);
+                throwIfAborted(signal);
+                if (child.frame.contentDocument === doc)
+                    await finishLayout(context, view, child.copy, child.x, child.y, signal);
+            })
+        );
+        throwIfAborted(signal);
+    }
+    const fonts = documentClone.fonts;
+    // WebKit may still expose the resolved promise of the initial
+    // document. Lay out the adopted root so the fonts actually used
+    // by this clone enter the loading set before we read ready.
+    if (fonts?.size && isWebKit()) documentClone.documentElement.getBoundingClientRect();
+    const fontsReady = fonts?.ready;
+    if (fontsReady) {
+        await waitWithAbort(fontsReady, signal);
+        throwIfAborted(signal);
+    }
+
+    // Restore scroll positions after styles, fonts and images have
+    // settled. Before that a scroller can still be
+    // unstyled (no overflow, no height), and the browser clamps its
+    // scrollTop to 0 (issue #259). The window offset comes after, so the
+    // requested scrollX/scrollY wins over a restored <html> scroll.
+    if (mount.frameScroll) {
+        for (const [frame, state] of mount.frameScroll) replayFrameScroll(frame, state, restoreLayout);
+    }
+    restoreLayout(cloneWindow, mount.scrolledElements, x, y);
 };
 
 export const mountCloneInIFrame = async (
@@ -318,43 +463,68 @@ export const mountCloneInIFrame = async (
         const documentClone = cloneWindow.document;
         signal?.addEventListener('abort', abort, { once: true });
         throwIfAborted(signal);
-        await Promise.all([
+        // WebKit may select <picture> sources at a provisional width of
+        // zero. Size the empty frame before adoption so the resource wait
+        // and onclone observe the same candidate, even after a base change.
+        if (isWebKit()) iframe.getBoundingClientRect();
+        const [, expired] = await Promise.all([
             iframeLoader(iframe, context.logger, controller.signal),
             populateClone(context, ownerDocument, documentClone, mount, controller.signal)
         ]);
         throwIfAborted(signal);
-        const fontsReady = documentClone.fonts?.ready;
-        if (fontsReady) {
-            await waitWithAbort(fontsReady, signal);
-            throwIfAborted(signal);
+        await finishLayout(context, cloneWindow, mount, windowSize.left, windowSize.top, controller.signal);
+        throwIfAborted(signal);
+
+        const view = ownerDocument.defaultView;
+        if (view && isBlink()) {
+            // Device emulation changes devicePixelRatio independently
+            // of CSS snapping. A hairline occupies one layout pixel.
+            const step = parseFloat(view.getComputedStyle(iframe).outlineWidth);
+            // CSSOM serializes recurring fractions to six significant digits.
+            if (step > 0.1 && Number.isFinite(step)) context.blinkGrid = Math.round(10000 / step) / 10000;
         }
 
-        // Restore scroll positions after styles, fonts and images have
-        // settled. Before that a scroller can still be
-        // unstyled (no overflow, no height), and the browser clamps its
-        // scrollTop to 0 (issue #259). The window offset comes after, so the
-        // requested scrollX/scrollY wins over a restored <html> scroll.
-        mount.scrolledElements.forEach(restoreNodeScroll);
-        cloneWindow.scrollTo(windowSize.left, windowSize.top);
-
         if (typeof onclone === 'function') {
-            await waitWithAbort(
-                Promise.resolve().then(() => onclone(documentClone, referenceElement)),
-                signal
-            );
+            // Keep the deferred call, but subscribe to its actual result.
+            await Promise.resolve();
+            // Scroll restoration may have queued a cancellation before the hook.
             throwIfAborted(signal);
+            let result: unknown;
+            try {
+                result = onclone(documentClone, referenceElement);
+            } catch (error) {
+                throwIfAborted(signal);
+                throw error;
+            }
+            await waitForResult(result, signal);
+            throwIfAborted(signal);
+            const updated = updatedImagesReady(referenceElement, expired, signal, mount.imageTimeout);
+            if (updated) {
+                await updated;
+                throwIfAborted(signal);
+            }
+            // A newly selected face starts loading at layout. This can
+            // replace the ready promise we awaited before the callback.
+            const fonts = documentClone.fonts;
+            if (fonts?.size) {
+                documentClone.documentElement.getBoundingClientRect();
+                if (fonts.status === 'loading') {
+                    await waitWithAbort(fonts.ready, signal);
+                    throwIfAborted(signal);
+                }
+            }
         }
 
         // onclone can change layout above the viewport and trigger browser scroll
         // anchoring. Reapply the requested offset after the callback so element
         // bounds stay aligned with the window bounds used by the renderer.
-        cloneWindow.scrollTo(windowSize.left, windowSize.top);
-        if (
-            /AppleWebKit/g.test(navigator.userAgent) &&
-            (cloneWindow.scrollY !== windowSize.top || cloneWindow.scrollX !== windowSize.left)
-        ) {
+        scrollWindow(cloneWindow, windowSize.left, windowSize.top);
+        // Layout can clamp either axis or round a fractional request on
+        // any engine. Convert client rectangles with the settled origin.
+        const { scrollX, scrollY } = cloneWindow;
+        if (scrollX !== windowSize.left || scrollY !== windowSize.top) {
             context.logger.warn('Unable to restore scroll position for cloned document');
-            context.adjustWindowBounds(cloneWindow.scrollX - windowSize.left, cloneWindow.scrollY - windowSize.top);
+            context.adjustWindowBounds(scrollX - windowSize.left, scrollY - windowSize.top);
         }
 
         return iframe;

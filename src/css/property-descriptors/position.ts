@@ -1,5 +1,5 @@
-import { IPropertyIdentValueDescriptor, PropertyDescriptorParsingType } from '../property-descriptor';
-import { Context } from '../../core/context';
+import { keyword } from '../property-descriptor';
+
 export const enum POSITION {
     STATIC = 0,
     RELATIVE = 1,
@@ -8,23 +8,9 @@ export const enum POSITION {
     STICKY = 4
 }
 
-export const position: IPropertyIdentValueDescriptor<POSITION> = {
-    name: 'position',
-    initialValue: 'static',
-    prefix: false,
-    type: PropertyDescriptorParsingType.IDENT_VALUE,
-    parse: (_context: Context, position: string) => {
-        switch (position) {
-            case 'relative':
-                return POSITION.RELATIVE;
-            case 'absolute':
-                return POSITION.ABSOLUTE;
-            case 'fixed':
-                return POSITION.FIXED;
-            case 'sticky':
-                return POSITION.STICKY;
-        }
-
-        return POSITION.STATIC;
-    }
-};
+export const position = keyword<POSITION>('position', 'static', POSITION.STATIC, {
+    relative: POSITION.RELATIVE,
+    absolute: POSITION.ABSOLUTE,
+    fixed: POSITION.FIXED,
+    sticky: POSITION.STICKY
+});

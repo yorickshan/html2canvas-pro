@@ -6,7 +6,7 @@ final class Probe: NSObject, WKNavigationDelegate {
     let output: URL
     let view: WKWebView
     let window: NSWindow
-    let cases = ["combined", "z-order", "nested-outset", "text-box-shadow"]
+    let cases = ["combined", "z-order", "nested-outset", "text-box-shadow", "bitmap-blur"]
     var results: [[String: Any]] = []
     var index = 0
     init(url: URL, output: URL) {
@@ -42,6 +42,34 @@ final class Probe: NSObject, WKNavigationDelegate {
         let id = cases[index % cases.count]
         let requestedScale = index < cases.count ? 1 : 2
         view.callAsyncJavaScript("""
+            // A detailed image keeps the nested PNG decoder busy after
+            // the SVG filter image itself reports that it is ready.
+            if (id === 'bitmap-blur') {
+                const stage = document.createElement('div');
+                stage.id = id;
+                stage.className = 'stage';
+                stage.style.cssText = 'width:768px;height:480px';
+                const bitmap = document.createElement('canvas');
+                bitmap.width = 768;
+                bitmap.height = 480;
+                const context = bitmap.getContext('2d');
+                const pixels = context.createImageData(bitmap.width, bitmap.height);
+                let seed = 3;
+                for (let i = 0; i < pixels.data.length; i += 4) {
+                    seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+                    pixels.data[i] = 8 + ((seed >>> 24) & 31);
+                    pixels.data[i + 1] = 92 + ((seed >>> 16) & 31);
+                    pixels.data[i + 2] = 97 + ((seed >>> 8) & 31);
+                    pixels.data[i + 3] = 255;
+                }
+                context.putImageData(pixels, 0, 0);
+                const image = stage.appendChild(new Image());
+                image.style.cssText = 'display:block;filter:blur(2px);opacity:0.5';
+                image.src = bitmap.toDataURL();
+                bitmap.width = 0;
+                await image.decode();
+                document.body.appendChild(stage);
+            }
             const element = document.getElementById(id);
             element.scrollIntoView({block:'start'});
             await document.fonts.ready;
@@ -68,6 +96,7 @@ final class Probe: NSObject, WKNavigationDelegate {
         view.callAsyncJavaScript("""
             const element = document.getElementById(id);
             const canvas = await html2canvas(element, {scale, backgroundColor:null, logging:false});
+            if (id === 'bitmap-blur') element.remove();
             const context = document.createElement('canvas').getContext('2d');
             return {png:canvas.toDataURL(), width:canvas.width, height:canvas.height,
                 userAgent:navigator.userAgent, canvasFilterAvailable:'filter' in context,

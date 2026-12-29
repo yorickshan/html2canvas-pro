@@ -32,6 +32,9 @@ export interface ValidationResult {
     sanitized?: unknown;
 }
 
+const invalid = (error: string): ValidationResult => ({ valid: false, error });
+const accepted = (sanitized: unknown): ValidationResult => ({ valid: true, sanitized });
+
 /**
  * Validator configuration
  */
@@ -88,10 +91,7 @@ export class Validator {
      */
     validateUrl(url: string, context: 'proxy' | 'image' | 'general' = 'general'): ValidationResult {
         if (!url || typeof url !== 'string') {
-            return {
-                valid: false,
-                error: 'URL must be a non-empty string'
-            };
+            return invalid('URL must be a non-empty string');
         }
 
         try {
@@ -100,18 +100,15 @@ export class Validator {
             // itself is an HTTP endpoint, even when data images are allowed.
             if (context !== 'proxy') {
                 if (parsedUrl.protocol === 'data:') {
-                    if (!this.config.allowDataUrls) return { valid: false, error: 'Data URLs are not allowed' };
-                    return { valid: true, sanitized: url };
+                    if (!this.config.allowDataUrls) return invalid('Data URLs are not allowed');
+                    return accepted(url);
                 }
-                if (parsedUrl.protocol === 'blob:') return { valid: true, sanitized: url };
+                if (parsedUrl.protocol === 'blob:') return accepted(url);
             }
 
             // Only allow http and https protocols
             if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
-                return {
-                    valid: false,
-                    error: `Protocol ${parsedUrl.protocol} is not allowed. Only http and https are permitted.`
-                };
+                return invalid(`Protocol ${parsedUrl.protocol} is not allowed. Only http and https are permitted.`);
             }
 
             if (context === 'proxy') {
@@ -124,26 +121,23 @@ export class Validator {
                         return hostname === normalizedDomain || hostname.endsWith('.' + normalizedDomain);
                     })
                 ) {
-                    return { valid: false, error: `Proxy domain ${parsedUrl.hostname} is not in the allowed list` };
+                    return invalid(`Proxy domain ${parsedUrl.hostname} is not in the allowed list`);
                 }
 
                 // Static checks are best-effort. The proxy must validate the
                 // resolved destination and redirects on the server as well.
                 if (!this.config.allowLocalhostProxy) {
                     if (hostname === 'localhost' || hostname.endsWith('.localhost') || hostname === '127.0.0.1') {
-                        return { valid: false, error: 'Localhost is not allowed for proxy URLs' };
+                        return invalid('Localhost is not allowed for proxy URLs');
                     }
                     if (this.isPrivateIP(hostname)) {
-                        return { valid: false, error: 'Private IP addresses are not allowed for proxy URLs' };
+                        return invalid('Private IP addresses are not allowed for proxy URLs');
                     }
                 }
             }
-            return { valid: true, sanitized: url };
+            return accepted(url);
         } catch (e) {
-            return {
-                valid: false,
-                error: `Invalid URL format: ${e instanceof Error ? e.message : 'Unknown error'}`
-            };
+            return invalid(`Invalid URL format: ${e instanceof Error ? e.message : 'Unknown error'}`);
         }
     }
 
@@ -291,30 +285,21 @@ export class Validator {
      */
     validateCspNonce(nonce: string): ValidationResult {
         if (!nonce || typeof nonce !== 'string') {
-            return {
-                valid: false,
-                error: 'CSP nonce must be a non-empty string'
-            };
+            return invalid('CSP nonce must be a non-empty string');
         }
 
         // Basic format validation - nonce should be base64-like
         // Typical format: base64 string, often 32+ characters
         if (nonce.length < 16) {
-            return {
-                valid: false,
-                error: 'CSP nonce is too short (minimum 16 characters recommended)'
-            };
+            return invalid('CSP nonce is too short (minimum 16 characters recommended)');
         }
 
         // Check for suspicious characters
         if (!/^[A-Za-z0-9+/=_-]+$/.test(nonce)) {
-            return {
-                valid: false,
-                error: 'CSP nonce contains invalid characters'
-            };
+            return invalid('CSP nonce contains invalid characters');
         }
 
-        return { valid: true, sanitized: nonce };
+        return accepted(nonce);
     }
 
     /**
@@ -325,14 +310,11 @@ export class Validator {
      */
     validateBackgroundColor(backgroundColor: unknown): ValidationResult {
         if (backgroundColor === null) {
-            return { valid: true, sanitized: null };
+            return accepted(null);
         }
 
         if (typeof backgroundColor !== 'string' || backgroundColor.length === 0) {
-            return {
-                valid: false,
-                error: 'backgroundColor must be a CSS color string or null'
-            };
+            return invalid('backgroundColor must be a CSS color string or null');
         }
 
         // Anything the CSS color grammar accepts is allowed (hex, rgb(a),
@@ -340,13 +322,10 @@ export class Validator {
         // parser would accept, so an invalid string errors up front instead
         // of silently rendering a transparent canvas.
         if (/[^a-zA-Z0-9%(),.#\s/-]/.test(backgroundColor)) {
-            return {
-                valid: false,
-                error: `backgroundColor contains characters that cannot appear in a CSS color: ${backgroundColor}`
-            };
+            return invalid(`backgroundColor contains characters that cannot appear in a CSS color: ${backgroundColor}`);
         }
 
-        return { valid: true, sanitized: backgroundColor };
+        return accepted(backgroundColor);
     }
 
     /**
@@ -357,27 +336,18 @@ export class Validator {
      */
     validateImageTimeout(timeout: number): ValidationResult {
         if (!Number.isFinite(timeout)) {
-            return {
-                valid: false,
-                error: 'Image timeout must be a number'
-            };
+            return invalid('Image timeout must be a number');
         }
 
         if (timeout < 0) {
-            return {
-                valid: false,
-                error: 'Image timeout cannot be negative'
-            };
+            return invalid('Image timeout cannot be negative');
         }
 
         if (this.config.maxImageTimeout && timeout > this.config.maxImageTimeout) {
-            return {
-                valid: false,
-                error: `Image timeout ${timeout}ms exceeds maximum allowed ${this.config.maxImageTimeout}ms`
-            };
+            return invalid(`Image timeout ${timeout}ms exceeds maximum allowed ${this.config.maxImageTimeout}ms`);
         }
 
-        return { valid: true, sanitized: timeout };
+        return accepted(timeout);
     }
 
     /**
@@ -389,35 +359,23 @@ export class Validator {
      */
     validateDimensions(width: number, height: number): ValidationResult {
         if (typeof width !== 'number' || typeof height !== 'number') {
-            return {
-                valid: false,
-                error: 'Dimensions must be numbers'
-            };
+            return invalid('Dimensions must be numbers');
         }
 
         if (isNaN(width) || isNaN(height)) {
-            return {
-                valid: false,
-                error: 'Dimensions cannot be NaN'
-            };
+            return invalid('Dimensions cannot be NaN');
         }
 
         if (width <= 0 || height <= 0) {
-            return {
-                valid: false,
-                error: 'Dimensions must be positive'
-            };
+            return invalid('Dimensions must be positive');
         }
 
         // Reasonable maximum to prevent memory issues
         if (width > MAX_DIMENSION || height > MAX_DIMENSION) {
-            return {
-                valid: false,
-                error: `Dimensions exceed maximum allowed (${MAX_DIMENSION}px)`
-            };
+            return invalid(`Dimensions exceed maximum allowed (${MAX_DIMENSION}px)`);
         }
 
-        return { valid: true, sanitized: { width, height } };
+        return accepted({ width, height });
     }
 
     /**
@@ -428,28 +386,19 @@ export class Validator {
      */
     validateScale(scale: number): ValidationResult {
         if (typeof scale !== 'number' || isNaN(scale)) {
-            return {
-                valid: false,
-                error: 'Scale must be a number'
-            };
+            return invalid('Scale must be a number');
         }
 
         if (scale <= 0) {
-            return {
-                valid: false,
-                error: 'Scale must be positive'
-            };
+            return invalid('Scale must be positive');
         }
 
         // Reasonable scale limits
         if (scale > 10) {
-            return {
-                valid: false,
-                error: 'Scale factor too large (maximum 10x)'
-            };
+            return invalid('Scale factor too large (maximum 10x)');
         }
 
-        return { valid: true, sanitized: scale };
+        return accepted(scale);
     }
 
     /**
@@ -460,17 +409,11 @@ export class Validator {
      */
     validateElement(element: unknown): ValidationResult {
         if (!element) {
-            return {
-                valid: false,
-                error: 'Element is required'
-            };
+            return invalid('Element is required');
         }
 
         if (typeof element !== 'object') {
-            return {
-                valid: false,
-                error: 'Element must be an object'
-            };
+            return invalid('Element must be an object');
         }
 
         // Accept real HTMLElement, or any element-like object with the minimal shape
@@ -480,23 +423,17 @@ export class Validator {
         if (typeof HTMLElement !== 'undefined' && element instanceof HTMLElement) {
             // Real DOM element
             if (!element.ownerDocument) {
-                return { valid: false, error: 'Element must be attached to a document' };
+                return invalid('Element must be attached to a document');
             }
             return { valid: true };
         }
 
         // Duck-typing: accept object with ownerDocument and defaultView (minimal contract)
         if (!el.ownerDocument) {
-            return {
-                valid: false,
-                error: 'Element must be attached to a document (ownerDocument required)'
-            };
+            return invalid('Element must be attached to a document (ownerDocument required)');
         }
         if (!(el.ownerDocument as Record<string, unknown>).defaultView) {
-            return {
-                valid: false,
-                error: 'Document must be attached to a window (ownerDocument.defaultView required)'
-            };
+            return invalid('Document must be attached to a window (ownerDocument.defaultView required)');
         }
 
         return { valid: true };
@@ -510,31 +447,23 @@ export class Validator {
      */
     validateOptions(options: Record<string, unknown>): ValidationResult {
         const errors: string[] = [];
+        const check = (label: string, result: ValidationResult) => {
+            if (!result.valid) errors.push(`${label}: ${result.error}`);
+        };
 
-        const proxyUrl = options.proxy as string | undefined | null;
-        if (proxyUrl !== undefined && proxyUrl !== null && typeof proxyUrl === 'string' && proxyUrl.length > 0) {
-            const proxyResult = this.validateUrl(proxyUrl, 'proxy');
-            if (!proxyResult.valid) {
-                errors.push(`Proxy: ${proxyResult.error}`);
-            }
+        const proxyUrl = options.proxy;
+        if (typeof proxyUrl === 'string' && proxyUrl.length > 0) {
+            check('Proxy', this.validateUrl(proxyUrl, 'proxy'));
         }
 
-        // Validate image timeout
         if (options.imageTimeout !== undefined) {
-            const timeoutResult = this.validateImageTimeout(options.imageTimeout as number);
-            if (!timeoutResult.valid) {
-                errors.push(`Image timeout: ${timeoutResult.error}`);
-            }
+            check('Image timeout', this.validateImageTimeout(options.imageTimeout as number));
         }
 
-        // Validate dimensions
         if (options.width !== undefined || options.height !== undefined) {
             const width = (options.width as number) ?? 800;
             const height = (options.height as number) ?? 600;
-            const dimensionsResult = this.validateDimensions(width, height);
-            if (!dimensionsResult.valid) {
-                errors.push(`Dimensions: ${dimensionsResult.error}`);
-            }
+            check('Dimensions', this.validateDimensions(width, height));
         }
 
         for (const key of ['windowWidth', 'windowHeight']) {
@@ -556,12 +485,8 @@ export class Validator {
             errors.push('maxCacheSize must be a positive integer');
         }
 
-        // Validate scale
         if (options.scale !== undefined) {
-            const scaleResult = this.validateScale(options.scale as number);
-            if (!scaleResult.valid) {
-                errors.push(`Scale: ${scaleResult.error}`);
-            }
+            check('Scale', this.validateScale(options.scale as number));
         }
 
         if (
@@ -573,38 +498,19 @@ export class Validator {
             if (sizeError) errors.push(sizeError);
         }
 
-        // Validate CSP nonce
         if (options.cspNonce !== undefined) {
-            const nonceResult = this.validateCspNonce(options.cspNonce as string);
-            if (!nonceResult.valid) {
-                errors.push(`CSP nonce: ${nonceResult.error}`);
-            }
+            check('CSP nonce', this.validateCspNonce(options.cspNonce as string));
         }
 
-        // Validate background color
         if (options.backgroundColor !== undefined) {
-            const colorResult = this.validateBackgroundColor(options.backgroundColor);
-            if (!colorResult.valid) {
-                errors.push(`backgroundColor: ${colorResult.error}`);
-            }
+            check('backgroundColor', this.validateBackgroundColor(options.backgroundColor));
         }
 
-        // Custom validation
         if (this.config.customValidator) {
-            const customResult = this.config.customValidator(options, 'options');
-            if (!customResult.valid) {
-                errors.push(`Custom validation: ${customResult.error}`);
-            }
+            check('Custom validation', this.config.customValidator(options, 'options'));
         }
 
-        if (errors.length > 0) {
-            return {
-                valid: false,
-                error: errors.join('; ')
-            };
-        }
-
-        return { valid: true };
+        return errors.length ? invalid(errors.join('; ')) : { valid: true };
     }
 }
 
@@ -612,11 +518,7 @@ export class Validator {
  * Create a default validator instance
  */
 export function createDefaultValidator(config: ValidatorConfig = {}): Validator {
-    return new Validator({
-        allowDataUrls: true,
-        maxImageTimeout: 300000, // 5 minutes
-        ...config
-    });
+    return new Validator(config);
 }
 
 /**

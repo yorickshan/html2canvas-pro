@@ -1,11 +1,10 @@
 import { Context } from '../../core/context';
-import { CSSValue, isDimensionToken, isIdentWithValue, isNumberToken, nonFunctionArgSeparator } from '../syntax/parser';
+import { CSSValue, isIdentWithValue, nonFunctionArgSeparator } from '../syntax/parser';
 import { rgb2rgbLinear, rgbLinear2xyz, srgbLinear2rgb, xyz2rgbLinear } from './color-spaces/srgb';
 import { TokenType } from '../syntax/tokenizer';
-import { angle, deg } from './angle';
+import { angle, angleRadians, deg } from './angle';
 import { getAbsoluteValue, isLengthPercentage } from './length-percentage';
 import { clamp, multiplyMatrices, RGB3, RGBA4 } from './color-math';
-import { at } from '../../core/util';
 
 type Color = number;
 
@@ -18,6 +17,12 @@ export const asString = (color: Color): string => {
     const red = 0xff & (color >> 24);
     return alpha < 255 ? `rgba(${red},${green},${blue},${alpha / 255})` : `rgb(${red},${green},${blue})`;
 };
+
+export const unpackSrgb = (color: Color): RGB3 => [
+    (0xff & (color >> 24)) / 255,
+    (0xff & (color >> 16)) / 255,
+    (0xff & (color >> 8)) / 255
+];
 
 export const pack = (r: number, g: number, b: number, a: number): Color =>
     ((clamp(r, 0, 255) << 24) |
@@ -47,100 +52,21 @@ export const isRelativeTransform = (tokens: CSSValue[]): boolean => {
 // Re-export from color-math to maintain backward compatibility
 export { clamp, multiplyMatrices };
 
-export const packSrgb = (args: RGBA4): number => {
-    return pack(
-        clamp(Math.round(args[0] * 255), 0, 255),
-        clamp(Math.round(args[1] * 255), 0, 255),
-        clamp(Math.round(args[2] * 255), 0, 255),
-        clamp(args[3], 0, 1)
-    );
-};
+// Clamp once, in pack(), after rounding the encoded sRGB channels.
+const packUnitRgb = (rgb: RGB3 | RGBA4, alpha: number): Color =>
+    pack(Math.round(rgb[0] * 255), Math.round(rgb[1] * 255), Math.round(rgb[2] * 255), alpha);
 
-export const packSrgbLinear = (args: RGBA4): number => {
-    const [r, g, b, a] = args;
-    const rgb = srgbLinear2rgb([r, g, b]);
-    return pack(
-        clamp(Math.round(rgb[0] * 255), 0, 255),
-        clamp(Math.round(rgb[1] * 255), 0, 255),
-        clamp(Math.round(rgb[2] * 255), 0, 255),
-        a
-    );
-};
+export const packSrgb = (args: RGBA4): Color => packUnitRgb(args, args[3]);
+export const packSrgbLinear = ([r, g, b, a]: RGBA4): Color => packUnitRgb(srgbLinear2rgb([r, g, b]), a);
 
-export const packXYZ = (args: RGBA4): number => {
-    const srgb_linear = xyz2rgbLinear([args[0], args[1], args[2]]);
-    return packSrgbLinear([srgb_linear[0], srgb_linear[1], srgb_linear[2], args[3]]);
-};
+export const packViaXyz = (xyz: RGB3, alpha: number): Color => packUnitRgb(srgbLinear2rgb(xyz2rgbLinear(xyz)), alpha);
 
-export const packLab = (_context: Context, args: CSSValue[]): number => {
-    if (isRelativeTransform(args.filter(nonFunctionArgSeparator))) {
-        throw new Error('Relative color not supported for lab()');
-    }
-    const [extractedL, a, b, alpha] = extractLabComponents(args),
-        // lab() lightness is on a 0..100 scale in BOTH number and percentage
-        // form (unlike oklab's 0..1); extractLabComponents normalizes
-        // percentages to oklab's scale, so rescale when the source token was
-        // a percentage.
-        l = isPercentageLightness(args) ? extractedL * 100 : extractedL,
-        rgb = srgbLinear2rgb(xyz2rgbLinear(lab2xyz([l, a, b])));
+export const packXYZ = ([x, y, z, alpha]: RGBA4): Color => packViaXyz([x, y, z], alpha);
 
-    return pack(
-        clamp(Math.round(rgb[0] * 255), 0, 255),
-        clamp(Math.round(rgb[1] * 255), 0, 255),
-        clamp(Math.round(rgb[2] * 255), 0, 255),
-        alpha
-    );
-};
-
-const isPercentageLightness = (args: CSSValue[]): boolean => {
-    const t0 = args.filter(nonFunctionArgSeparator)[0];
-    return t0 !== undefined && t0.type === TokenType.PERCENTAGE_TOKEN;
-};
-
-export const packOkLab = (_context: Context, args: CSSValue[]): number => {
-    if (isRelativeTransform(args.filter(nonFunctionArgSeparator))) {
-        throw new Error('Relative color not supported for oklab()');
-    }
-    const [l, a, b, alpha] = extractLabComponents(args),
-        rgb = srgbLinear2rgb(xyz2rgbLinear(oklab2xyz([l, a, b])));
-
-    return pack(
-        clamp(Math.round(rgb[0] * 255), 0, 255),
-        clamp(Math.round(rgb[1] * 255), 0, 255),
-        clamp(Math.round(rgb[2] * 255), 0, 255),
-        alpha
-    );
-};
-
-export const packOkLch = (_context: Context, args: CSSValue[]): number => {
-    if (isRelativeTransform(args.filter(nonFunctionArgSeparator))) {
-        throw new Error('Relative color not supported for oklch()');
-    }
-    const [l, c, h, alpha] = extractOkLchComponents(args),
-        rgb = srgbLinear2rgb(xyz2rgbLinear(oklab2xyz(lch2lab([l, c, h]))));
-
-    return pack(
-        clamp(Math.round(rgb[0] * 255), 0, 255),
-        clamp(Math.round(rgb[1] * 255), 0, 255),
-        clamp(Math.round(rgb[2] * 255), 0, 255),
-        alpha
-    );
-};
-
-export const packLch = (_context: Context, args: CSSValue[]): number => {
-    if (isRelativeTransform(args.filter(nonFunctionArgSeparator))) {
-        throw new Error('Relative color not supported for lch()');
-    }
-    const [l, c, h, a] = extractLchComponents(args),
-        rgb = srgbLinear2rgb(xyz2rgbLinear(lab2xyz(lch2lab([l, c, h]))));
-
-    return pack(
-        clamp(Math.round(rgb[0] * 255), 0, 255),
-        clamp(Math.round(rgb[1] * 255), 0, 255),
-        clamp(Math.round(rgb[2] * 255), 0, 255),
-        a
-    );
-};
+export const packLab = (context: Context, args: CSSValue[]): Color => packXYZ(labToXyz(context, args));
+export const packOkLab = (context: Context, args: CSSValue[]): Color => packXYZ(oklabToXyz(context, args));
+export const packOkLch = (context: Context, args: CSSValue[]): Color => packXYZ(oklchToXyz(context, args));
+export const packLch = (context: Context, args: CSSValue[]): Color => packXYZ(lchToXyz(context, args));
 
 export const extractHslComponents = (context: Context, args: CSSValue[]): RGBA4 => {
     const tokens = args.filter(nonFunctionArgSeparator),
@@ -162,7 +88,7 @@ export const extractHslComponents = (context: Context, args: CSSValue[]): RGBA4 
                 : 0,
         s = saturation !== undefined && isLengthPercentage(saturation) ? saturation.number / 100 : 0,
         l = lightness !== undefined && isLengthPercentage(lightness) ? lightness.number / 100 : 0,
-        a = alpha !== undefined && isLengthPercentage(alpha) ? getAbsoluteValue(alpha, 1) : 1;
+        a = colorAlpha(alpha);
     return [h, s, l, a];
 };
 
@@ -175,75 +101,47 @@ export const packHSL = (context: Context, args: CSSValue[]): number => {
     return pack(rgb[0] * 255, rgb[1] * 255, rgb[2] * 255, a);
 };
 
-export const extractLchComponents = (args: CSSValue[]): RGBA4 => {
-    const tokens = args.filter(nonFunctionArgSeparator),
-        t0 = tokens[0],
-        t1 = tokens[1],
-        t2 = tokens[2],
-        t4 = tokens[4],
-        l = t0 !== undefined && isLengthPercentage(t0) ? t0.number : 0,
-        c = t1 !== undefined && isLengthPercentage(t1) ? t1.number : 0,
-        h = t2 !== undefined && (isNumberToken(t2) || isDimensionToken(t2)) ? t2.number : 0,
-        a = t4 !== undefined && isLengthPercentage(t4) ? getAbsoluteValue(t4, 1) : 1;
-
-    return [l, c, h, a];
+export const colorChannel = (token: CSSValue | undefined, range = 1): number => {
+    if (token?.type === TokenType.PERCENTAGE_TOKEN) return (token.number / 100) * range;
+    return token?.type === TokenType.NUMBER_TOKEN ? token.number : 0;
 };
 
-export const extractLabComponents = (args: CSSValue[]): RGBA4 => {
-    const tokens = args.filter(nonFunctionArgSeparator),
-        t0 = tokens[0],
-        t1 = tokens[1],
-        t2 = tokens[2],
-        t4 = tokens[4],
-        l =
-            t0 !== undefined
-                ? t0.type === TokenType.PERCENTAGE_TOKEN
-                    ? t0.number / 100
-                    : isNumberToken(t0)
-                      ? t0.number
-                      : 0
-                : 0,
-        a =
-            t1 !== undefined
-                ? t1.type === TokenType.PERCENTAGE_TOKEN
-                    ? t1.number / 100
-                    : isNumberToken(t1)
-                      ? t1.number
-                      : 0
-                : 0,
-        b = t2 !== undefined && (isNumberToken(t2) || isDimensionToken(t2)) ? t2.number : 0,
-        alpha = t4 !== undefined && isLengthPercentage(t4) ? getAbsoluteValue(t4, 1) : 1;
-
-    return [l, a, b, alpha];
+// An omitted alpha is opaque. Explicit "none" is a missing channel,
+// which resolves to zero when painting a standalone color.
+export const colorAlpha = (alpha?: CSSValue): number => {
+    if (!alpha) return 1;
+    if (isIdentWithValue(alpha, 'none')) return 0;
+    return isLengthPercentage(alpha) ? getAbsoluteValue(alpha, 1) : 1;
 };
 
-export const extractOkLchComponents = (args: CSSValue[]): RGBA4 => {
-    const tokens = args.filter(nonFunctionArgSeparator),
-        t0 = tokens[0],
-        t1 = tokens[1],
-        t2 = tokens[2],
-        t4 = tokens[4],
-        l =
-            t0 !== undefined
-                ? t0.type === TokenType.PERCENTAGE_TOKEN
-                    ? t0.number / 100
-                    : isNumberToken(t0)
-                      ? t0.number
-                      : 0
-                : 0,
-        c =
-            t1 !== undefined
-                ? t1.type === TokenType.PERCENTAGE_TOKEN
-                    ? t1.number / 100
-                    : isNumberToken(t1)
-                      ? t1.number
-                      : 0
-                : 0,
-        h = t2 !== undefined && (isNumberToken(t2) || isDimensionToken(t2)) ? t2.number : 0,
-        a = t4 !== undefined && isLengthPercentage(t4) ? getAbsoluteValue(t4, 1) : 1;
-
-    return [l, c, h, a];
+const hueDegrees = (token?: CSSValue): number => {
+    if (token?.type === TokenType.NUMBER_TOKEN) return token.number;
+    if (token?.type !== TokenType.DIMENSION_TOKEN) return 0;
+    if (token.unit === 'deg') return token.number;
+    return ((angleRadians(token) ?? 0) * 180) / Math.PI;
 };
+
+// CSS Color 4 gives each space its own percentage reference ranges.
+// Use the same unquantized channels for solid colors, gradients and XYZ.
+// https://drafts.csswg.org/css-color-4/#lab-colors
+const labChannels = (args: CSSValue[], space: 'lab' | 'lch' | 'oklab' | 'oklch'): RGBA4 => {
+    const tokens = args.filter(nonFunctionArgSeparator);
+    if (isRelativeTransform(tokens)) throw new Error(`Relative color not supported for ${space}()`);
+    const ok = space === 'oklab' || space === 'oklch';
+    const polar = space === 'lch' || space === 'oklch';
+    const alpha = tokens[4];
+    return [
+        colorChannel(tokens[0], ok ? 1 : 100),
+        colorChannel(tokens[1], ok ? 0.4 : polar ? 150 : 125),
+        polar ? hueDegrees(tokens[2]) : colorChannel(tokens[2], ok ? 0.4 : 125),
+        colorAlpha(alpha)
+    ];
+};
+
+export const extractLabComponents = (args: CSSValue[]): RGBA4 => labChannels(args, 'lab');
+export const extractLchComponents = (args: CSSValue[]): RGBA4 => labChannels(args, 'lch');
+export const extractOkLabComponents = (args: CSSValue[]): RGBA4 => labChannels(args, 'oklab');
+export const extractOkLchComponents = (args: CSSValue[]): RGBA4 => labChannels(args, 'oklch');
 
 /**
  * Convert D65 to D50
@@ -292,6 +190,30 @@ export const hue2rgb = (t1: number, t2: number, hue: number): number => {
     } else {
         return t1;
     }
+};
+
+/** Gamma sRGB (0..1) → HSL with hue in turns (0..1), matching hsl2rgb input. */
+export const rgbToHslTurns = (rgb: RGB3): RGB3 => {
+    const r = rgb[0],
+        g = rgb[1],
+        b = rgb[2];
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const l = (max + min) / 2;
+    if (max === min) {
+        return [0, 0, l];
+    }
+    const d = max - min;
+    const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    let h: number;
+    if (max === r) {
+        h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
+    } else if (max === g) {
+        h = ((b - r) / d + 2) / 6;
+    } else {
+        h = ((r - g) / d + 4) / 6;
+    }
+    return [h, s, l];
 };
 
 export const hsl2rgb = ([h, s, l]: [number, number, number]): [number, number, number] => {
@@ -370,26 +292,31 @@ export const lab2xyz = (lab: [number, number, number]): [number, number, number]
     return d50toD65([xyz[0], xyz[1], xyz[2]]);
 };
 
-/**
- * Convert RGB to XYZ
- *
- * @param _context
- * @param args
- */
-export const rgbToXyz = (_context: Context, args: CSSValue[]): [number, number, number, number] => {
+// Legacy rgba(r,g,b,a) and modern rgb(r g b / a) share the same
+// channels whether painted directly or used as a relative color origin.
+export const rgbChannels = (args: CSSValue[]): RGBA4 | undefined => {
     const tokens = args.filter(nonFunctionArgSeparator);
+    if (isRelativeTransform(tokens)) throw new Error('Relative color not supported for rgb()');
+    const [r, g, b, fourth, fifth] = tokens;
+    if (!r || !g || !b || tokens.length > 5) return;
+    if (fifth && !(fourth?.type === TokenType.DELIM_TOKEN && fourth.value === '/')) return;
+    const alpha = fifth ?? fourth;
+    return [
+        getTokenColorValue(r, 0),
+        getTokenColorValue(g, 1),
+        getTokenColorValue(b, 2),
+        alpha ? getTokenColorValue(alpha, 3) : 1
+    ];
+};
 
-    if (tokens.length === 3 || tokens.length === 4) {
-        const r = getTokenColorValue(at(tokens, 0), 0),
-            g = getTokenColorValue(at(tokens, 1), 1),
-            b = getTokenColorValue(at(tokens, 2), 2),
-            a = tokens.length === 4 ? getTokenColorValue(at(tokens, 3), 3) : 1,
-            rgb_linear = rgb2rgbLinear([r / 255, g / 255, b / 255]),
-            [x, y, z] = rgbLinear2xyz([rgb_linear[0], rgb_linear[1], rgb_linear[2]]);
-        return [x, y, z, a];
-    }
+export const rgbaToXyz = ([r, g, b, alpha]: RGBA4): RGBA4 => {
+    const [x, y, z] = rgbLinear2xyz(rgb2rgbLinear([r / 255, g / 255, b / 255]));
+    return [x, y, z, alpha];
+};
 
-    return [0, 0, 0, 1];
+export const rgbToXyz = (_context: Context, args: CSSValue[]): RGBA4 => {
+    const channels = rgbChannels(args);
+    return channels ? rgbaToXyz(channels) : [0, 0, 0, 1];
 };
 
 /**
@@ -449,8 +376,8 @@ export const oklchToXyz = (_context: Context, args: CSSValue[]): [number, number
  * @param args
  */
 export const oklabToXyz = (_context: Context, args: CSSValue[]): [number, number, number, number] => {
-    const [l, c, h, alpha] = extractLabComponents(args),
-        [x, y, z] = oklab2xyz([l, c, h]);
+    const [l, a, b, alpha] = extractOkLabComponents(args),
+        [x, y, z] = oklab2xyz([l, a, b]);
     return [x, y, z, alpha];
 };
 
@@ -478,7 +405,7 @@ export const xyzFromXYZ = (args: [number, number, number, number]): [number, num
  * @param args
  */
 export const xyz50FromXYZ = (args: [number, number, number, number]): [number, number, number, number] => {
-    const [x, y, z] = d65toD50([args[0], args[2], args[3]]);
+    const [x, y, z] = d65toD50([args[0], args[1], args[2]]);
     return [x, y, z, args[3]];
 };
 

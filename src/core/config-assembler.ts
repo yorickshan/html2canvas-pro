@@ -98,6 +98,7 @@ export const assembleCloneOptions = (
     inlineImages: foreignObjectRendering,
     imageTimeout: opts.imageTimeout,
     copyStyles: foreignObjectRendering,
+    temporaryCanvases: opts.onclone || opts.removeContainer === false ? undefined : [],
     cspNonce: opts.cspNonce ?? config.cspNonce,
     signal: opts.signal
 });
@@ -120,6 +121,7 @@ export const assembleRenderOptions = (
     y: (opts.y ?? 0) + top,
     width: opts.width ?? Math.ceil(width),
     height: opts.height ?? Math.ceil(height),
+    imageTimeout: opts.imageTimeout,
     imageSmoothing: opts.imageSmoothing,
     imageSmoothingQuality: opts.imageSmoothingQuality,
     textOverflow: opts.textOverflow

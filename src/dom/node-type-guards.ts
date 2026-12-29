@@ -16,6 +16,23 @@ export const isSVGElementNode = (element: Element): element is SVGElement =>
 export const isHTMLElementNode = (node: Node): node is HTMLElement =>
     isElementNode(node) && typeof (node as HTMLElement).style !== 'undefined' && !isSVGElementNode(node);
 
+// Cross-realm safe. Testing a parent for a truthy .host would also
+// match ordinary links and skip the actual root of a nested component.
+export const containingShadowRoot = (element: Element): ShadowRoot | undefined => {
+    const root = element.getRootNode();
+    return root.nodeType === Node.DOCUMENT_FRAGMENT_NODE && 'host' in root ? (root as ShadowRoot) : undefined;
+};
+
+export const composedParent = (element: Element): Element | undefined =>
+    element.assignedSlot ?? element.parentElement ?? containingShadowRoot(element)?.host;
+
+export const inCapture = (element: Element, target?: Element): boolean => {
+    if (!target) return true;
+    let node: Element | undefined = element;
+    while (node && node !== target) node = composedParent(node);
+    return !!node;
+};
+
 // --- Tag name based type guards ---
 
 export const isInputElement = (node: Element): node is HTMLInputElement => node.tagName === 'INPUT';
@@ -30,8 +47,17 @@ export const isStyleElement = (node: Element): node is HTMLStyleElement => node.
 export const isScriptElement = (node: Element): node is HTMLScriptElement => node.tagName === 'SCRIPT';
 export const isTextareaElement = (node: Element): node is HTMLTextAreaElement => node.tagName === 'TEXTAREA';
 export const isSelectElement = (node: Element): node is HTMLSelectElement => node.tagName === 'SELECT';
-export const isSlotElement = (node: Element): node is HTMLSlotElement => node.tagName === 'SLOT';
+export const isListBox = (select: HTMLSelectElement): boolean => select.multiple || select.size > 1;
+export const isOptionElement = (node: Element): node is HTMLOptionElement => node.tagName === 'OPTION';
+export const isButtonElement = (node: Element): node is HTMLButtonElement => node.tagName === 'BUTTON';
 export const isDetailsElement = (node: Element): node is HTMLDetailsElement => node.tagName === 'DETAILS';
+export const isSlotElement = (node: Element): node is HTMLSlotElement => node.tagName === 'SLOT';
+// Both SVG snapshot passes need the same live slot assignment.
+export const composedChildren = (element: Element): NodeListOf<ChildNode> | Node[] => {
+    const assigned = isSlotElement(element) && element.assignedNodes?.();
+    return assigned && assigned.length ? assigned : (element.shadowRoot ?? element).childNodes;
+};
+
 export const isLIElement = (node: Element): node is HTMLLIElement => node.tagName === 'LI';
 export const isOLElement = (node: Element): node is HTMLOListElement => node.tagName === 'OL';
 
@@ -63,9 +89,11 @@ const VOID_OR_REPLACED_TAGS = new Set([
 ]);
 
 /**
- * Check if an element can have ::before / ::after pseudo-elements.
- * Per the CSS spec, replaced elements and void elements cannot have pseudo-elements.
- * SVG elements also do not support pseudo-elements.
+ * Decide whether to materialize ::before and ::after while cloning.
+ * Gecko implements native option and optgroup labels with ::before.
+ * Cloning them as elements changes option.text, row sizes and scrolling.
  */
 export const canHavePseudoElements = (element: Element): boolean =>
-    !isSVGElementNode(element) && !VOID_OR_REPLACED_TAGS.has(element.tagName);
+    !isSVGElementNode(element) &&
+    !VOID_OR_REPLACED_TAGS.has(element.tagName) &&
+    !((isOptionElement(element) || element.tagName === 'OPTGROUP') && element.closest('select'));

@@ -1,4 +1,5 @@
 import { Logger } from './logger';
+import { guardCallback } from './callback';
 import { Cache, ResourceOptions } from './cache-storage';
 import { Bounds } from '../css/layout/bounds';
 import { OriginChecker } from './origin-checker';
@@ -22,7 +23,10 @@ export class Context {
     readonly originChecker: OriginChecker;
     readonly config: Html2CanvasConfig;
     readonly onError?: (error: Error) => void;
-
+    // A second, detached SVG copy must not re-run ignoreElements.
+    declare filteredFrameRoots?: WeakSet<Element>;
+    // Layout pixels per CSS pixel. Windows can move between displays.
+    declare blinkGrid?: number;
     private _windowBounds: Bounds;
 
     constructor(options: ContextOptions, windowBounds: Bounds, config: Html2CanvasConfig) {
@@ -32,16 +36,7 @@ export class Context {
         const shared = options.cache ?? config.cache;
         this.cache = shared?.forContext?.(this) ?? shared ?? new Cache(this, options);
         const { onError } = options;
-        if (onError) {
-            const logFailure = (error: unknown): void => this.logger.error(`onError callback failed: ${String(error)}`);
-            this.onError = (error) => {
-                try {
-                    Promise.resolve(onError(error)).catch(logFailure);
-                } catch (cause) {
-                    logFailure(cause);
-                }
-            };
-        }
+        if (onError) this.onError = guardCallback(this.logger, options.logging, 'onError', onError);
         this._windowBounds = windowBounds;
     }
 

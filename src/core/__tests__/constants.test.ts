@@ -7,7 +7,7 @@ import {
     DEFAULT_IMAGE_TIMEOUT_MS,
     SHADOW_MASK_OFFSET,
     IFRAME_READY_POLL_MS,
-    INLINE_IMAGE_RESOLVE_DELAY_MS,
+    IFRAME_LOAD_WATCHDOG_MS,
     RESOURCE_KEY_LOG_LENGTH
 } from '../constants';
 
@@ -41,11 +41,11 @@ describe('core constants', () => {
         expect(SHADOW_MASK_OFFSET).toBeGreaterThan(0);
     });
 
-    it('poll/intervals are positive integers', () => {
+    it('poll interval and mount deadline are positive integers', () => {
         expect(Number.isInteger(IFRAME_READY_POLL_MS)).toBe(true);
         expect(IFRAME_READY_POLL_MS).toBeGreaterThan(0);
-        expect(Number.isInteger(INLINE_IMAGE_RESOLVE_DELAY_MS)).toBe(true);
-        expect(INLINE_IMAGE_RESOLVE_DELAY_MS).toBeGreaterThan(0);
+        expect(Number.isInteger(IFRAME_LOAD_WATCHDOG_MS)).toBe(true);
+        expect(IFRAME_LOAD_WATCHDOG_MS).toBeGreaterThan(0);
     });
 
     it('RESOURCE_KEY_LOG_LENGTH is a positive integer', () => {
@@ -61,7 +61,7 @@ describe('core constants', () => {
         expect(DEFAULT_IMAGE_TIMEOUT_MS).toBe(15000);
         expect(SHADOW_MASK_OFFSET).toBe(10000);
         expect(IFRAME_READY_POLL_MS).toBe(50);
-        expect(INLINE_IMAGE_RESOLVE_DELAY_MS).toBe(500);
+        expect(IFRAME_LOAD_WATCHDOG_MS).toBe(60_000);
         expect(RESOURCE_KEY_LOG_LENGTH).toBe(256);
     });
 });

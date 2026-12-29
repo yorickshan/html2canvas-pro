@@ -187,11 +187,21 @@ describe('box-decoration-break descriptor', () => {
 
 // --- mix-blend-mode ---
 // MIX_BLEND_MODE is a const object (not enum), parse returns string
-import { mixBlendMode } from '../mix-blend-mode';
+import { MIX_BLEND_MODE, mixBlendMode } from '../mix-blend-mode';
 describe('mix-blend-mode descriptor', () => {
     it('parses normal', () => expect(identParse(mixBlendMode, 'normal')).toBe('normal'));
     it('parses multiply', () => expect(identParse(mixBlendMode, 'multiply')).toBe('multiply'));
     it('parses screen', () => expect(identParse(mixBlendMode, 'screen')).toBe('screen'));
+    it('accepts plus-lighter for elements only', () => {
+        expect(identParse(mixBlendMode, 'plus-lighter')).toBe('plus-lighter');
+        expect(listParse(backgroundBlendMode, 'plus-lighter')).toEqual(['normal']);
+        expect(listParse(backgroundBlendMode, 'overlay, plus-lighter, 1, multiply')).toEqual(['overlay', 'multiply']);
+    });
+    it('keeps every background mode in declaration order, including duplicates', () => {
+        const modes = [...Object.values(MIX_BLEND_MODE), 'multiply'];
+        for (const mode of modes) expect(identParse(mixBlendMode, mode)).toBe(mode);
+        expect(listParse(backgroundBlendMode, modes.join(', '))).toEqual(modes);
+    });
     it('falls back for unknown', () => expect(identParse(mixBlendMode, 'xyz')).toBe('normal'));
     it('has correct name', () => expect(mixBlendMode.name).toBe('mix-blend-mode'));
 });
@@ -255,6 +265,9 @@ describe('overflow descriptor (LIST type)', () => {
 // --- text-decoration-line (LIST type, returns TEXT_DECORATION_LINE[]) ---
 import { textDecorationLine, TEXT_DECORATION_LINE } from '../text-decoration-line';
 describe('text-decoration-line descriptor (LIST type)', () => {
+    it('does not treat none as a decoration', () => expect(listParse(textDecorationLine, 'none')).toEqual([]));
+    it('distinguishes blink from none', () =>
+        expect(listParse(textDecorationLine, 'blink')).toEqual([TEXT_DECORATION_LINE.BLINK]));
     it('parses underline', () =>
         expect(listParse(textDecorationLine, 'underline')).toEqual([TEXT_DECORATION_LINE.UNDERLINE]));
     it('parses overline', () =>
@@ -276,6 +289,17 @@ import { BORDER_STYLE, borderTopStyle } from '../border-style';
 import { objectFit } from '../object-fit';
 
 describe('remaining descriptor metadata', () => {
+    it('retains 3D border styles and suppresses hidden edges', () => {
+        expect(
+            ['inset', 'outset', 'groove', 'ridge', 'hidden'].map((value) => identParse(borderTopStyle, value))
+        ).toEqual([
+            BORDER_STYLE.INSET,
+            BORDER_STYLE.OUTSET,
+            BORDER_STYLE.GROOVE,
+            BORDER_STYLE.RIDGE,
+            BORDER_STYLE.NONE
+        ]);
+    });
     it('background-blend-mode', () => {
         expect(backgroundBlendMode.name).toBe('background-blend-mode');
         expect(backgroundBlendMode.initialValue).toBe('normal');
@@ -300,14 +324,6 @@ describe('remaining descriptor metadata', () => {
         expect(borderTopStyle.name).toBe('border-top-style');
         expect(borderTopStyle.initialValue).toBe('solid');
     });
-    it.each([
-        ['groove', BORDER_STYLE.GROOVE],
-        ['ridge', BORDER_STYLE.RIDGE],
-        ['inset', BORDER_STYLE.INSET],
-        ['outset', BORDER_STYLE.OUTSET]
-    ])('parses the %s border style', (value, expected) => {
-        expect(borderTopStyle.parse({} as Context, value)).toBe(expected);
-    });
     it('object-fit', () => {
         expect(objectFit.name).toBe('object-fit');
         expect(objectFit.initialValue).toBe('fill');
@@ -322,6 +338,7 @@ describe('white-space descriptor', () => {
     it('parses nowrap', () => expect(identParse(whiteSpace, 'nowrap')).toBe(WHITE_SPACE.NOWRAP));
     it('parses pre-wrap', () => expect(identParse(whiteSpace, 'pre-wrap')).toBe(WHITE_SPACE.PRE_WRAP));
     it('parses pre-line', () => expect(identParse(whiteSpace, 'pre-line')).toBe(WHITE_SPACE.PRE_LINE));
+    it('preserves break-spaces', () => expect(identParse(whiteSpace, 'break-spaces')).toBe('break-spaces'));
     it('falls back to normal for unknown', () => expect(identParse(whiteSpace, 'xyz')).toBe(WHITE_SPACE.NORMAL));
     it('has correct name and initialValue', () => {
         expect(whiteSpace.name).toBe('white-space');

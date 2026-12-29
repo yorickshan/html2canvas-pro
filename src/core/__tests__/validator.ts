@@ -1,7 +1,59 @@
-import { strictEqual } from 'assert';
+import { deepStrictEqual, notStrictEqual, strictEqual } from 'assert';
 import { Validator, createDefaultValidator, createStrictValidator } from '../validator';
 
 describe('Validator', () => {
+    it('keeps failures in option order and runs the custom validation once', () => {
+        let calls = 0;
+        const options = {
+            proxy: 'data:,x',
+            imageTimeout: -1,
+            width: 0,
+            windowWidth: 0,
+            x: Infinity,
+            maxCacheSize: 0,
+            scale: 0,
+            cspNonce: '',
+            backgroundColor: 42
+        };
+        const validator = createDefaultValidator({
+            customValidator(value, type) {
+                strictEqual(value, options);
+                strictEqual(type, 'options');
+                calls++;
+                return { valid: false, error: 'not accepted' };
+            }
+        });
+        deepStrictEqual(validator.validateOptions(options), {
+            valid: false,
+            error: [
+                'Proxy: Protocol data: is not allowed. Only http and https are permitted.',
+                'Image timeout: Image timeout cannot be negative',
+                'Dimensions: Dimensions must be positive',
+                'windowWidth must be a positive finite number',
+                'x must be a finite number',
+                'maxCacheSize must be a positive integer',
+                'Scale: Scale must be positive',
+                'CSP nonce: CSP nonce must be a non-empty string',
+                'backgroundColor: backgroundColor must be a CSS color string or null',
+                'Custom validation: not accepted'
+            ].join('; ')
+        });
+        strictEqual(calls, 1);
+    });
+
+    it('returns fresh results and distinguishes an explicit null from an absent sanitized value', () => {
+        const validator = createDefaultValidator();
+        const result = validator.validateBackgroundColor(null);
+        deepStrictEqual(result, { valid: true, sanitized: null });
+        notStrictEqual(validator.validateBackgroundColor(null), result);
+        deepStrictEqual(validator.validateOptions({}), { valid: true });
+        deepStrictEqual(validator.validateDimensions(100, 200), {
+            valid: true,
+            sanitized: { width: 100, height: 200 }
+        });
+        notStrictEqual(validator.validateScale(0), validator.validateScale(0));
+    });
+
     describe('render inputs', () => {
         const validator = createDefaultValidator();
         it.each(['x', 'y', 'scrollX', 'scrollY'])('accepts negative %s but rejects non-finite coordinates', (key) => {

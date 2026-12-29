@@ -22,6 +22,7 @@ const scaleFilterBlur = (filter: string, scale: number): string =>
  */
 
 import {
+    EffectPath,
     IElementEffect,
     isBlendEffect,
     isClipEffect,
@@ -31,7 +32,10 @@ import {
     isTransformEffect
 } from '../effects';
 import { Path } from '../path';
-import { at } from '../../core/util';
+import { isVector } from '../vector';
+import type { Box } from '../box-sizing';
+import { applyTransform } from '../element-transform';
+import { beginOverflowStrip } from './canvas-path';
 
 /**
  * Dependencies required for EffectsRenderer
@@ -54,48 +58,20 @@ export interface EffectsPathCallback {
     path(paths: Path[]): void;
 }
 
+const requiresSave = (effect: IElementEffect) =>
+    isTransformEffect(effect) || isClipEffect(effect) || isClipPathEffect(effect);
+
 /**
- * Effects Renderer
- *
- * Manages rendering effects stack including opacity, transforms, and clipping.
- * Extracted from CanvasRenderer to improve code organization and maintainability.
- *
- * ## Save/restore optimisation
- *
- * Canvas `save()` / `restore()` snapshot and restore the entire canvas state
- * (transform matrix, clip region, compositing mode, filter, shadow, …) which
- * is relatively expensive. The old implementation called `save()` / `restore()`
- * for every single effect unconditionally.
- *
- * This implementation does a **batch pre-scan** before applying effects:
- *
- * | Effect type        | Modifies             | Reversible?   | Needs save? |
- * |--------------------|----------------------|---------------|-------------|
- * | TransformEffect     | transform matrix     | ❌ irreversible | **YES**     |
- * | ClipEffect         | clip region          | ❌ cumulative   | **YES**     |
- * | ClipPathEffect     | clip region          | ❌ cumulative   | **YES**     |
- * | OpacityEffect      | globalAlpha          | ✅ scalar       | NO          |
- * | BlendEffect        | globalCompositeOp    | ✅ scalar       | NO          |
- * | FilterEffect       | filter + shadow      | ✅ string+vec   | NO          |
- *
- * When the batch contains *only* lightweight effects (opacity / blend / filter)
- * we skip `save()` entirely and manually reset properties on pop.
- *
- * When the batch contains at least one heavyweight effect (transform / clip /
- * clip-path) we call `save()` **once** before the first heavyweight effect and
- * `restore()` **once** when that effect is popped.
+ * Transforms and clips share a single canvas save. Descending to a child
+ * can extend that state. A branch change restores the original batch.
  */
 export class EffectsRenderer {
     private readonly ctx: CanvasRenderingContext2D;
     private readonly pathCallback: EffectsPathCallback;
     private readonly scale: number;
-    private readonly activeEffects: IElementEffect[] = [];
-    /** Whether a canvas state save was performed for the current batch. */
-    private didSave = false;
-    /** Index (0-based, from start of activeEffects array) of the last
-     *  heavyweight effect in the batch — the one whose pop triggers
-     *  restore(). Set to -1 when no save was performed. */
-    private saveAtDepth = -1;
+    private activeCount = 0;
+    private saved = false;
+    private currentPath?: EffectPath;
 
     constructor(deps: EffectsRendererDependencies, pathCallback: EffectsPathCallback) {
         this.ctx = deps.ctx;
@@ -103,64 +79,63 @@ export class EffectsRenderer {
         this.scale = deps.scale ?? 1;
     }
 
-    /**
-     * Apply multiple effects.
-     * Clears existing effects and applies new ones.
-     */
-    applyEffects(effects: IElementEffect[]): void {
-        // ── 1. Pop all previously active effects ──────────────────────
-        while (this.activeEffects.length) {
-            this.popEffect();
+    // A partial repaint can change the native repeat grid. Only
+    // axis-aligned rectangular clips can establish full coverage here.
+    unclipped({ left, top, width, height }: Box): boolean {
+        if (!this.currentPath) return !this.activeCount;
+        for (let node: EffectPath | undefined = this.currentPath; node; node = node.parent) {
+            const { effect } = node;
+            if (isClipPathEffect(effect) || isTransformEffect(effect)) return false;
+            if (!isClipEffect(effect)) continue;
+            const { path } = effect;
+            if (path.length !== 4 || !path.every(isVector)) return false;
+            const a = path[0]!;
+            const b = path[2]!;
+            if (a.x > left || a.y > top || b.x < left + width || b.y < top + height) return false;
         }
+        return true;
+    }
 
-        // ── 2. Determine whether to save canvas state ─────────────────
-        this.didSave = false;
-        this.saveAtDepth = -1;
-
-        const isHeavy = (e: IElementEffect) => isTransformEffect(e) || isClipEffect(e) || isClipPathEffect(e);
-
-        // Pre-compute the index of the *last* heavyweight effect so pop
-        // can reliably match it regardless of how many heavyweight effects
-        // are in the batch (the save was issued before the first, but the
-        // restore must happen when the LAST heavyweight is popped).
-        const lastHeavyIdx = effects.reduceRight<number>(
-            (found, e, idx) => (found !== -1 ? found : isHeavy(e) ? idx : -1),
-            -1
-        );
-
-        // ── 3. Apply each effect ──────────────────────────────────────
-        for (let i = 0; i < effects.length; i++) {
-            const effect = at(effects, i);
-            if (isHeavy(effect)) {
-                if (!this.didSave) {
-                    this.ctx.save();
-                    this.didSave = true;
-                }
-                if (i === lastHeavyIdx) {
-                    this.saveAtDepth = this.activeEffects.length;
+    applyPath(path?: EffectPath): void {
+        if (!path && !this.activeCount) return;
+        if (path && this.currentPath && this.saved) {
+            if (path === this.currentPath) return;
+            if (path.parent === this.currentPath) {
+                try {
+                    this.applyEffect(path.effect);
+                    this.currentPath = path;
+                    this.activeCount++;
+                    return;
+                } catch (error) {
+                    this.popEffect();
+                    throw error;
                 }
             }
-            this.applyEffect(effect);
+        }
+        this.applyEffects(path?.toArray() ?? []);
+        this.currentPath = path;
+    }
+
+    applyEffects(effects: readonly IElementEffect[]): void {
+        if (this.activeCount) this.popEffect();
+        if (!effects.length) return;
+        this.saved = effects.some(requiresSave);
+        if (this.saved) this.ctx.save();
+        try {
+            for (const effect of effects) this.applyEffect(effect);
+            this.activeCount = effects.length;
+        } catch (error) {
+            // A failing clip/path can throw before the first effect completes.
+            this.popEffect();
+            throw error;
         }
     }
 
-    /**
-     * Apply a single effect (called internally by applyEffects).
-     */
     private applyEffect(effect: IElementEffect): void {
         if (isTransformEffect(effect)) {
-            this.ctx.translate(effect.offsetX, effect.offsetY);
-            this.ctx.transform(
-                effect.matrix[0],
-                effect.matrix[1],
-                effect.matrix[2],
-                effect.matrix[3],
-                effect.matrix[4],
-                effect.matrix[5]
-            );
-            this.ctx.translate(-effect.offsetX, -effect.offsetY);
+            applyTransform(this.ctx, effect);
         } else if (isClipEffect(effect)) {
-            this.pathCallback.path(effect.path);
+            if (!effect.strip || !beginOverflowStrip(this.ctx, effect.strip)) this.pathCallback.path(effect.path);
             this.ctx.clip();
         } else if (isClipPathEffect(effect)) {
             effect.applyClip(this.ctx);
@@ -185,53 +160,31 @@ export class EffectsRenderer {
                 this.ctx.shadowColor = effect.shadow.color;
             }
         }
-
-        this.activeEffects.push(effect);
     }
 
-    /**
-     * Remove the most recent effect.
-     * Restores canvas state if needed.
-     */
+    /** Release the active batch, including partially applied effects. */
     private popEffect(): void {
-        if (this.activeEffects.length === 0) return;
-
-        // If the effect being popped is the one that triggered the save,
-        // restore the canvas state now.
-        if (this.didSave && this.activeEffects.length - 1 === this.saveAtDepth) {
+        this.currentPath = undefined;
+        this.activeCount = 0;
+        if (this.saved) {
+            this.saved = false;
             this.ctx.restore();
-            this.didSave = false;
-            this.saveAtDepth = -1;
+            return;
         }
-
-        this.activeEffects.pop();
-
-        // If the batch had ONLY lightweight effects (no save was performed),
-        // reset properties to their defaults. We only do this when all effects
-        // have been popped (activeEffects is empty), so properties don't
-        // flip mid-batch.
-        if (!this.didSave && this.activeEffects.length === 0) {
-            this.ctx.globalAlpha = 1;
-            this.ctx.globalCompositeOperation = 'source-over';
-            this.ctx.filter = 'none';
-            this.ctx.shadowOffsetX = 0;
-            this.ctx.shadowOffsetY = 0;
-            this.ctx.shadowBlur = 0;
-            this.ctx.shadowColor = 'rgba(0, 0, 0, 0)';
-        }
+        this.ctx.globalAlpha = 1;
+        this.ctx.globalCompositeOperation = 'source-over';
+        this.ctx.filter = 'none';
+        this.ctx.shadowOffsetX = 0;
+        this.ctx.shadowOffsetY = 0;
+        this.ctx.shadowBlur = 0;
+        this.ctx.shadowColor = 'rgba(0, 0, 0, 0)';
     }
 
-    /**
-     * Get the current number of active effects.
-     */
     getActiveEffectCount(): number {
-        return this.activeEffects.length;
+        return this.activeCount;
     }
 
-    /**
-     * Check if there are any active effects.
-     */
     hasActiveEffects(): boolean {
-        return this.activeEffects.length > 0;
+        return this.activeCount > 0;
     }
 }

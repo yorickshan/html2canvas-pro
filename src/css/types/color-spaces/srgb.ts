@@ -2,7 +2,7 @@
  * SRGB related functions
  */
 
-import { clamp, multiplyMatrices, RGB3, RGBA4 } from '../color-math';
+import { multiplyMatrices, RGB3, RGBA4 } from '../color-math';
 
 /**
  * Convert XYZ to linear-light sRGB
@@ -82,10 +82,5 @@ export const srgbFromXYZ = (args: RGBA4): RGBA4 => {
  */
 export const srgbLinearFromXYZ = (args: RGBA4): RGBA4 => {
     const [r, g, b] = xyz2rgbLinear([args[0], args[1], args[2]]);
-    return [
-        clamp(Math.round(r * 255), 0, 255),
-        clamp(Math.round(g * 255), 0, 255),
-        clamp(Math.round(b * 255), 0, 255),
-        args[3]
-    ];
+    return [r, g, b, args[3]];
 };

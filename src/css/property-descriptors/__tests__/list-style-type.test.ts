@@ -17,6 +17,8 @@ const cases: [string, LIST_STYLE_TYPE][] = [
     ['lower-greek', LIST_STYLE_TYPE.LOWER_GREEK],
     ['lower-alpha', LIST_STYLE_TYPE.LOWER_ALPHA],
     ['upper-alpha', LIST_STYLE_TYPE.UPPER_ALPHA],
+    ['lower-latin', LIST_STYLE_TYPE.LOWER_ALPHA],
+    ['upper-latin', LIST_STYLE_TYPE.UPPER_ALPHA],
     ['arabic-indic', LIST_STYLE_TYPE.ARABIC_INDIC],
     ['armenian', LIST_STYLE_TYPE.ARMENIAN],
     ['bengali', LIST_STYLE_TYPE.BENGALI],
@@ -79,8 +81,8 @@ describe('list-style-type descriptor', () => {
         });
     });
 
-    it('falls back to none for an unknown identifier', () => {
-        expect(parse('xyz')).toBe(LIST_STYLE_TYPE.NONE);
+    it.each(['xyz', 'constructor', 'toString', '__proto__'])('falls back to none for %s', (ident) => {
+        expect(parse(ident)).toBe(LIST_STYLE_TYPE.NONE);
     });
 
     it('is case sensitive and falls back to none for uppercase identifiers', () => {

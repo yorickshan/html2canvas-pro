@@ -1,22 +1,11 @@
-import { IPropertyIdentValueDescriptor, PropertyDescriptorParsingType } from '../property-descriptor';
-import { Context } from '../../core/context';
+import { keyword } from '../property-descriptor';
+
 export const enum OVERFLOW_WRAP {
     NORMAL = 'normal',
     BREAK_WORD = 'break-word'
 }
 
-export const overflowWrap: IPropertyIdentValueDescriptor<OVERFLOW_WRAP> = {
-    name: 'overflow-wrap',
-    initialValue: 'normal',
-    prefix: false,
-    type: PropertyDescriptorParsingType.IDENT_VALUE,
-    parse: (_context: Context, overflow: string) => {
-        switch (overflow) {
-            case 'break-word':
-                return OVERFLOW_WRAP.BREAK_WORD;
-            case 'normal':
-            default:
-                return OVERFLOW_WRAP.NORMAL;
-        }
-    }
-};
+export const overflowWrap = keyword<OVERFLOW_WRAP>('overflow-wrap', 'normal', OVERFLOW_WRAP.NORMAL, {
+    anywhere: OVERFLOW_WRAP.BREAK_WORD,
+    'break-word': OVERFLOW_WRAP.BREAK_WORD
+});

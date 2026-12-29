@@ -1,4 +1,8 @@
 import html2canvas from '../index';
+import { createRealContext } from '../core/__mocks__/render-context';
+import { FEATURES } from '../core/features';
+import { displayedImage, trackResponsiveImage } from '../dom/responsive-images';
+import { Logger } from '../core/logger';
 
 import { CanvasRenderer } from '../render/canvas/canvas-renderer';
 import { DocumentCloner } from '../dom/document-cloner';
@@ -122,6 +126,46 @@ describe('html2canvas', () => {
         expect(DocumentCloner.destroy).not.toBeCalled();
     });
 
+    it.each(['success', 'abort', 'error'])(
+        'releases responsive sources even with a retained clone on %s',
+        async (exit) => {
+            const model = vi.spyOn(FEATURES, 'CSS_PAINT_MODEL', 'get').mockReturnValue('blink');
+            const cache = createRealContext().cache;
+            const views = vi.spyOn(cache, 'forContext');
+            const source = document.createElement('img');
+            source.src = 'http://localhost/a.png';
+            source.srcset = 'http://localhost/b.png 2x';
+            const clone = source.cloneNode(false) as HTMLImageElement;
+            for (const image of [source, clone]) {
+                Object.defineProperties(image, {
+                    complete: { value: true },
+                    naturalWidth: { value: 24 },
+                    naturalHeight: { value: 12 },
+                    currentSrc: { value: image === source ? 'http://localhost/b.png' : source.src }
+                });
+            }
+            const controller = new AbortController();
+            const mount = vi.spyOn(DocumentCloner.prototype, 'toIFrame');
+            if (exit === 'error') mount.mockRejectedValueOnce(new Error('mount failed'));
+            try {
+                const result = html2canvas(element, { removeContainer: false, cache, signal: controller.signal });
+                const context = views.mock.calls[0]![0];
+                trackResponsiveImage(context, source, clone);
+                expect(displayedImage(context, clone)).toBe(source);
+                if (exit === 'abort') {
+                    controller.abort();
+                    await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+                } else if (exit === 'error') {
+                    await expect(result).rejects.toThrow('mount failed');
+                } else await result;
+                expect(displayedImage(context, clone)).toBe(clone);
+            } finally {
+                mount.mockRestore();
+                model.mockRestore();
+            }
+        }
+    );
+
     it('should propagate a mount rejection (cleanup is owned by the mount itself)', async () => {
         // The mount removes its own iframe when it rejects (load watchdog /
         // abort), because renderElement never receives the reference. This
@@ -140,6 +184,77 @@ describe('html2canvas', () => {
         }
     });
 
+    it('releases a mounted frame without notifying progress after cancellation', async () => {
+        const controller = new AbortController();
+        const frame = document.createElement('iframe');
+        const mount = vi.spyOn(DocumentCloner.prototype, 'toIFrame').mockImplementationOnce(async () => {
+            queueMicrotask(() => controller.abort());
+            return frame;
+        });
+        const cleanup = vi.spyOn(DocumentCloner, 'destroy').mockClear();
+        const onProgress = vi.fn();
+        try {
+            await expect(html2canvas(element, { signal: controller.signal, onProgress })).rejects.toMatchObject({
+                name: 'AbortError'
+            });
+            expect(cleanup).toHaveBeenCalledWith(frame);
+            expect(onProgress.mock.calls).toEqual([['clone', 10]]);
+        } finally {
+            cleanup.mockRestore();
+            mount.mockRestore();
+        }
+    });
+
+    it('does not report layout if cancellation wins the empty preload wait', async () => {
+        const controller = new AbortController();
+        const events: number[] = [];
+        await expect(
+            html2canvas(element, {
+                signal: controller.signal,
+                onProgress: (_, progress) => {
+                    events.push(progress);
+                    if (progress === 50) queueMicrotask(() => controller.abort());
+                }
+            })
+        ).rejects.toMatchObject({ name: 'AbortError' });
+        expect(events).toEqual([10, 30, 50]);
+    });
+
+    it.each(['paint', 'progress', 'external', 'complete'])('handles cancellation at the end of %s', async (step) => {
+        const controller = new AbortController();
+        const canvas = document.createElement('canvas');
+        const events: number[] = [];
+        const paint = vi.mocked(CanvasRenderer.prototype.render);
+        paint.mockImplementationOnce(async () => {
+            if (step === 'paint') controller.abort();
+            return canvas;
+        });
+        const cleanup = vi.spyOn(DocumentCloner, 'destroy').mockClear();
+        try {
+            const capture = html2canvas(element, {
+                canvas: step === 'external' ? canvas : undefined,
+                signal: controller.signal,
+                onProgress: (_, progress) => {
+                    events.push(progress);
+                    if (progress === (step === 'complete' ? 100 : 90)) controller.abort();
+                }
+            });
+            if (step === 'complete') {
+                await expect(capture).resolves.toBe(canvas);
+                expect(events).toEqual([10, 30, 50, 60, 90, 100]);
+            } else {
+                await expect(capture).rejects.toMatchObject({ name: 'AbortError' });
+                expect(events).toEqual(step === 'paint' ? [10, 30, 50, 60] : [10, 30, 50, 60, 90]);
+            }
+            expect(cleanup).toHaveBeenCalledTimes(1);
+            expect([canvas.width, canvas.height]).toEqual(
+                step === 'external' || step === 'complete' ? [300, 150] : [0, 0]
+            );
+        } finally {
+            cleanup.mockRestore();
+        }
+    });
+
     it('should emit onProgress milestones through the pipeline', async () => {
         const onProgress = vi.fn();
         await html2canvas(element, { onProgress });
@@ -149,6 +264,78 @@ describe('html2canvas', () => {
         expect(events.map(([phase]) => phase)).toEqual(['clone', 'clone', 'parse', 'layout', 'render', 'render']);
         const progresses = events.map(([, progress]) => progress);
         expect(progresses).toEqual([10, 30, 50, 60, 90, 100]);
+    });
+
+    it('isolates an onProgress exception even if the reason has no string conversion', async () => {
+        const onProgress = vi.fn(() => {
+            throw Object.create(null);
+        });
+        await html2canvas(element, { onProgress });
+        expect(onProgress).toHaveBeenLastCalledWith('render', 100);
+    });
+
+    it('observes a shared progress result once with logging disabled and still delivers every update', async () => {
+        let finish!: () => void;
+        const result = new Promise<void>((resolve) => {
+            finish = resolve;
+        });
+        const subscribe = vi.spyOn(result, 'then');
+        let calls = 0;
+        const onProgress = () => {
+            calls++;
+            return result;
+        };
+        try {
+            await html2canvas(element, { logging: false, onProgress });
+            await html2canvas(element, { logging: false, onProgress });
+            expect(calls).toBe(12);
+            expect(subscribe).toHaveBeenCalledTimes(1);
+            // A silent observer must never suppress subsequent diagnostics.
+            await html2canvas(element, { logging: true, onProgress });
+            expect(calls).toBe(18);
+            expect(subscribe).toHaveBeenCalledTimes(7);
+        } finally {
+            subscribe.mockRestore();
+            finish();
+        }
+    });
+
+    it('does not schedule promise reactions for primitive progress values', async () => {
+        const value = Symbol('updated');
+        const resolve = vi.spyOn(Promise, 'resolve');
+        try {
+            await html2canvas(element, { onProgress: () => value });
+            expect(resolve).not.toHaveBeenCalledWith(value);
+        } finally {
+            resolve.mockRestore();
+        }
+    });
+
+    it('adopts a user thenable independently on each notification with logging disabled', async () => {
+        const then = vi.fn((accept: () => void) => accept());
+        const result = { then };
+        await html2canvas(element, { logging: false, onProgress: () => result });
+        expect(then).toHaveBeenCalledTimes(6);
+    });
+
+    it('reports each late rejection without waiting on an async progress observer', async () => {
+        const logged = vi.spyOn(Logger.prototype, 'error');
+        try {
+            let fail!: (error: Error) => void;
+            const result = new Promise<void>((_, reject) => {
+                fail = reject;
+            });
+            const onProgress = vi.fn(() => result);
+            await html2canvas(element, { onProgress });
+            expect(logged).not.toHaveBeenCalled();
+            expect(onProgress).toHaveBeenLastCalledWith('render', 100);
+            fail(new Error('late'));
+            await Promise.resolve();
+            expect(logged).toHaveBeenCalledTimes(onProgress.mock.calls.length);
+            expect(logged).toHaveBeenCalledWith('onProgress callback failed: Error: late');
+        } finally {
+            logged.mockRestore();
+        }
     });
 
     it('should survive a throwing onProgress callback', async () => {

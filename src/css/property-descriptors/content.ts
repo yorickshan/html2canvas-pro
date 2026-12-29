@@ -21,6 +21,9 @@ export const content: IPropertyListDescriptor<Content> = {
             return [];
         }
 
-        return tokens;
+        // A top-level slash introduces the non-visual alternative. Slashes
+        // in strings, URLs and function arguments are part of those tokens.
+        const separator = tokens.findIndex((token) => token.type === TokenType.DELIM_TOKEN && token.value === '/');
+        return separator < 0 ? tokens : tokens.slice(0, separator);
     }
 };

@@ -1,3 +1,62 @@
+/**
+ * Text Renderer
+ *
+ * Handles rendering of text content including:
+ * - Text with letter spacing
+ * - Text decorations (underline, overline, line-through)
+ * - Text shadows
+ * - Webkit line clamp
+ * - Text overflow ellipsis
+ * - Paint order (fill/stroke)
+ * - Font styles
+ */
+
+import { TextContainer } from '../../dom/text-container';
+import type { ElementContainer } from '../../dom/element-container';
+import { layoutBounds } from '../../dom/layout-zoom';
+import { at } from '../../core/util';
+import { LRUMap } from '../../core/lru-map';
+import { isBlink, isWebKit, isGecko } from '../../core/paint-model';
+import { CSSParsedDeclaration } from '../../css';
+import { Bounds } from '../../css/layout/bounds';
+import { TextBounds, hasCursiveCharacters, hasTextDecoration, segmentGraphemes } from '../../css/layout/text';
+import { asString } from '../../css/types/color-utilities';
+import { PAINT_ORDER_LAYER } from '../../css/property-descriptors/paint-order';
+import { TEXT_DECORATION_LINE } from '../../css/property-descriptors/text-decoration-line';
+import { DIRECTION } from '../../css/property-descriptors/direction';
+import { DISPLAY } from '../../css/property-descriptors/display';
+import { TEXT_ALIGN } from '../../css/property-descriptors/text-align';
+import { TEXT_OVERFLOW } from '../../css/property-descriptors/text-overflow';
+import { OVERFLOW } from '../../css/property-descriptors/overflow';
+import {
+    type CanvasFontStyle,
+    type CanvasLanguage,
+    fontComponents,
+    setCanvasFont
+} from '../../css/grouped/font-styles';
+import { maximumScale } from '../matrix';
+import { contentBox } from '../box-sizing';
+import {
+    isSidewaysWritingMode,
+    isVerticalWritingMode,
+    WRITING_MODE
+} from '../../css/property-descriptors/writing-mode';
+import { renderEmphasis } from './text/emphasis';
+import { decorationOutset, TextDecorationRenderer } from './text/text-decoration-renderer';
+import { preferOriginalSize, zoomTextStyle } from './text/zoom';
+import { CanvasFontMetrics, fontKey, geckoBaseline, measureFontMetrics } from './font-utils';
+import { computeLineHeight } from '../../css/property-descriptors/line-height';
+import {
+    drawVerticalTriangle,
+    hasCJKCharacters,
+    isUprightTriangle,
+    isUpright,
+    shadowTurn,
+    sidewaysColumn,
+    uprightGlyph
+} from './text/vertical';
+export { hasCJKCharacters } from './text/vertical';
+
 /** Keep fills, strokes and background-clip masks on the same shaped run. */
 export const drawCursiveRun = (
     ctx: CanvasRenderingContext2D,
@@ -32,40 +91,40 @@ export const drawCursiveRun = (
     }
 };
 
-/**
- * Text Renderer
- *
- * Handles rendering of text content including:
- * - Text with letter spacing
- * - Text decorations (underline, overline, line-through)
- * - Text shadows
- * - Webkit line clamp
- * - Text overflow ellipsis
- * - Paint order (fill/stroke)
- * - Font styles
- */
+export const measureLine = (ctx: CanvasRenderingContext2D, text: string, spacing: number): number =>
+    ctx.measureText(text).width + (spacing ? segmentGraphemes(text).length * spacing : 0);
 
-import { TextContainer } from '../../dom/text-container';
-import { at } from '../../core/util';
-import { CSSParsedDeclaration } from '../../css';
-import { Bounds } from '../../css/layout/bounds';
-import { TextBounds, hasCursiveCharacters, segmentGraphemes } from '../../css/layout/text';
-import { asString } from '../../css/types/color-utilities';
-import { PAINT_ORDER_LAYER } from '../../css/property-descriptors/paint-order';
-import { DIRECTION } from '../../css/property-descriptors/direction';
-import { DISPLAY } from '../../css/property-descriptors/display';
-import { TEXT_OVERFLOW } from '../../css/property-descriptors/text-overflow';
-import { OVERFLOW } from '../../css/property-descriptors/overflow';
-import { isDimensionToken } from '../../css/syntax/parser';
-import { TextShadow } from '../../css/property-descriptors/text-shadow';
-import {
-    isSidewaysWritingMode,
-    isVerticalWritingMode,
-    WRITING_MODE
-} from '../../css/property-descriptors/writing-mode';
-import { TextDecorationRenderer } from './text/text-decoration-renderer';
-import { measureBaseline } from './font-utils';
-import { computeLineHeight } from '../../css/property-descriptors/line-height';
+// Caller scopes the canvas state to the field or list row. Text that
+// cannot expand (including a single word) stays at inline-start.
+// Blink can report an empty initial wordSpacing but ignores that value
+// on assignment. Restore it as 0px before the next line or row.
+export const positionControlLine = (
+    ctx: CanvasRenderingContext2D,
+    text: string,
+    width: number,
+    spacing: number,
+    align: TEXT_ALIGN,
+    rtl: boolean,
+    clipOverflow = false
+): number => {
+    const center = align === TEXT_ALIGN.CENTER;
+    const justify = align === TEXT_ALIGN.JUSTIFY;
+    const right = align === TEXT_ALIGN.RIGHT || align === (rtl ? TEXT_ALIGN.START : TEXT_ALIGN.END);
+    if (!center && !justify && !right && !(clipOverflow && rtl)) return 0;
+    const spare = width - measureLine(ctx, text, spacing);
+    // Unwrapped fields scroll from inline-start regardless of alignment.
+    if (clipOverflow && spare < 0) return rtl ? spare : 0;
+    if (justify) {
+        if (spare > 0 && !spacing && typeof ctx.wordSpacing === 'string' && /^[!-~]+(?: [!-~]+)+$/.test(text)) {
+            // Keep a single shaped run, including for RTL controls.
+            const gaps = text.split(' ').length - 1;
+            ctx.wordSpacing = (parseFloat(ctx.wordSpacing) || 0) + spare / gaps + 'px';
+            return 0;
+        }
+        return rtl ? spare : 0;
+    }
+    return center ? spare / 2 : right ? spare : 0;
+};
 
 /**
  * Dependencies required for TextRenderer
@@ -74,6 +133,7 @@ export interface TextRendererDependencies {
     ctx: CanvasRenderingContext2D;
     options: {
         scale: number;
+        languages?: CanvasLanguage;
         textOverflow?: 'auto' | 'clip';
     };
 }
@@ -83,45 +143,49 @@ export interface TextRendererDependencies {
 // text that fits exactly must not be truncated (issue #226).
 const TEXT_OVERFLOW_EPSILON = 1;
 
-/**
- * Detect CJK (Chinese, Japanese, Korean) characters in a string.
- * Vertical writing modes use it to keep CJK glyphs upright and on the
- * ideographic baseline while other scripts are rotated.
- *
- * Covers:
- *   U+2E80–U+2FFF  CJK Radicals Supplement, Kangxi Radicals
- *   U+3000–U+30FF  CJK Symbols & Punctuation (。、「」…), Hiragana, Katakana
- *   U+3400–U+4DBF  CJK Extension A
- *   U+4E00–U+9FFF  CJK Unified Ideographs (most common Chinese/Japanese/Korean)
- *   U+AC00–U+D7AF  Hangul Syllables
- *   U+F900–U+FAFF  CJK Compatibility Ideographs
- *   U+FF01–U+FFEF  Halfwidth and Fullwidth Forms (Ａ Ｂ １ ２ ！ ？ etc.)
- */
-const CJK_CHAR_REGEX = /[\u2E80-\u2FFF\u3000-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF01-\uFFEF]/;
-
-export const hasCJKCharacters = (text: string): boolean => CJK_CHAR_REGEX.test(text);
-
-/**
- * Chromium-based engines render stroked text with visibly sharper joins when
- * `miter` is requested, closely matching their own -webkit-text-stroke
- * output; other engines need `round` joins to avoid glyph spikes. No CSS or
- * platform API expresses this behavioural difference, so engine detection is
- * the only reliable signal: `navigator.userAgentData` is Chromium-only, with
- * the legacy `window.chrome` marker as a fallback for older webviews.
- */
-const isChromiumEngine = (): boolean => {
-    if (typeof navigator === 'undefined') {
-        return false;
+// Vertical DOM ranges are measured per grapheme. Use the same anchor for
+// fills, strokes and background-clip glyph masks. A clockwise rotation puts
+// the ascent to the right of the baseline, a counter-clockwise one to its left.
+function drawVerticalGlyph(
+    ctx: CanvasRenderingContext2D,
+    { text, bounds }: TextBounds,
+    letterSpacing: number,
+    baseline: number,
+    writingMode: WRITING_MODE,
+    draw: (letter: string, x: number, y: number) => void
+): void {
+    const { left, top, width, height } = bounds;
+    ctx.save();
+    try {
+        if (uprightGlyph(writingMode, text)) {
+            const advance = height - letterSpacing;
+            if (isUprightTriangle(text)) {
+                drawVerticalTriangle(ctx, text, bounds, advance, draw);
+                return;
+            }
+            let line = width;
+            if (hasCJKCharacters(text)) {
+                // A fallback CJK face can expand the range beyond the primary
+                // font box. Its extra leading already surrounds the em square.
+                const metrics = ctx.measureText(text);
+                if (width > metrics.fontBoundingBoxAscent + metrics.fontBoundingBoxDescent + 1) line = advance;
+            }
+            ctx.textBaseline = 'ideographic';
+            draw(text, left + (width - advance) / 2, top + (advance + line) / 2);
+        } else {
+            const reverse = writingMode === WRITING_MODE.SIDEWAYS_LR;
+            ctx.translate(left + (reverse ? baseline : width - baseline), top + (reverse ? height : 0));
+            ctx.rotate(reverse ? -Math.PI / 2 : Math.PI / 2);
+            draw(text, 0, 0);
+        }
+    } finally {
+        ctx.restore();
     }
-    const nav = navigator as Navigator & { userAgentData?: unknown };
-    if (nav.userAgentData !== undefined) {
-        return true;
-    }
-    const currentWindow = typeof window !== 'undefined' ? (window as Window & { chrome?: unknown }) : undefined;
-    return currentWindow?.chrome !== undefined;
-};
+}
 
-export const getTextStrokeLineJoin = (): CanvasLineJoin => (isChromiumEngine() ? 'miter' : 'round');
+// Use the same paint model in secure and non-secure documents.
+// Gecko rounds glyph corners. Blink and WebKit use a limited miter.
+export const getTextStrokeLineJoin = (): CanvasLineJoin => (isGecko() ? 'round' : 'miter');
 
 /**
  * Text Renderer
@@ -134,12 +198,13 @@ export class TextRenderer {
     private readonly options: TextRendererDependencies['options'];
     private readonly decorationRenderer: TextDecorationRenderer;
     /**
-     * Baseline ascent per font string. Consecutive text nodes overwhelmingly
-     * share a font, and each measureBaseline call issues a canvas measureText,
+     * Font metrics per font string. Consecutive text nodes overwhelmingly
+     * share a font, and each measureFontMetrics call issues a canvas measureText,
      * so repeated fonts are memoised (bounded; cleared if the working set
      * exceeds the cap).
      */
-    private readonly baselineCache: Map<string, number> = new Map();
+    private readonly fontMetricsCache: Map<string, CanvasFontMetrics> = new Map();
+    private geckoFaces?: LRUMap<string, TextMetrics>;
     /**
      * Per-render glyph width cache. Keyed by glyph + font string,
      * avoids redundant `measureText` calls when letter-spacing is non-zero.
@@ -150,13 +215,17 @@ export class TextRenderer {
     constructor(deps: TextRendererDependencies) {
         this.ctx = deps.ctx;
         this.options = deps.options;
-        this.decorationRenderer = new TextDecorationRenderer(deps.ctx);
+        this.decorationRenderer = new TextDecorationRenderer(
+            deps.ctx,
+            deps.options.scale,
+            (style) => this.applyFont(style).baseline
+        );
     }
 
     /**
      * Returns the cached width for a glyph+font pair, measuring via
-     * measureText if not yet cached. Only used when letterSpacing !== 0
-     * (the zero-spacing path handles whole words directly).
+     * measureText if not yet cached. Used for tracking, truncation
+     * and emphasis within a word.
      */
     private cachedMeasureText(glyph: string, fontString: string): number {
         let cache = this.glyphWidthCache;
@@ -221,23 +290,29 @@ export class TextRenderer {
         renderFn: (letter: string, x: number, y: number) => void
     ): void {
         const letters = segmentGraphemes(text.text);
+        if (letters.length === 1 && text.bounds.height > 0) {
+            drawVerticalGlyph(this.ctx, text, letterSpacing, baseline, writingMode, renderFn);
+            return;
+        }
         const fontString = this.ctx.font;
         const rotationAngle = writingMode === WRITING_MODE.SIDEWAYS_LR ? -Math.PI / 2 : Math.PI / 2;
         let top = text.bounds.top;
 
         for (let i = 0; i < letters.length;) {
             const letter = letters[i] as string;
-            const isSideways =
-                isSidewaysWritingMode(writingMode) || (!hasCJKCharacters(letter) && letter.trim().length > 0);
+            const isSideways = isSidewaysWritingMode(writingMode) || (!isUpright(letter) && letter.trim().length > 0);
 
             if (!isSideways) {
                 // CJK glyph in vertical writing mode — render upright
                 const savedBaseline = this.ctx.textBaseline;
-                if (hasCJKCharacters(letter)) {
+                if (isUpright(letter)) {
                     this.ctx.textBaseline = 'ideographic';
                 }
-                renderFn(letter, text.bounds.left, top + baseline);
-                this.ctx.textBaseline = savedBaseline;
+                try {
+                    renderFn(letter, text.bounds.left, top + baseline);
+                } finally {
+                    this.ctx.textBaseline = savedBaseline;
+                }
                 i++;
                 if (i < letters.length) top += this.cachedMeasureText(letter, fontString) + letterSpacing;
                 continue;
@@ -247,8 +322,7 @@ export class TextRenderer {
             const runStart = i;
             while (i < letters.length) {
                 const ch = letters[i] as string;
-                if (!isSidewaysWritingMode(writingMode) && !hasCJKCharacters(ch) && ch.trim().length === 0) break;
-                if (isSidewaysWritingMode(writingMode) || (!hasCJKCharacters(ch) && ch.trim().length > 0)) {
+                if (isSidewaysWritingMode(writingMode) || (!isUpright(ch) && ch.trim().length > 0)) {
                     i++;
                 } else {
                     break;
@@ -257,16 +331,19 @@ export class TextRenderer {
 
             // Render entire sideways run in one save/restore
             this.ctx.save();
-            this.ctx.translate(text.bounds.left + baseline, top);
-            this.ctx.rotate(rotationAngle);
-            let runOffset = 0;
-            for (let j = runStart; j < i; j++) {
-                const glyph = letters[j] as string;
-                renderFn(glyph, 0, runOffset);
-                if (j + 1 < letters.length) runOffset += this.cachedMeasureText(glyph, fontString) + letterSpacing;
+            try {
+                this.ctx.translate(text.bounds.left + baseline, top);
+                this.ctx.rotate(rotationAngle);
+                let runOffset = 0;
+                for (let j = runStart; j < i; j++) {
+                    const glyph = letters[j] as string;
+                    renderFn(glyph, 0, runOffset);
+                    if (j + 1 < letters.length) runOffset += this.cachedMeasureText(glyph, fontString) + letterSpacing;
+                }
+                top += runOffset;
+            } finally {
+                this.ctx.restore();
             }
-            this.ctx.restore();
-            top += runOffset;
         }
     }
 
@@ -279,9 +356,10 @@ export class TextRenderer {
         text: TextBounds,
         letterSpacing: number,
         baseline: number,
-        writingMode: WRITING_MODE = WRITING_MODE.HORIZONTAL_TB
+        writingMode: WRITING_MODE = WRITING_MODE.HORIZONTAL_TB,
+        fontScale = 1
     ): void {
-        this.paintText('fillText', text, letterSpacing, baseline, writingMode);
+        this.paintText('fillText', text, letterSpacing, baseline, writingMode, fontScale);
     }
 
     private paintText(
@@ -289,7 +367,8 @@ export class TextRenderer {
         text: TextBounds,
         letterSpacing: number,
         baseline: number,
-        writingMode: WRITING_MODE
+        writingMode: WRITING_MODE,
+        fontScale: number
     ): void {
         const { ctx } = this;
         const { left, top } = text.bounds;
@@ -303,7 +382,20 @@ export class TextRenderer {
             return;
         }
         if (letterSpacing === 0 || text.text.length <= 1) {
-            ctx[operation](text.text, left, top + baseline);
+            if (fontScale === 1) {
+                ctx[operation](text.text, left, top + baseline);
+                return;
+            }
+            // Fit the glyphs around the measured origin. Strokes use CSS
+            // units, and the shadow and decoration origins must not move.
+            ctx.save();
+            try {
+                ctx.transform(fontScale, 0, 0, fontScale, left, top + baseline);
+                if (operation === 'strokeText') ctx.lineWidth /= fontScale;
+                ctx[operation](text.text, 0, 0);
+            } finally {
+                ctx.restore();
+            }
             return;
         }
         drawCursiveRun(ctx, text, letterSpacing, left, top + baseline, (target, run, x, y) => {
@@ -311,45 +403,87 @@ export class TextRenderer {
         });
     }
 
-    private renderTextStrokeWithStyle(text: TextBounds, styles: CSSParsedDeclaration, baseline: number): void {
+    private renderTextStrokeWithStyle(
+        text: TextBounds,
+        styles: CSSParsedDeclaration,
+        baseline: number,
+        fontScale = 1
+    ): void {
         if (!styles.webkitTextStrokeWidth || !text.text.trim().length) {
             return;
         }
 
-        this.ctx.strokeStyle = asString(styles.webkitTextStrokeColor);
-        this.ctx.lineWidth = styles.webkitTextStrokeWidth;
-        this.ctx.lineJoin = getTextStrokeLineJoin();
-        this.paintText('strokeText', text, styles.letterSpacing, baseline, styles.writingMode);
-        this.ctx.strokeStyle = '';
-        this.ctx.lineWidth = 0;
-        this.ctx.lineJoin = 'miter';
+        const { ctx } = this;
+        const { strokeStyle, lineWidth, lineJoin, miterLimit } = ctx;
+        const join = getTextStrokeLineJoin();
+        try {
+            ctx.strokeStyle = asString(styles.webkitTextStrokeColor);
+            ctx.lineWidth = styles.webkitTextStrokeWidth;
+            ctx.lineJoin = join;
+            // Canvas defaults to 10, which creates long spikes on acute
+            // angles such as the bottom of a bold W.
+            if (join === 'miter') ctx.miterLimit = 4;
+            this.paintText('strokeText', text, styles.letterSpacing, baseline, styles.writingMode, fontScale);
+        } finally {
+            ctx.strokeStyle = strokeStyle;
+            ctx.lineWidth = lineWidth;
+            ctx.lineJoin = lineJoin;
+            if (join === 'miter') ctx.miterLimit = miterLimit;
+        }
     }
 
-    private renderTextFillWithShadows(text: TextBounds, styles: CSSParsedDeclaration, baseline: number): void {
-        this.ctx.fillStyle = this.resolveFillColor(styles);
-        this.renderTextWithLetterSpacing(text, styles.letterSpacing, baseline, styles.writingMode);
-
-        const textShadows: TextShadow = styles.textShadow;
-        if (textShadows.length && text.text.trim().length) {
-            textShadows
-                .slice(0)
-                .reverse()
-                .forEach((textShadow) => {
-                    this.ctx.shadowColor = asString(textShadow.color);
-                    this.ctx.shadowOffsetX = textShadow.offsetX.number * this.options.scale;
-                    this.ctx.shadowOffsetY = textShadow.offsetY.number * this.options.scale;
-                    // Canvas shadow metrics live in device space (unaffected
-                    // by the context transform), so blur scales like the
-                    // offsets above.
-                    this.ctx.shadowBlur = textShadow.blur.number * this.options.scale;
-
-                    this.renderTextWithLetterSpacing(text, styles.letterSpacing, baseline, styles.writingMode);
-                });
-
-            this.ctx.shadowColor = '';
-            this.ctx.shadowOffsetX = 0;
-            this.ctx.shadowOffsetY = 0;
-            this.ctx.shadowBlur = 0;
+    private renderShadows(
+        text: TextBounds,
+        styles: CSSParsedDeclaration,
+        baseline: number,
+        ascent: number,
+        rules?: Bounds,
+        fontScale = 1
+    ): void {
+        const { ctx } = this;
+        const shadows = styles.textShadow;
+        const decorated = rules && hasTextDecoration(styles);
+        const glyphs = text.text.trim().length > 0;
+        if (!glyphs && !decorated) return;
+        // A shadow takes the glyph's coverage, not its fill opacity. Move
+        // the opaque source off the bitmap and cast only its shadow back.
+        const { a, b, c, d, e, f } = ctx.getTransform();
+        const scale = maximumScale(a, b, c, d);
+        const { left, top, width, height } = rules ?? text.bounds;
+        const right = e + a * left + c * top + Math.max(a * width, 0) + Math.max(c * height, 0);
+        const margin = (2 * styles.fontSize.number + styles.webkitTextStrokeWidth) * scale;
+        const axis = styles.writingMode ? a : c;
+        const extra = axis && decorated ? Math.abs(axis) * decorationOutset(styles, axis < 0) : 0;
+        const shift = Math.max(1, Math.ceil(right + margin + extra));
+        const turn = shadowTurn(styles.writingMode);
+        const upright = turn && glyphs && uprightGlyph(styles.writingMode, text.text);
+        const rotate = turn && (decorated || !upright);
+        ctx.save();
+        try {
+            ctx.setTransform(a, b, c, d, e - shift, f);
+            for (let i = shadows.length - 1; i >= 0; i--) {
+                const shadow = at(shadows, i);
+                const x = shadow.offsetX.number;
+                const y = shadow.offsetY.number;
+                const dx = rotate ? -turn * y : x;
+                const dy = rotate ? turn * x : y;
+                ctx.shadowOffsetX = shift + a * dx + c * dy;
+                ctx.shadowOffsetY = b * dx + d * dy;
+                ctx.shadowBlur = shadow.blur.number * scale;
+                ctx.shadowColor = asString(shadow.color);
+                if (decorated) this.decorationRenderer.render(rules, styles, ascent, 'shadow', shift);
+                if (!glyphs) continue;
+                if (rotate && upright) {
+                    ctx.shadowOffsetX = shift + a * x + c * y;
+                    ctx.shadowOffsetY = b * x + d * y;
+                }
+                // Only WebKit includes the painted outline in the shadow.
+                if (styles.webkitTextStrokeWidth && isWebKit()) this.renderTextStrokeWithStyle(text, styles, baseline);
+                ctx.fillStyle = '#000';
+                this.renderTextWithLetterSpacing(text, styles.letterSpacing, baseline, styles.writingMode, fontScale);
+            }
+        } finally {
+            ctx.restore();
         }
     }
 
@@ -360,24 +494,136 @@ export class TextRenderer {
     private renderTextBoundWithPaintOrder(
         textBound: TextBounds,
         styles: CSSParsedDeclaration,
-        paintOrderLayers: number[],
-        baseline: number
+        metrics: CanvasFontMetrics,
+        column?: { glyphs: readonly TextBounds[]; start: number; end: number; bounds: Bounds },
+        snapBaseline = false
     ): void {
-        paintOrderLayers.forEach((paintOrderLayer: number) => {
-            switch (paintOrderLayer) {
-                case PAINT_ORDER_LAYER.FILL:
-                    this.ctx.fillStyle = this.resolveFillColor(styles);
-                    this.renderTextWithLetterSpacing(textBound, styles.letterSpacing, baseline, styles.writingMode);
-                    break;
-                case PAINT_ORDER_LAYER.STROKE:
-                    this.renderTextStrokeWithStyle(textBound, styles, baseline);
-                    break;
+        const bounds = column?.bounds ?? textBound.bounds;
+        const { height, top } = bounds;
+        const start = column?.start ?? 0;
+        const end = column?.end ?? 1;
+        let baseline =
+            height !== metrics.height && !styles.writingMode && isGecko()
+                ? geckoBaseline(
+                      this.ctx,
+                      metrics,
+                      styles.fontSize.number,
+                      height,
+                      styles.language,
+                      (this.geckoFaces ??= new LRUMap(8))
+                  )
+                : metrics.baseline;
+        let fontScale = baseline !== metrics.baseline && !styles.letterSpacing ? (metrics.layout?.scale ?? 1) : 1;
+        if (metrics.glyphScale && fontScale === 1) {
+            // Emoji and fallback glyphs can use a fixed strike. Only fit a
+            // run when the corrected advance is closer to its DOM range.
+            const advance = this.cachedMeasureText(textBound.text, this.ctx.font);
+            if (Math.abs(bounds.width - advance * metrics.glyphScale) < Math.abs(bounds.width - advance))
+                fontScale = metrics.glyphScale;
+        }
+        let ascent = baseline;
+        // WebKit/Skia also snaps the origin of an unadorned glyph run
+        // before mapping a transformed layer to the viewport.
+        let snap = snapBaseline && !metrics.ascentRatio && height === metrics.height;
+        // Only reconstruct an ascent for a matching primary font box.
+        // Vertical decoration coordinates use the unrounded ascent, while
+        // the glyphs keep their own baseline and per-grapheme origins.
+        if (metrics.ascentRatio) {
+            const vertical = isVerticalWritingMode(styles.writingMode);
+            const extent = vertical ? bounds.width : height;
+            // The em metrics are single precision. Reconstruct the ascent at
+            // that precision so an exact half-pixel tie survives the division.
+            if (Math.abs(extent - metrics.height) <= 1 && (!vertical || isWebKit())) {
+                ascent = Math.fround(extent * metrics.ascentRatio);
+                snap = !vertical;
             }
-        });
+        }
+        if (snap) {
+            const scale = this.options.scale;
+            baseline = Math.round((top + ascent) * scale) / scale - top;
+        }
+        // Blink casts glyph shadows as part of the fill pass, even with
+        // paint-order:stroke fill. Other engines place them behind both.
+        const earlyStroke =
+            styles.textShadow.length &&
+            styles.webkitTextStrokeWidth &&
+            styles.paintOrder[styles.paintOrder[0] === PAINT_ORDER_LAYER.MARKERS ? 1 : 0] ===
+                PAINT_ORDER_LAYER.STROKE &&
+            isBlink();
+        if (styles.textShadow.length) {
+            for (let i = start; i < end; i++) {
+                const glyph = column ? column.glyphs[i]! : textBound;
+                if (earlyStroke) this.renderTextStrokeWithStyle(glyph, styles, baseline);
+                this.renderShadows(glyph, styles, baseline, ascent, i === start ? bounds : undefined, fontScale);
+            }
+        }
+        const lines = styles.textDecorationLine;
+        const strike = lines.length && lines.includes(TEXT_DECORATION_LINE.LINE_THROUGH);
+        if (styles.decorationParent || (lines.length && (!strike || lines.length > 1)))
+            this.decorationRenderer.render(bounds, styles, ascent, 'below');
+        for (let i = start; i < end; i++) {
+            const glyph = column ? column.glyphs[i]! : textBound;
+            for (const layer of styles.paintOrder) {
+                switch (layer) {
+                    case PAINT_ORDER_LAYER.FILL:
+                        this.ctx.fillStyle = this.resolveFillColor(styles);
+                        this.renderTextWithLetterSpacing(
+                            glyph,
+                            styles.letterSpacing,
+                            baseline,
+                            styles.writingMode,
+                            fontScale
+                        );
+                        break;
+                    case PAINT_ORDER_LAYER.STROKE:
+                        if (!earlyStroke) this.renderTextStrokeWithStyle(glyph, styles, baseline, fontScale);
+                        break;
+                }
+            }
+        }
+        if (strike || styles.decorationParent) this.decorationRenderer.render(bounds, styles, ascent, 'above');
     }
 
-    private renderTextDecoration(bounds: Bounds, styles: CSSParsedDeclaration): void {
-        this.decorationRenderer.render(bounds, styles);
+    // Ranges retain each glyph's native origin. A rule spans the touching
+    // ranges in one column, including spaces, even in bottom-to-top text.
+    private renderColumns(
+        glyphs: readonly TextBounds[],
+        styles: CSSParsedDeclaration,
+        metrics: CanvasFontMetrics
+    ): void {
+        for (let start = 0; start < glyphs.length;) {
+            const first = glyphs[start]!;
+            const { left, width } = first.bounds;
+            let top = first.bounds.top;
+            let bottom = top + first.bounds.height;
+            let end = start + 1;
+            for (; end < glyphs.length; end++) {
+                const box = glyphs[end]!.bounds;
+                // The sum of two floated range metrics can miss the next
+                // edge. Allow less than one layout unit, never a real space.
+                if (
+                    box.left !== left ||
+                    box.width !== width ||
+                    box.top > bottom + 1 / 128 ||
+                    box.top + box.height < top - 1 / 128
+                )
+                    break;
+                top = Math.min(top, box.top);
+                bottom = Math.max(bottom, box.top + box.height);
+            }
+            // Never let a whole-line measurement bridge separate bidi
+            // fragments, an actual gap or a clipped run.
+            const box = first.column;
+            const bounds =
+                box &&
+                Math.abs(box.width - width) <= 1 / 32 &&
+                Math.abs(box.top - top) <= 1 / 32 &&
+                Math.abs(box.top + box.height - bottom) <= 1 / 32
+                    ? box
+                    : new Bounds(left, top, width, bottom - top);
+            this.renderTextBoundWithPaintOrder(first, styles, metrics, { glyphs, start, end, bounds });
+            start = end;
+        }
     }
 
     // Helper method to truncate text and add ellipsis if needed
@@ -437,20 +683,8 @@ export class TextRenderer {
      * Create font style array
      * Public method used by list rendering
      */
-    createFontStyle(styles: CSSParsedDeclaration): string[] {
-        const fontVariant = styles.fontVariant
-            .filter((variant) => variant === 'normal' || variant === 'small-caps')
-            .join('');
-        const fontFamily = styles.fontFamily.join(', ');
-        const fontSize = isDimensionToken(styles.fontSize)
-            ? `${styles.fontSize.number}${styles.fontSize.unit}`
-            : `${styles.fontSize.number}px`;
-
-        return [
-            [styles.fontStyle, fontVariant, styles.fontWeight, fontSize, fontFamily].join(' '),
-            fontFamily,
-            fontSize
-        ];
+    createFontStyle(styles: CanvasFontStyle): string[] {
+        return fontComponents(styles);
     }
 
     /**
@@ -471,8 +705,7 @@ export class TextRenderer {
     private renderLineClampedText(
         text: TextContainer,
         styles: CSSParsedDeclaration,
-        paintOrder: number[],
-        baseline: number,
+        metrics: CanvasFontMetrics,
         containerBounds?: Bounds
     ): boolean {
         const lineHeight = computeLineHeight(styles.lineHeight, styles.fontSize.number);
@@ -496,7 +729,7 @@ export class TextRenderer {
 
         // Render full lines (0..N-2)
         for (let i = 0; i < maxLines - 1; i++) {
-            at(lines, i).forEach((tb) => this.renderTextBoundWithPaintOrder(tb, styles, paintOrder, baseline));
+            at(lines, i).forEach((tb) => this.renderTextBoundWithPaintOrder(tb, styles, metrics));
         }
 
         // Nth line: truncated with ellipsis
@@ -505,16 +738,7 @@ export class TextRenderer {
             const textStr = lastLine.map((tb) => tb.text).join('');
             const first = at(lastLine, 0);
             const avail = containerBounds.width - (first.bounds.left - containerBounds.left);
-            const truncated = this.truncateTextWithEllipsis(textStr, avail, styles.letterSpacing);
-            const bounds = new TextBounds(truncated, first.bounds);
-            for (const layer of paintOrder) {
-                if (layer === PAINT_ORDER_LAYER.FILL) {
-                    this.ctx.fillStyle = this.resolveFillColor(styles);
-                    this.renderTextWithLetterSpacing(bounds, styles.letterSpacing, baseline, styles.writingMode);
-                } else if (layer === PAINT_ORDER_LAYER.STROKE) {
-                    this.renderTextStrokeWithStyle(bounds, styles, baseline);
-                }
-            }
+            this.paintTruncatedLine(textStr, first.bounds, avail, styles, metrics);
         }
         return true;
     }
@@ -526,8 +750,7 @@ export class TextRenderer {
     private renderEllipsisText(
         text: TextContainer,
         styles: CSSParsedDeclaration,
-        paintOrder: number[],
-        baseline: number,
+        metrics: CanvasFontMetrics,
         containerBounds: Bounds
     ): boolean {
         const lineHeight = computeLineHeight(styles.lineHeight, styles.fontSize.number);
@@ -535,55 +758,152 @@ export class TextRenderer {
         const isSingleLine = text.textBounds.every((tb) => Math.abs(tb.bounds.top - firstTop) < lineHeight * 0.5);
         if (!isSingleLine) return false;
 
-        let fullText = text.textBounds
+        const fullText = text.textBounds
             .map((tb) => tb.text)
             .join('')
             .replace(/\s+/g, ' ')
             .trim();
-        const fullWidth = this.ctx.measureText(fullText).width;
+        const fullWidth = measureLine(this.ctx, fullText, styles.letterSpacing);
         // Small tolerance: canvas measurement can differ from the browser's text
         // layout by a fraction of a pixel (kerning/font rounding), so text that
         // exactly fits the container must not be falsely truncated (issue #226).
         if (fullWidth <= containerBounds.width + TEXT_OVERFLOW_EPSILON) return false;
 
-        const truncated = this.truncateTextWithEllipsis(fullText, containerBounds.width, styles.letterSpacing);
-        const bounds = new TextBounds(truncated, at(text.textBounds, 0).bounds);
-        for (const layer of paintOrder) {
-            if (layer === PAINT_ORDER_LAYER.FILL) this.renderTextFillWithShadows(bounds, styles, baseline);
-            else if (layer === PAINT_ORDER_LAYER.STROKE) this.renderTextStrokeWithStyle(bounds, styles, baseline);
-        }
+        this.paintTruncatedLine(fullText, at(text.textBounds, 0).bounds, containerBounds.width, styles, metrics);
         return true;
     }
 
-    private measureBaselineCached(fontString: string, fallback: number): number {
-        let baseline = this.baselineCache.get(fontString);
-        if (baseline === undefined) {
-            baseline = measureBaseline(this.ctx, fallback);
-            if (this.baselineCache.size >= 64) {
-                this.baselineCache.clear();
-            }
-            this.baselineCache.set(fontString, baseline);
-        }
-        return baseline;
+    private paintTruncatedLine(
+        text: string,
+        first: Bounds,
+        available: number,
+        styles: CSSParsedDeclaration,
+        metrics: CanvasFontMetrics
+    ): void {
+        const run = this.truncateTextWithEllipsis(text, available, styles.letterSpacing);
+        // The first word's box alone is too small for decorations and the
+        // opaque source of a shadow cast by the whole truncated line.
+        const width = hasTextDecoration(styles) ? measureLine(this.ctx, run, styles.letterSpacing) : available;
+        const bounds = new Bounds(first.left, first.top, width, first.height);
+        this.renderTextBoundWithPaintOrder(new TextBounds(run, bounds), styles, metrics);
     }
 
-    renderTextNode(text: TextContainer, styles: CSSParsedDeclaration, containerBounds?: Bounds): void {
-        if (!text.textBounds.length) return;
-        // Reset glyph width cache at the start of each text node render —
-        // the font may change between nodes.
-        this.glyphWidthCache = null;
+    private measureFontMetricsCached(fontString: string, fallback: number): CanvasFontMetrics {
+        let metrics = this.fontMetricsCache.get(fontString);
+        if (metrics === undefined) {
+            metrics = measureFontMetrics(this.ctx, fallback);
+            if (this.fontMetricsCache.size >= 64) {
+                this.fontMetricsCache.clear();
+            }
+            this.fontMetricsCache.set(fontString, metrics);
+        }
+        return metrics;
+    }
+
+    // Markers and the first line of an item share the same font metrics.
+    applyFont(styles: CanvasFontStyle): CanvasFontMetrics {
         const [fontString] = this.createFontStyle(styles);
-        this.ctx.font = fontString ?? '';
+        setCanvasFont(this.ctx, fontString ?? '', styles.fontKerning, styles.language, this.options.languages);
         this.ctx.direction = styles.direction === DIRECTION.RTL ? 'rtl' : 'ltr';
         this.ctx.textAlign = 'left';
         this.ctx.textBaseline = 'alphabetic';
-        const paintOrder = styles.paintOrder;
 
         // Compute baseline using the actual rendered font via Canvas API.
         // This ensures correct positioning whether using webfonts (which may not
         // be loaded in the original document but are active in the Canvas) or
         // system fonts.
-        const baseline = this.measureBaselineCached(fontString ?? '', styles.fontSize.number);
+        return this.measureFontMetricsCached(fontKey(fontString ?? '', styles.language), styles.fontSize.number);
+    }
+
+    // The input renderer has already saved the context, set the font and
+    // clipped to the editable area. Share the normal baseline and paint order.
+    renderControlRuns(
+        runs: TextBounds[],
+        styles: CSSParsedDeclaration,
+        metrics: CanvasFontMetrics,
+        bidi: boolean
+    ): void {
+        this.glyphWidthCache = null;
+        const spacing = styles.letterSpacing;
+        const native = spacing !== 0 && typeof this.ctx.letterSpacing === 'string';
+        const paint = native
+            ? Object.assign(Object.create(styles) as CSSParsedDeclaration, { letterSpacing: 0 })
+            : styles;
+        if (native && !bidi) this.ctx.letterSpacing = spacing + 'px';
+        for (const run of runs) {
+            if (!native || !bidi) {
+                this.renderTextBoundWithPaintOrder(run, paint, metrics);
+                continue;
+            }
+            // Joining scripts may suppress spacing in adjacent number runs
+            // too. Match each shaped word to its own measured advance.
+            drawCursiveRun(this.ctx, run, spacing, 0, 0, (_ctx, value, dx) => {
+                // Gecko leaves the Hebrew spacing at the opposite edge in Canvas.
+                if (isGecko() && /[\u0590-\u05ff]/.test(value)) dx += spacing;
+                const fitted = dx ? new TextBounds(value, run.bounds.add(dx, 0, 0, 0)) : run;
+                this.renderTextBoundWithPaintOrder(fitted, paint, metrics);
+            });
+        }
+    }
+
+    renderTextNodes(container: ElementContainer, styles = container.styles, snapBaseline = false): void {
+        const { layoutZoom, textNodes } = container;
+        const box = contentBox(container);
+        if (!layoutZoom) {
+            const snap =
+                snapBaseline &&
+                !styles.writingMode &&
+                !styles.filter &&
+                !styles.textShadow.length &&
+                !styles.letterSpacing &&
+                !styles.textEmphasisStyle &&
+                !hasTextDecoration(styles);
+            for (const text of textNodes) this.renderTextNode(text, styles, box, undefined, snap);
+            return;
+        }
+        const { scale, x, y } = layoutZoom;
+        const displayed = zoomTextStyle(styles, scale);
+        const page = new Bounds(box.left * scale + x, box.top * scale + y, box.width * scale, box.height * scale);
+        const compare = scale !== 1 && isBlink() && !styles.letterSpacing && !isVerticalWritingMode(styles.writingMode);
+        const { ctx } = this;
+        for (const text of textNodes) {
+            const first = text.textBounds[0];
+            if (!first) continue;
+            ctx.save();
+            try {
+                const metrics = this.applyFont(displayed);
+                if (compare && preferOriginalSize(ctx, first, styles, scale)) {
+                    const textBounds = text.textBounds.map(
+                        (run) => new TextBounds(run.text, layoutBounds(run.bounds, layoutZoom))
+                    );
+                    this.renderTextNode({ text: text.text, textBounds }, styles, box, {
+                        baseline: metrics.baseline / scale,
+                        height: metrics.height / scale
+                    });
+                } else {
+                    // Only undo the layout zoom. Preserve output density,
+                    // CSS transforms, offscreen origins and the caller's CTM.
+                    ctx.transform(1 / scale, 0, 0, 1 / scale, -x / scale, -y / scale);
+                    this.renderTextNode(text, displayed, page, metrics);
+                }
+            } finally {
+                ctx.restore();
+            }
+        }
+    }
+
+    renderTextNode(
+        text: TextContainer,
+        styles: CSSParsedDeclaration,
+        containerBounds?: Bounds,
+        applied?: CanvasFontMetrics,
+        snapBaseline = false
+    ): void {
+        if (!text.textBounds.length) return;
+        // Reset glyph width cache at the start of each text node render —
+        // the font may change between nodes.
+        this.glyphWidthCache = null;
+        const metrics = applied ?? this.applyFont(styles);
 
         // -webkit-line-clamp
         // Chrome reports `display: -webkit-box` as `flow-root` in computed
@@ -595,7 +915,7 @@ export class TextRenderer {
             styles.overflowY === OVERFLOW.HIDDEN &&
             text.textBounds.length > 0;
         if (clamp) {
-            if (this.renderLineClampedText(text, styles, paintOrder, baseline, containerBounds)) return;
+            if (this.renderLineClampedText(text, styles, metrics, containerBounds)) return;
         }
 
         // text-overflow: ellipsis (single-line only)
@@ -605,113 +925,20 @@ export class TextRenderer {
             containerBounds &&
             styles.overflowX === OVERFLOW.HIDDEN &&
             text.textBounds.length > 0;
-        if (ellipsis && this.renderEllipsisText(text, styles, paintOrder, baseline, containerBounds)) return;
+        if (ellipsis && this.renderEllipsisText(text, styles, metrics, containerBounds)) return;
 
         // Normal rendering: fill + stroke + decorations per text bound
-        text.textBounds.forEach((tb) => {
-            paintOrder.forEach((layer) => {
-                if (layer === PAINT_ORDER_LAYER.FILL) {
-                    this.renderTextFillWithShadows(tb, styles, baseline);
-                    if (styles.textDecorationLine.length) this.renderTextDecoration(tb.bounds, styles);
-                } else if (layer === PAINT_ORDER_LAYER.STROKE) {
-                    this.renderTextStrokeWithStyle(tb, styles, baseline);
-                }
-            });
-        });
+        const runs = isSidewaysWritingMode(styles.writingMode)
+            ? sidewaysColumn(text.textBounds, styles, containerBounds, metrics.height)
+            : text.textBounds;
+        if (styles.writingMode && runs.length > 1 && hasTextDecoration(styles))
+            this.renderColumns(runs, styles, metrics);
+        else runs.forEach((tb) => this.renderTextBoundWithPaintOrder(tb, styles, metrics, undefined, snapBaseline));
 
         if (styles.textEmphasisStyle) {
-            this.renderTextEmphasis(text, styles, baseline);
-        }
-    }
-
-    /**
-     * Draw text-emphasis marks over (or under) each grapheme cluster.
-     *
-     * Vertical writing modes are skipped in the current scope: marks would
-     * need to sit beside vertical glyph runs rather than above them.
-     */
-    private renderTextEmphasis(text: TextContainer, styles: CSSParsedDeclaration, baseline: number): void {
-        if (isVerticalWritingMode(styles.writingMode)) {
-            return;
-        }
-        const style = styles.textEmphasisStyle;
-        if (!style) {
-            return;
-        }
-        const fontSize = styles.fontSize.number;
-        const markDiameter = fontSize * 0.5;
-        const color = asString(styles.textEmphasisColor ?? styles.color);
-        const position = styles.textEmphasisPosition;
-
-        const drawShapeMark = (centerX: number, centerY: number): void => {
-            if (typeof style === 'string') {
-                // Custom string: draw the character itself at the mark size.
-                const savedFont = this.ctx.font;
-                this.ctx.font = savedFont.replace(/^\S+/, `${markDiameter}px`);
-                this.ctx.textAlign = 'center';
-                this.ctx.fillText(style, centerX, centerY + markDiameter / 3);
-                this.ctx.font = savedFont;
-                this.ctx.textAlign = 'left';
-                return;
-            }
-            const { fill, shape } = style;
-            const radius = markDiameter * (shape === 'dot' ? 0.3 : shape === 'sesame' ? 0.26 : 0.34);
-            this.ctx.beginPath();
-            if (shape === 'sesame') {
-                // Sesame seeds are teardrop shaped; a rotated ellipse is the
-                // accepted canvas approximation.
-                this.ctx.ellipse(centerX, centerY, radius * 1.3, radius * 0.8, Math.PI / 4, 0, Math.PI * 2);
-            } else if (shape === 'triangle') {
-                this.ctx.moveTo(centerX, centerY - radius);
-                this.ctx.lineTo(centerX + radius * 1.1, centerY + radius * 0.8);
-                this.ctx.lineTo(centerX - radius * 1.1, centerY + radius * 0.8);
-                this.ctx.closePath();
-            } else {
-                this.ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
-            }
-            if (fill) {
-                if (shape === 'double-circle') {
-                    // Two concentric rings, drawn as strokes of different widths.
-                    this.ctx.lineWidth = radius * 0.7;
-                    this.ctx.stroke();
-                    this.ctx.beginPath();
-                    this.ctx.arc(centerX, centerY, radius * 0.4, 0, Math.PI * 2);
-                    this.ctx.lineWidth = radius * 0.35;
-                    this.ctx.stroke();
-                } else {
-                    this.ctx.fill();
-                }
-            } else {
-                this.ctx.lineWidth = Math.max(1, radius * 0.35);
-                this.ctx.stroke();
-                if (shape === 'double-circle') {
-                    this.ctx.beginPath();
-                    this.ctx.arc(centerX, centerY, radius * 0.5, 0, Math.PI * 2);
-                    this.ctx.stroke();
-                }
-            }
-        };
-
-        const fontString = this.ctx.font;
-        for (const tb of text.textBounds) {
-            // Walk grapheme clusters with their advance widths — the same walk
-            // the letter-spacing renderer uses — and centre a mark per glyph.
-            const baselineY = tb.bounds.top + baseline;
-            const centerY = position.over ? baselineY - fontSize - markDiameter * 0.4 : baselineY + markDiameter * 0.9;
-            let left = tb.bounds.left;
-            for (const letter of segmentGraphemes(tb.text)) {
-                const width = this.cachedMeasureText(letter, fontString);
-                this.ctx.save();
-                try {
-                    this.ctx.fillStyle = color;
-                    this.ctx.strokeStyle = color;
-                    this.ctx.lineWidth = 1;
-                    drawShapeMark(left + width / 2 + styles.letterSpacing / 2, centerY);
-                } finally {
-                    this.ctx.restore();
-                }
-                left += width + styles.letterSpacing;
-            }
+            renderEmphasis(this.ctx, runs, styles, metrics.baseline, (letter, font) =>
+                this.cachedMeasureText(letter, font)
+            );
         }
     }
 }

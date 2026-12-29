@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
     textEmphasisColor,
     textEmphasisPosition,
@@ -6,7 +6,8 @@ import {
 } from '../../../property-descriptors/text-emphasis';
 import { borderImageOutset, borderImageWidth } from '../../../property-descriptors/border-image-width';
 import { webkitBoxReflect } from '../../../property-descriptors/webkit-box-reflect';
-import { imageSet } from '../image-set';
+import { imageSet, resolveImageSets } from '../image-set';
+import { maskImage } from '../../../property-descriptors/mask';
 import { Parser } from '../../../syntax/parser';
 import { CSSImageType } from '../../image';
 import { Html2CanvasConfig } from '../../../../config';
@@ -51,6 +52,7 @@ describe('text-emphasis', () => {
     it('parses position keywords', () => {
         expect(parseList(textEmphasisPosition, 'under left')).toEqual({ over: false, right: false });
         expect(parseList(textEmphasisPosition, 'over right')).toEqual({ over: true, right: true });
+        expect(parseList(textEmphasisPosition, 'auto')).toEqual({ over: true, right: true, auto: true });
     });
 });
 
@@ -124,6 +126,35 @@ describe('-webkit-box-reflect', () => {
 });
 
 describe('image-set', () => {
+    it('filters unsupported formats before resolving density and registering URLs per capture', () => {
+        const one = createContext(1);
+        const two = createContext(2);
+        const low = vi.spyOn(one.cache, 'addImage').mockResolvedValue();
+        const high = vi.spyOn(two.cache, 'addImage').mockResolvedValue();
+        const tokens = Parser.parseValues(
+            'url(bad) 1x type("image/unknown"), url(a) type("IMAGE/PNG") 1x, url(bad) type("image/png;bad") 2x, url(b) 2x'
+        );
+        const a = imageSet(one, tokens);
+        const b = imageSet(two, tokens);
+        resolveImageSets(two, document);
+        expect(b).toEqual({ type: CSSImageType.URL, url: 'b', resolution: 2 });
+        expect(high.mock.calls).toEqual([['b']]);
+        expect(low).not.toHaveBeenCalled();
+        resolveImageSets(one, document);
+        resolveImageSets(one, document);
+        expect(a).toEqual({ type: CSSImageType.URL, url: 'a' });
+        expect(low.mock.calls).toEqual([['a']]);
+    });
+
+    it('retains an unsupported mask as a transparent layer without loading its URL', () => {
+        const context = createContext(1);
+        const add = vi.spyOn(context.cache, 'addImage').mockResolvedValue();
+        const masks = maskImage.parse(context, Parser.parseValues('image-set(url(bad) type("image/unknown"))'));
+        resolveImageSets(context, document);
+        expect(masks).toEqual([{ type: CSSImageType.NONE }]);
+        expect(add).not.toHaveBeenCalled();
+    });
+
     it('handles string URLs, type hints and unsorted dpi and dpcm candidates', () => {
         const tokens = Parser.parseValues('"high.png" 288dpi, "medium.png" type("image/png") 80dpcm, url(low.png) 1x');
         expect(imageSet(createContext(2), tokens)).toEqual({

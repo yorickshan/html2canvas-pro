@@ -28,7 +28,11 @@ const server = await startFilterServer();
 try {
     await run(binary, [server.url + '/tests/reftests/filter/surface-regressions.html', fileURLToPath(output)]);
     const rows = JSON.parse(await readFile(new URL('results.json', output), 'utf8'));
-    assert.equal(rows.length, 8);
+    const cases = ['combined', 'z-order', 'nested-outset', 'text-box-shadow', 'bitmap-blur'];
+    assert.deepEqual(
+        rows.map(({ id, scale }) => scale + '-' + id),
+        [1, 2].flatMap((scale) => cases.map((id) => scale + '-' + id))
+    );
     for (const row of rows) {
         const prefix = `${row.scale}-${row.id}`;
         const a = PNG.sync.read(await readFile(new URL(`${prefix}-native.png`, output)));
@@ -44,6 +48,12 @@ try {
             }
         const mae = sum / (a.width * a.height * 3);
         row.mae = mae;
+        if (row.id === 'bitmap-blur') {
+            assert.equal(b.width, 768 * row.scale);
+            assert.equal(b.height, 480 * row.scale);
+            const center = (240 * row.scale * b.width + 384 * row.scale) * 4;
+            assert.ok(Math.abs(b.data[center + 3] - 128) <= 1, `WKWebView ${prefix} missing filtered bitmap`);
+        }
         if (row.id === 'combined')
             assert.ok(Math.abs(b.data[(110 * row.scale * b.width + 140 * row.scale) * 4 + 3] - 128) <= 1);
         console.log(JSON.stringify({ ...row, mae }));

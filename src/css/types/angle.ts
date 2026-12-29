@@ -10,34 +10,33 @@ const GRAD = 'grad';
 const RAD = 'rad';
 const TURN = 'turn';
 
+// CSS Color hue components use degrees after resolving angle units.
+// Keep the radians conversion shared with transforms and gradients.
+export const angleRadians = (value: CSSValue): number | undefined => {
+    if (value.type !== TokenType.DIMENSION_TOKEN) return;
+    switch (value.unit.toLowerCase()) {
+        case DEG:
+            return (Math.PI * value.number) / 180;
+        case GRAD:
+            return (Math.PI / 200) * value.number;
+        case RAD:
+            return value.number;
+        case TURN:
+            return Math.PI * 2 * value.number;
+    }
+    return;
+};
+
 export const angle: ITypeDescriptor<number> = {
     name: 'angle',
     parse: (_context: Context, value: CSSValue): number => {
-        if (value.type === TokenType.DIMENSION_TOKEN) {
-            switch (value.unit) {
-                case DEG:
-                    return (Math.PI * value.number) / 180;
-                case GRAD:
-                    return (Math.PI / 200) * value.number;
-                case RAD:
-                    return value.number;
-                case TURN:
-                    return Math.PI * 2 * value.number;
-            }
-        }
-
-        throw new Error(`Unsupported angle type`);
+        const radians = angleRadians(value);
+        if (radians === undefined) throw new Error('Unsupported angle type');
+        return radians;
     }
 };
 
-export const isAngle = (value: CSSValue): boolean => {
-    if (value.type === TokenType.DIMENSION_TOKEN) {
-        if (value.unit === DEG || value.unit === GRAD || value.unit === RAD || value.unit === TURN) {
-            return true;
-        }
-    }
-    return false;
-};
+export const isAngle = (value: CSSValue): boolean => angleRadians(value) !== undefined;
 
 export const parseNamedSide = (tokens: CSSValue[]): number | GradientCorner => {
     const sideOrCorner = tokens

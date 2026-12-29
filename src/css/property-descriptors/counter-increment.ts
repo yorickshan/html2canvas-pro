@@ -1,5 +1,5 @@
 import { IPropertyListDescriptor, PropertyDescriptorParsingType } from '../property-descriptor';
-import { CSSValue, isNumberToken, nonWhiteSpace } from '../syntax/parser';
+import { CSSValue, isIdentToken, isNumberToken, nonWhiteSpace } from '../syntax/parser';
 import { TokenType } from '../syntax/tokenizer';
 import { Context } from '../../core/context';
 
@@ -10,17 +10,22 @@ export interface COUNTER_INCREMENT {
 
 export type CounterIncrement = COUNTER_INCREMENT[] | null;
 
+type CounterValue = [string, number, ('auto' | 'explicit')?];
+
 /** Shared counter-ID parsing: returns next number or a fallback default. */
-export const parseCounterValue = (tokens: CSSValue[], defaultNumber: number): [string, number][] => {
-    const entries: [string, number][] = [];
+export const parseCounterValue = (tokens: CSSValue[], defaultNumber: number): CounterValue[] => {
+    const entries: CounterValue[] = [];
     const filtered = tokens.filter(nonWhiteSpace);
 
     for (let i = 0; i < filtered.length; i++) {
         const counter = filtered[i];
         const next = filtered[i + 1];
-        if (counter && counter.type === TokenType.IDENT_TOKEN) {
-            const num = next && isNumberToken(next) ? next.number : defaultNumber;
-            entries.push([counter.value, num]);
+        const value = next && isNumberToken(next) ? next.number : undefined;
+        if (counter && isIdentToken(counter)) {
+            entries.push([counter.value, value ?? defaultNumber]);
+        } else if (counter?.type === TokenType.FUNCTION && counter.name === 'reversed' && defaultNumber === 0) {
+            const name = counter.values.find(isIdentToken);
+            if (name) entries.push([name.value, value ?? 0, value === undefined ? 'auto' : 'explicit']);
         }
     }
 

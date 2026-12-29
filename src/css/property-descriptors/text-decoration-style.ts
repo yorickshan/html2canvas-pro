@@ -1,5 +1,4 @@
-import { IPropertyIdentValueDescriptor, PropertyDescriptorParsingType } from '../property-descriptor';
-import { Context } from '../../core/context';
+import { keyword } from '../property-descriptor';
 
 export const enum TEXT_DECORATION_STYLE {
     SOLID = 0,
@@ -9,24 +8,14 @@ export const enum TEXT_DECORATION_STYLE {
     WAVY = 4
 }
 
-export const textDecorationStyle: IPropertyIdentValueDescriptor<TEXT_DECORATION_STYLE> = {
-    name: 'text-decoration-style',
-    initialValue: 'solid',
-    prefix: false,
-    type: PropertyDescriptorParsingType.IDENT_VALUE,
-    parse: (_context: Context, style: string): TEXT_DECORATION_STYLE => {
-        switch (style) {
-            case 'double':
-                return TEXT_DECORATION_STYLE.DOUBLE;
-            case 'dotted':
-                return TEXT_DECORATION_STYLE.DOTTED;
-            case 'dashed':
-                return TEXT_DECORATION_STYLE.DASHED;
-            case 'wavy':
-                return TEXT_DECORATION_STYLE.WAVY;
-            case 'solid':
-            default:
-                return TEXT_DECORATION_STYLE.SOLID;
-        }
+export const textDecorationStyle = keyword<TEXT_DECORATION_STYLE>(
+    'text-decoration-style',
+    'solid',
+    TEXT_DECORATION_STYLE.SOLID,
+    {
+        double: TEXT_DECORATION_STYLE.DOUBLE,
+        dotted: TEXT_DECORATION_STYLE.DOTTED,
+        dashed: TEXT_DECORATION_STYLE.DASHED,
+        wavy: TEXT_DECORATION_STYLE.WAVY
     }
-};
+);

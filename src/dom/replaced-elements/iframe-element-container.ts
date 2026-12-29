@@ -1,11 +1,11 @@
 import { ElementContainer, ElementContainerOptions } from '../element-container';
-import { parseColor, type Color } from '../../css/types/color';
-import { TRANSPARENT_COLOR } from '../../css/types/color';
-import { isTransparent } from '../../css/types/color-utilities';
+import { TRANSPARENT_COLOR, type Color } from '../../css/types/color';
+import { documentBackground } from '../../core/background-parser';
 import { Context } from '../../core/context';
+import { errorDetails } from '../../core/util';
 
 // Parser function type to break circular dependency
-type ParseTreeFunction = (context: Context, node: HTMLElement) => ElementContainer;
+type ParseTreeFunction = (context: Context, node: HTMLElement, backgroundSource?: HTMLElement) => ElementContainer;
 
 export class IFrameElementContainer extends ElementContainer {
     src: string;
@@ -20,39 +20,28 @@ export class IFrameElementContainer extends ElementContainer {
     ) {
         super(context, iframe, options);
         this.src = iframe.src;
-        this.backgroundColor = this.styles.backgroundColor;
+        // The parent already paints the iframe element behind its contents.
+        this.backgroundColor = TRANSPARENT_COLOR;
+        if (!this.styles.isVisible()) return;
         try {
             const contentWindow = iframe.contentWindow;
             const contentDocument = contentWindow?.document;
             if (contentWindow && contentDocument && contentDocument.documentElement && parseTreeFn) {
-                this.tree = parseTreeFn(context, contentDocument.documentElement);
-
-                // http://www.w3.org/TR/css3-background/#special-backgrounds
-                const documentBackgroundColor = parseColor(
-                    context,
-                    contentWindow.getComputedStyle(contentDocument.documentElement).backgroundColor as string
-                );
-                const bodyBackgroundColor = contentDocument.body
-                    ? parseColor(
-                          context,
-                          contentWindow.getComputedStyle(contentDocument.body).backgroundColor as string
-                      )
-                    : TRANSPARENT_COLOR;
-
-                this.backgroundColor = isTransparent(documentBackgroundColor)
-                    ? isTransparent(bodyBackgroundColor)
-                        ? this.styles.backgroundColor
-                        : bodyBackgroundColor
-                    : documentBackgroundColor;
+                const root = contentDocument.documentElement;
+                const background = documentBackground(context, root, contentWindow);
+                this.backgroundColor = background?.color ?? TRANSPARENT_COLOR;
+                this.tree = parseTreeFn(context, root, background?.element);
+                if (background?.layer) this.tree.documentLayer = background.layer;
+                if (background?.element === root) this.tree.styles.backgroundColor = TRANSPARENT_COLOR;
             }
         } catch (e) {
             // Cross-origin frames (and same-origin access failures) cannot be
             // parsed; capture continues with the iframe's painted box only.
             // Report instead of failing silently — a blank region is otherwise
             // indistinguishable from a genuinely empty frame.
-            const error = e instanceof Error ? e : new Error(String(e));
+            const { error, message } = errorDetails(e);
             this.context.logger.warn(
-                `Unable to render iframe content${this.src ? ` from ${this.src}` : ''}: ${error.message}`
+                `Unable to render iframe content${this.src ? ` from ${this.src}` : ''}: ${message}`
             );
             this.context.onError?.(error);
         }

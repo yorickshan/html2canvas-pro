@@ -3,7 +3,42 @@ import { Context } from '../../core/context';
 import { Parser } from '../../css/syntax/parser';
 import { objectPosition } from '../../css/property-descriptors/object-position';
 import { OBJECT_FIT } from '../../css/property-descriptors/object-fit';
-import { calculateObjectFitRendering } from '../object-fit';
+import { calculateObjectFitRendering, geckoImageBox, objectFitBounds } from '../object-fit';
+
+describe('Gecko image anchors', () => {
+    const center = objectPosition.parse({} as Context, Parser.parseValues('50% 50%'));
+    it('rounds the negative offset before projecting the anchor back into the source', () => {
+        const content = { left: 0, top: 0, width: 100, height: 100 };
+        const object = objectFitBounds(49, 43, content, OBJECT_FIT.COVER, center);
+        const box = geckoImageBox(content, object, center, 49, 43, 1);
+        expect(box).toMatchObject({ left: -7, top: 0, width: 114, height: 100 });
+        expect(box?.sampleLeft).toBeCloseTo(49 - (24 * 114) / 49);
+        const fractional = { left: 6, top: 6, width: 55.5, height: 39.25 };
+        const fitted = objectFitBounds(34, 21, fractional, OBJECT_FIT.COVER, center);
+        expect(geckoImageBox(fractional, fitted, center, 34, 21, 2)?.sampleLeft).toBe(2.25);
+    });
+
+    it('fills a gap under one CSS pixel for contain without enlarging a small scale-down resource', () => {
+        const content = { left: 0, top: 0, width: 55.5, height: 39.25 };
+        const place = (w: number, h: number, fit: number) =>
+            geckoImageBox(content, objectFitBounds(w, h, content, fit, center), center, w, h, 2);
+        expect(place(110, 76, OBJECT_FIT.CONTAIN)).toMatchObject({ width: 111 / 2, height: 79 / 2 });
+        expect(place(110, 76, OBJECT_FIT.SCALE_DOWN)).toMatchObject({ width: 111 / 2, height: 79 / 2 });
+        expect(place(55, 39, OBJECT_FIT.SCALE_DOWN)).toMatchObject({ width: 55, height: 39 });
+        expect(place(110, 76, OBJECT_FIT.FILL)).toBeUndefined();
+    });
+
+    it('uses the density-corrected size of a scale-down image even when the raw source is larger', () => {
+        const content = { left: 0, top: 0, width: 80, height: 40 };
+        const object = objectFitBounds(50, 20, content, OBJECT_FIT.SCALE_DOWN, center);
+        expect(geckoImageBox(content, object, center, 200, 80, 2)).toMatchObject({
+            left: 15,
+            top: 10,
+            width: 50,
+            height: 20
+        });
+    });
+});
 
 describe('calculateObjectFitRendering', () => {
     const box = { left: 10, top: 20, width: 100, height: 50 };

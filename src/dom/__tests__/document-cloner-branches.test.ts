@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { DocumentCloner, type CloneConfigurations } from '../document-cloner';
 import { Context } from '../../core/context';
 import { Html2CanvasConfig } from '../../config';
 import { Bounds } from '../../css/layout/bounds';
+import { isVideoFrame } from '../bitmap-clone';
 
 const createContext = (): Context => {
     const config = new Html2CanvasConfig({ window: window as unknown as Window });
@@ -68,6 +69,42 @@ describe('DocumentCloner special clones', () => {
         expect(clone.height).toBe(32);
     });
 
+    it.each([false, true])('copies a bitmap without claiming a source context (allowTaint=%s)', (allowTaint) => {
+        const canvas = document.createElement('canvas');
+        const cloner = new DocumentCloner(createContext(), canvas, {
+            inlineImages: false,
+            copyStyles: false,
+            allowTaint
+        });
+        const ctx = { drawImage: vi.fn(), getImageData: vi.fn() };
+        const get = vi
+            .spyOn(HTMLCanvasElement.prototype, 'getContext')
+            .mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+        try {
+            const clone = cloner.createCanvasClone(canvas);
+            expect(get.mock.contexts).toEqual([clone]);
+            expect(clone.hasAttribute('width')).toBe(false);
+            expect(clone.hasAttribute('height')).toBe(false);
+            expect(ctx.drawImage).toHaveBeenCalledWith(canvas, 0, 0);
+            expect(ctx.getImageData.mock.calls).toEqual(allowTaint ? [] : [[0, 0, 1, 1]]);
+        } finally {
+            get.mockRestore();
+        }
+    });
+
+    it('does not try to draw or sample an empty bitmap', () => {
+        const canvas = document.createElement('canvas');
+        const cloner = createCloner(canvas, createContext());
+        canvas.height = 0;
+        const get = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+        try {
+            expect(cloner.createCanvasClone(canvas).height).toBe(0);
+            expect(get).not.toHaveBeenCalled();
+        } finally {
+            get.mockRestore();
+        }
+    });
+
     it('converts video elements to canvases sized by offset dimensions', () => {
         const context = createContext();
         const video = document.createElement('video');
@@ -77,6 +114,76 @@ describe('DocumentCloner special clones', () => {
         // jsdom reports offsetWidth/Height of 0 — a blank canvas is the fallback.
         expect(clone).toBeInstanceOf(HTMLCanvasElement);
         expect(clone.width).toBe(0);
+    });
+
+    it('keeps the decoded frame at its intrinsic aspect ratio until object-fit runs', () => {
+        const video = document.createElement('video');
+        video.id = 'movie';
+        video.slot = 'media';
+        video.className = 'teaser';
+        Object.defineProperties(video, {
+            videoWidth: { value: 640 },
+            videoHeight: { value: 360 },
+            readyState: { value: 2 },
+            offsetWidth: { value: 120 },
+            offsetHeight: { value: 120 }
+        });
+        const cloner = createCloner(video, createContext());
+        const ctx = { drawImage: vi.fn(), getImageData: vi.fn() };
+        const get = vi
+            .spyOn(HTMLCanvasElement.prototype, 'getContext')
+            .mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+        try {
+            const clone = cloner.cloneNode(video, false) as HTMLCanvasElement;
+            expect([clone.id, clone.className, clone.slot]).toEqual(['movie', 'teaser', 'media']);
+            expect([clone.width, clone.height]).toEqual([640, 360]);
+            expect(isVideoFrame(clone)).toBe(true);
+            expect(isVideoFrame(document.createElement('canvas'))).toBe(false);
+            expect(ctx.drawImage).toHaveBeenCalledOnce();
+            expect(ctx.getImageData.mock.calls).toEqual([[0, 0, 1, 1]]);
+        } finally {
+            get.mockRestore();
+        }
+    });
+
+    it('uses the initial poster but switches to the frame after seeking or playing', () => {
+        const video = document.createElement('video');
+        video.poster = 'initial.png';
+        const cloner = createCloner(video, createContext());
+        const initial = cloner.createElementClone(video) as HTMLImageElement;
+        expect(initial).toBeInstanceOf(HTMLImageElement);
+        expect(initial.src).toBe(video.poster);
+        Object.defineProperties(video, { readyState: { value: 4 }, currentTime: { value: 2 } });
+        expect(cloner.createElementClone(video)).toBeInstanceOf(HTMLCanvasElement);
+        const played = document.createElement('video');
+        played.poster = 'initial.png';
+        Object.defineProperties(played, { readyState: { value: 4 }, played: { value: { length: 1 } } });
+        expect(cloner.createElementClone(played)).toBeInstanceOf(HTMLCanvasElement);
+    });
+
+    it('checks scroll offsets only inside the captured subtree, including assigned children', () => {
+        const target = document.createElement('div');
+        const outside = document.createElement('aside');
+        const inner = document.createElement('span');
+        outside.scrollTop = 20;
+        target.appendChild(inner);
+        document.body.append(outside, target);
+        try {
+            expect(createCloner(target, createContext()).hasScrolledElements).toBe(false);
+            inner.scrollLeft = -4;
+            expect(createCloner(target, createContext()).hasScrolledElements).toBe(true);
+            inner.scrollLeft = 0;
+            const shadow = target.attachShadow({ mode: 'open' });
+            shadow.innerHTML = '<div><slot></slot></div>';
+            shadow.firstElementChild!.scrollTop = 7;
+            expect(createCloner(target, createContext()).hasScrolledElements).toBe(true);
+            shadow.firstElementChild!.scrollTop = 0;
+            inner.scrollTop = 4;
+            expect(createCloner(target, createContext()).hasScrolledElements).toBe(true);
+        } finally {
+            target.remove();
+            outside.remove();
+        }
     });
 
     it('records scrolled elements and restores them in the clone', () => {

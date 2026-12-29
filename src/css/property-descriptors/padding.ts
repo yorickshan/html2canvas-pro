@@ -1,5 +1,6 @@
 import { IPropertyTypeValueDescriptor, PropertyDescriptorParsingType } from '../property-descriptor';
 
+/* @__NO_SIDE_EFFECTS__ */
 const paddingForSide = (side: string): IPropertyTypeValueDescriptor => ({
     name: `padding-${side}`,
     initialValue: '0',

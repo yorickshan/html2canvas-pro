@@ -28,7 +28,7 @@ export const textDecorationLine: IPropertyListDescriptor<TextDecorationLine> = {
                         return TEXT_DECORATION_LINE.OVERLINE;
                     case 'line-through':
                         return TEXT_DECORATION_LINE.LINE_THROUGH;
-                    case 'none':
+                    case 'blink':
                         return TEXT_DECORATION_LINE.BLINK;
                 }
                 return TEXT_DECORATION_LINE.NONE;

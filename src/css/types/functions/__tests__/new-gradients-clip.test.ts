@@ -1,7 +1,5 @@
-import { describe, expect, it } from 'vitest';
-// Import the image descriptor module first: it owns the SUPPORTED_IMAGE_FUNCTIONS
-// table, and a function module imported ahead of it would re-enter it circularly
-// mid-initialisation, leaving the conic table entries undefined in this graph.
+import { describe, expect, it, vi } from 'vitest';
+import { FEATURES } from '../../../../core/features';
 import { CSSImageType, image } from '../../image';
 import { conicGradient, repeatingConicGradient } from '../conic-gradient';
 import { processColorStops } from '../gradient';
@@ -9,8 +7,7 @@ import { linearGradient } from '../linear-gradient';
 import { getAbsoluteValue, getAbsoluteValueForTuple, parsePosition } from '../../length-percentage';
 import { repeatingRadialGradient } from '../repeating-radial-gradient';
 import { radialGradient } from '../radial-gradient';
-import { clipPath } from '../../../property-descriptors/clip-path';
-import { CLIP_PATH_TYPE } from '../../../property-descriptors/clip-path';
+import { clipPath, CLIP_PATH_TYPE } from '../../../property-descriptors/clip-path';
 import { Context } from '../../../../core/context';
 import { Html2CanvasConfig } from '../../../../config';
 import { Parser } from '../../../syntax/parser';
@@ -70,6 +67,36 @@ describe('gradient coordinates and color transitions', () => {
         expect(processColorStops(gradient.stops, 1).find((s) => s.stop === 0.25)?.color).toBe(0x800080ff);
     });
 
+    it('only consults the default space for modern stops without an explicit interpolation clause', () => {
+        const saved = Object.getOwnPropertyDescriptor(FEATURES, 'SRGB_GRADIENT_DEFAULT');
+        if (!saved) throw new Error('Missing gradient feature');
+        const usesSRGB = vi.fn(() => true);
+        Object.defineProperty(FEATURES, 'SRGB_GRADIENT_DEFAULT', { configurable: true, get: usesSRGB });
+        try {
+            const stops = 'red, oklch(60% 0.14 20), blue';
+            expect(linear('red, blue').interpolation).toBeUndefined();
+            expect(linear('in oklab, ' + stops).interpolation?.space).toBe('oklab');
+            expect(usesSRGB).not.toHaveBeenCalled();
+            expect(linear(stops).interpolation).toBeUndefined();
+            expect(radialGradient(context, Parser.parseValues(stops)).interpolation).toBeUndefined();
+            expect(conicGradient(context, Parser.parseValues(stops)).interpolation).toBeUndefined();
+            usesSRGB.mockReturnValue(false);
+            expect(linear(stops).interpolation?.space).toBe('oklab');
+        } finally {
+            Object.defineProperty(FEATURES, 'SRGB_GRADIENT_DEFAULT', saved);
+        }
+    });
+
+    it('keeps unquantized percentage channels and angle units on OKLab gradient stops', () => {
+        const gradient = linear('oklab(50% 25% -10%), oklch(75% 30% .5turn / .5)');
+        expect(gradient.stops[0]?.oklab?.[0]).toBeCloseTo(0.5);
+        expect(gradient.stops[0]?.oklab?.[1]).toBeCloseTo(0.1);
+        expect(gradient.stops[0]?.oklab?.[2]).toBeCloseTo(-0.04);
+        expect(gradient.stops[1]?.oklab?.[1]).toBeCloseTo(-0.12);
+        expect(gradient.stops[1]?.oklab?.[2]).toBeCloseTo(0);
+        expect(gradient.stops[1]?.oklab?.[3]).toBe(0.5);
+    });
+
     it('uses the selected space independently of the direction clause order', () => {
         const gradient = linear('in oklab to right, red, blue');
         expect(gradient).toEqual(linear('to right in oklab, red, blue'));
@@ -78,12 +105,83 @@ describe('gradient coordinates and color transitions', () => {
         expect(stops.find((s) => s.stop === 0.5)?.color).toBe(0x8c53a2ff);
     });
 
+    it('maps WebKit Skia stops into the destination gamut without mutating the shared gradient', () => {
+        const gradient = linear('oklch(0.6 0.14 20), oklch(0.5 0.17 240)');
+        const backend = vi.spyOn(FEATURES, 'WEBKIT_SKIA', 'get');
+        const midpoint = () =>
+            processColorStops(gradient.stops, 100, gradient.interpolation).find((s) => s.stop === 0.5)!.color;
+        try {
+            backend.mockReturnValue(false);
+            const extended = midpoint();
+            backend.mockReturnValue(true);
+            const clipped = processColorStops(
+                gradient.stops.map(({ color, stop }) => ({ color, stop })),
+                100,
+                gradient.interpolation
+            );
+            expect(midpoint()).toBe(clipped.find((s) => s.stop === 0.5)!.color);
+            expect(midpoint()).not.toBe(extended);
+            backend.mockReturnValue(false);
+            expect(midpoint()).toBe(extended);
+        } finally {
+            backend.mockRestore();
+        }
+    });
+
     it('preserves OKLab components outside the sRGB gamut before interpolation', () => {
         const gradient = linear('oklch(0.6 0.14 20), oklch(0.5 0.17 240)');
         expect(gradient.interpolation?.space).toBe('oklab');
         expect(gradient.stops[1]?.oklab?.[1]).toBeCloseTo(-0.085);
         expect(linear('in srgb, oklab(0.5 0 0),white').interpolation?.space).toBe('srgb');
         expect(linear('red,blue').interpolation).toBeUndefined();
+    });
+
+    it('avoids 8-bit quantization of in-gamut OKLab stops and their alpha on WebKit Skia', () => {
+        const gradient = linear('oklab(0.615 0.03 0.04), oklch(0.773 0.06 120 / .43)');
+        const backend = vi.spyOn(FEATURES, 'WEBKIT_SKIA', 'get');
+        const sample = () => processColorStops(gradient.stops, 100, gradient.interpolation);
+        try {
+            backend.mockReturnValue(false);
+            const reference = sample();
+            expect(reference.find((s) => s.stop === 0.5)?.color).toBe(0xa48f75b6);
+            backend.mockReturnValue(true);
+            expect(sample()).toEqual(reference);
+        } finally {
+            backend.mockRestore();
+        }
+    });
+
+    // Midpoints sampled independently with CSS color-mix(in oklab, …).
+    it.each([
+        ['color(display-p3 1 0 0),color(display-p3 0 1 0)', 0xceab00ff],
+        ['color(rec2020 .91 .43 .1),color(rec2020 .2 .92 .57)', 0xaac05bff],
+        ['color(rec2020 .91 .43 .1),color(rec2020 .2 .92 .57)', 0xa7b747ff, true],
+        ['color(a98-rgb 1 0 0),color(a98-rgb .31 .89 .2)', 0xc8a600ff],
+        ['color(prophoto-rgb 1 0 .1),color(prophoto-rgb .2 .7 .8)', 0xc1928bff],
+        ['color(xyz .6 .3 .11),color(xyz .1 .9 .9)', 0x35dd9cff],
+        ['color(xyz-d50 .6 .3 .11),color(xyz-d50 .1 .9 .9)', 0x00deb5ff],
+        ['color(srgb-linear 1.03 .32 .1),color(srgb-linear .1 .12 1.11)', 0xab8cc2ff],
+        ['color(srgb -.2 .61 .1),color(srgb .8 .2 1.3)', 0x7c8bc5ff],
+        ['lch(65% 120 270),lch(80% 110 163)', 0x00d9ffff],
+        ['lab(72% -75 92),lab(37% 31 -88)', 0x009c9bff]
+    ] as const)('mixes extended coordinates before clipping %s to %i', (stops, expected, gamma24: boolean = false) => {
+        const gamma = vi.spyOn(FEATURES, 'REC2020_GAMMA_24', 'get').mockReturnValue(gamma24);
+        const backend = vi.spyOn(FEATURES, 'WEBKIT_SKIA', 'get').mockReturnValue(false);
+        try {
+            const gradient = linear('in oklab,' + stops);
+            const ramp = processColorStops(gradient.stops, 100, gradient.interpolation);
+            expect(ramp.find((s) => s.stop === 0.5)?.color).toBe(expected);
+        } finally {
+            backend.mockRestore();
+            gamma.mockRestore();
+        }
+    });
+
+    it('keeps profile alpha at full precision and duplicates it on a double stop', () => {
+        const gradient = linear('color(display-p3 100% 0 0 / 41%) 10% 20%,black');
+        expect(gradient.stops[0]?.oklab?.[3]).toBe(0.41);
+        expect(gradient.stops[1]?.oklab).toEqual(gradient.stops[0]?.oklab);
+        expect(gradient.stops[0]?.color).toBe(0xff000069);
     });
 
     it('limits interpolation work on long stop lists', () => {

@@ -33,6 +33,16 @@ describe('counter-increment', () => {
 });
 
 describe('counter-reset', () => {
+    it('keeps reversed list counters separate from explicit zero and forward siblings', () => {
+        const tokens = Parser.parseValues('a 2 reversed(list-item) 0 b reversed(chapter)');
+        expect(counterReset.parse(null!, tokens)).toEqual([
+            { counter: 'a', reset: 2 },
+            { counter: 'list-item', reset: 0, reversed: 'explicit' },
+            { counter: 'b', reset: 0 },
+            { counter: 'chapter', reset: 0, reversed: 'auto' }
+        ]);
+    });
+
     it('parses single counter with default reset', () => {
         const tokens = Parser.parseValues('my-counter');
         const result = counterReset.parse(null!, tokens);

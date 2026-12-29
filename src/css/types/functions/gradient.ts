@@ -1,17 +1,28 @@
 import { CSSValue, isIdentWithValue, parseFunctionArgs } from '../../syntax/parser';
 import { FLAG_INTEGER, TokenType } from '../../syntax/tokenizer';
+import { FEATURES } from '../../../core/features';
 import { at } from '../../../core/util';
 import {
     CSSRadialExtent,
+    CSSLinearGradientImage,
     CSSRadialGradientImage,
     CSSRadialShape,
     GradientColorStop,
     GradientCorner,
     UnprocessedGradientColorStop
-} from '../image';
-import { color as colorType } from '../color';
-import { extractLabComponents, extractOkLchComponents, lch2lab } from '../color-utilities';
-import { ColorInterpolation, createColorInterpolator, parseColorInterpolation } from './color-mix';
+} from '../image-types';
+import type { RGB3 } from '../color-math';
+import { color as colorType, parseColorFunction } from '../color';
+import {
+    extractOkLabComponents,
+    extractOkLchComponents,
+    lch2lab,
+    labToXyz,
+    lchToXyz,
+    oklab2xyz,
+    packViaXyz
+} from '../color-utilities';
+import { ColorInterpolation, createColorInterpolator, parseColorInterpolation, xyzD65ToOklab } from './color-mix';
 import { angle, isAngle } from '../angle';
 import {
     getAbsoluteValue,
@@ -43,9 +54,11 @@ export const parseGradientArgs = (tokens: CSSValue[]) => {
     const args = parseFunctionArgs(tokens);
     const first = args[0];
     const index = first?.findIndex((token) => isIdentWithValue(token, 'in')) ?? -1;
-    // Legacy colors default to sRGB. A non-legacy color in the stop list
-    // changes the default interpolation space for the entire gradient.
-    if (!first || index < 0) return { args, interpolation: args.some(modernColor) ? OKLAB : undefined };
+    if (!first || index < 0) {
+        // Only modern stops can change the default space for the whole gradient.
+        const oklab = args.some(modernColor) && !FEATURES.SRGB_GRADIENT_DEFAULT;
+        return { args, interpolation: oklab ? OKLAB : undefined };
+    }
     const hue = first[index + 3];
     const length = hue && isIdentWithValue(hue, 'hue') ? 4 : 2;
     const interpolation = parseColorInterpolation(first.splice(index, length));
@@ -67,17 +80,30 @@ export const parseColorStop = (context: Context, args: CSSValue[], conic = false
         const hint = stopPosition(context, first, conic);
         if (hint) return { color: 0, stop: hint, hint: true };
     }
-    const entry: UnprocessedGradientColorStop = {
-        color: colorType.parse(context, first),
-        stop: args[1] ? stopPosition(context, args[1], conic) : null
-    };
-    // Conversion to the output color gamut must happen after mixing.
-    if (first.type === TokenType.FUNCTION && first.name === 'oklab') entry.oklab = extractLabComponents(first.values);
-    if (first.type === TokenType.FUNCTION && first.name === 'oklch') {
-        const [l, c, h, alpha] = extractOkLchComponents(first.values);
-        entry.oklab = [...lch2lab([l, c, h]), alpha];
+    const stop = args[1] ? stopPosition(context, args[1], conic) : null;
+    // Keep extended components through interpolation. The packed color is
+    // still needed for endpoints and ramps drawn in sRGB.
+    if (first.type === TokenType.FUNCTION) {
+        const { name, values } = first;
+        if (name === 'color') {
+            const entry: UnprocessedGradientColorStop = { color: 0, stop };
+            entry.color = parseColorFunction(context, values, (xyz, alpha) => {
+                entry.oklab = [...xyzD65ToOklab(xyz), alpha];
+            });
+            return entry;
+        }
+        if (name === 'lab' || name === 'lch') {
+            const convert = name === 'lab' ? labToXyz : lchToXyz;
+            const [x, y, z, alpha] = convert(context, values);
+            return { color: packViaXyz([x, y, z], alpha), stop, oklab: [...xyzD65ToOklab([x, y, z]), alpha] };
+        }
+        if (name === 'oklab' || name === 'oklch') {
+            const [l, a, b, alpha] = name === 'oklab' ? extractOkLabComponents(values) : extractOkLchComponents(values);
+            const lab: RGB3 = name === 'oklab' ? [l, a, b] : lch2lab([l, a, b]);
+            return { color: packViaXyz(oklab2xyz(lab), alpha), stop, oklab: [...lab, alpha] };
+        }
     }
-    return entry;
+    return { color: colorType.parse(context, first), stop };
 };
 
 export const appendColorStop = (
@@ -103,7 +129,8 @@ const SRGB: ColorInterpolation = { space: 'srgb', hueMethod: 'shorter' };
 const interpolateStops = (
     stops: UnprocessedGradientColorStop[],
     positions: GradientColorStop[],
-    method: ColorInterpolation
+    method: ColorInterpolation,
+    sampleRamp: boolean
 ): GradientColorStop[] => {
     const result: GradientColorStop[] = [];
     const steps = 2 * Math.min(24, Math.floor(2048 / Math.max(1, stops.length - 1)));
@@ -116,14 +143,14 @@ const interpolateStops = (
             continue;
         }
         const previous = positions[previousIndex];
-        if (previous && current.stop > previous.stop && (hint !== undefined || method.space !== 'srgb')) {
+        if (previous && current.stop > previous.stop && (hint !== undefined || sampleRamp)) {
             const span = current.stop - previous.stop;
             const midpoint = hint === undefined ? 0.5 : (hint - previous.stop) / span;
             if (midpoint <= 0) {
                 result.push({ stop: previous.stop, color: current.color });
             } else if (midpoint >= 1) {
                 result.push({ stop: current.stop, color: previous.color });
-            } else if (steps > 1 && (midpoint !== 0.5 || method.space !== 'srgb')) {
+            } else if (steps > 1 && (midpoint !== 0.5 || sampleRamp)) {
                 const sample = createColorInterpolator(at(stops, previousIndex), at(stops, i), method);
                 // CSS Images 3 §3.4.2. Invert the curve to sample evenly
                 // in color weight, including the exact halfway color.
@@ -131,7 +158,7 @@ const interpolateStops = (
                 for (let j = 1; j < steps; j++) {
                     const weight = j / steps;
                     const stop = previous.stop + span * (exponent === 1 ? weight : Math.pow(weight, exponent));
-                    result.push({ stop, color: sample(weight) });
+                    result.push({ stop, color: sample(weight), sampled: true });
                 }
             }
         }
@@ -151,12 +178,19 @@ export const processColorStops = (
     // stop is known. Only allocate the result, leaving cached inputs intact.
     const result: GradientColorStop[] = [];
     let previous = 0;
-    let interpolate = method.space !== 'srgb';
+    // A collapsed radial repeat in Blink retains percentage positions on a
+    // unit line. Only transition hints introduce intermediate colours there.
+    const collapsed = lineLength === 0;
+    if (collapsed) lineLength = 1;
+    const sampleRamp = !collapsed && method.space !== 'srgb';
+    let interpolate = sampleRamp;
     for (let i = 0; i < stops.length; i++) {
         const { color, stop, hint } = at(stops, i);
         if (hint) interpolate = true;
         if (!stop && i !== 0 && i !== stops.length - 1) continue;
-        const position = stop ? getAbsoluteValue(stop, lineLength) : i === 0 ? 0 : lineLength;
+        let position = i === 0 ? 0 : lineLength;
+        if (stop)
+            position = collapsed && stop.type !== TokenType.PERCENTAGE_TOKEN ? 0 : getAbsoluteValue(stop, lineLength);
         // A first stop before 0% is valid. Keep offsets outside the visible
         // range until the renderer can sample the colour at the boundary.
         const current = i === 0 ? position : Math.max(previous, position);
@@ -173,7 +207,7 @@ export const processColorStops = (
         result.push({ color, stop: current / lineLength });
         previous = current;
     }
-    return interpolate ? interpolateStops(stops, result, method) : result;
+    return interpolate ? interpolateStops(stops, result, method, sampleRamp) : result;
 };
 
 const getAngleFromCorner = (corner: GradientCorner, width: number, height: number): number => {
@@ -188,8 +222,17 @@ const getAngleFromCorner = (corner: GradientCorner, width: number, height: numbe
 export const calculateGradientDirection = (
     angle: number | GradientCorner,
     width: number,
-    height: number
+    height: number,
+    line?: CSSLinearGradientImage['line']
 ): [number, number, number, number, number] => {
+    if (line) {
+        const [start, end] = line;
+        const x0 = getAbsoluteValue(start[0], width);
+        const y0 = getAbsoluteValue(start[1], height);
+        const x1 = getAbsoluteValue(end[0], width);
+        const y1 = getAbsoluteValue(end[1], height);
+        return [Math.hypot(x1 - x0, y1 - y0), x0, x1, y0, y1];
+    }
     const radian = typeof angle === 'number' ? angle : getAngleFromCorner(angle, width, height);
 
     const lineLength = Math.abs(width * Math.sin(radian)) + Math.abs(height * Math.cos(radian));

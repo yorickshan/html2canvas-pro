@@ -1,23 +1,10 @@
-import { IPropertyIdentValueDescriptor, PropertyDescriptorParsingType } from '../property-descriptor';
-import { Context } from '../../core/context';
+import { keyword } from '../property-descriptor';
 
 export const enum DIRECTION {
     LTR = 0,
     RTL = 1
 }
 
-export const direction: IPropertyIdentValueDescriptor<DIRECTION> = {
-    name: 'direction',
-    initialValue: 'ltr',
-    prefix: false,
-    type: PropertyDescriptorParsingType.IDENT_VALUE,
-    parse: (_context: Context, direction: string) => {
-        switch (direction) {
-            case 'rtl':
-                return DIRECTION.RTL;
-            case 'ltr':
-            default:
-                return DIRECTION.LTR;
-        }
-    }
-};
+export const direction = keyword<DIRECTION>('direction', 'ltr', DIRECTION.LTR, {
+    rtl: DIRECTION.RTL
+});

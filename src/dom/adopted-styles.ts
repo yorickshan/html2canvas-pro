@@ -1,5 +1,5 @@
 /**
- * Constructable stylesheet cloning (adoptedStyleSheets).
+ * Constructable stylesheet cloning and generated styles for snapshots.
  *
  * `adoptedStyleSheets` on a Document or ShadowRoot is the standard way Lit,
  * React and other frameworks inject component styles, but the sheets are not
@@ -44,13 +44,20 @@ export const createAdoptedStylesElement = (
     nonce?: string
 ): HTMLStyleElement | null => {
     const css = serializeStyleSheetRules(sheets);
-    if (!css) {
-        return null;
-    }
+    return css ? createStyleElement(styleDocument, css, nonce) : null;
+};
+
+// Adopted sheets, pseudo-element suppression and scroll rules must
+// use the destination document. Only newly created styles pass here.
+const createStyleElement = (styleDocument: Document, css: string, nonce?: string): HTMLStyleElement => {
     const style = styleDocument.createElement('style');
     style.textContent = css;
     if (nonce) {
         style.nonce = nonce;
     }
     return style;
+};
+
+export const appendStyle = (parent: Element | ShadowRoot, css: string, nonce?: string): HTMLStyleElement => {
+    return parent.appendChild(createStyleElement(parent.ownerDocument, css, nonce));
 };

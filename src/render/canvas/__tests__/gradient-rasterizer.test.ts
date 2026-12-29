@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
-import { paintGradient, stackRepeatingStops, toCanvasStops } from '../gradient-rasterizer';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { FEATURES } from '../../../core/features';
+import { paintGradient, resolveGradientTile, stackRepeatingStops, toCanvasStops } from '../gradient-rasterizer';
 import { FIFTY_PERCENT, HUNDRED_PERCENT, ZERO_LENGTH } from '../../../css/types/length-percentage';
 import { CSSImageType, CSSRadialShape, type CSSRadialGradientImage } from '../../../css/types/image';
 import { createMockContext } from '../../__mocks__/canvas';
@@ -101,6 +102,8 @@ describe('toCanvasStops', () => {
 });
 
 describe('paintGradient', () => {
+    afterEach(() => vi.restoreAllMocks());
+
     const area = { left: 10, top: 20, width: 400, height: 100 };
     const radial = (overrides: Partial<CSSRadialGradientImage> = {}): CSSRadialGradientImage => ({
         type: CSSImageType.RADIAL_GRADIENT,
@@ -112,6 +115,51 @@ describe('paintGradient', () => {
             { color: WHITE, stop: FIFTY_PERCENT }
         ],
         ...overrides
+    });
+
+    it('fills a zero-length legacy line with the terminal colour', () => {
+        const ctx = createMockContext();
+        paintGradient(
+            ctx,
+            {
+                type: CSSImageType.LINEAR_GRADIENT,
+                line: [
+                    [ZERO_LENGTH, ZERO_LENGTH],
+                    [ZERO_LENGTH, ZERO_LENGTH]
+                ],
+                angle: 0,
+                stops: radial().stops
+            },
+            area
+        );
+        expect(ctx.fillStyle).toBe('rgb(255,255,255)');
+        expect(ctx.fillRect).toHaveBeenCalledWith(10, 20, 400, 100);
+    });
+
+    it('handles a pair of zero-radius legacy circles and an empty colour list', () => {
+        const ctx = createMockContext();
+        const image = radial({
+            position: [FIFTY_PERCENT, FIFTY_PERCENT],
+            size: [ZERO_LENGTH],
+            startCircle: { position: [FIFTY_PERCENT, FIFTY_PERCENT], radius: 0 }
+        });
+        paintGradient(ctx, image, area);
+        expect(ctx.fillStyle).toBe('rgb(255,255,255)');
+        paintGradient(ctx, { ...image, stops: [] }, area);
+        expect(ctx.fillRect).toHaveBeenCalledTimes(1);
+    });
+
+    it('paints the distinct colours on each side of two coincident nonzero circles', () => {
+        const ctx = createMockContext();
+        const image = radial({
+            size: [FIFTY_PERCENT],
+            startCircle: { position: [FIFTY_PERCENT, FIFTY_PERCENT], radius: 200 }
+        });
+        paintGradient(ctx, image, area);
+        expect(ctx.createRadialGradient).toHaveBeenCalledWith(210, 70, 0, 210, 70, 200);
+        const gradient = vi.mocked(ctx.createRadialGradient).mock.results[0]!.value as CanvasGradient;
+        expect(gradient.addColorStop).toHaveBeenCalledWith(1, 'rgb(0,0,0)');
+        expect(gradient.addColorStop).toHaveBeenCalledWith(1, 'rgb(255,255,255)');
     });
 
     it('normalises stops against the radius, not the diameter', () => {
@@ -155,6 +203,73 @@ describe('paintGradient', () => {
         expect(ctx.fillRect).toHaveBeenCalledWith(10, 20, 400, 100);
     });
 
+    it('averages a collapsed Blink repeat by stop distance, keeping alpha independent', () => {
+        vi.spyOn(FEATURES, 'CSS_PAINT_MODEL', 'get').mockReturnValue('blink');
+        const image = radial({
+            type: CSSImageType.REPEATING_RADIAL_GRADIENT,
+            size: [FIFTY_PERCENT, ZERO_LENGTH],
+            stops: [
+                { color: RED, stop: null },
+                { color: RED, stop: FIFTY_PERCENT },
+                { color: 0, stop: null }
+            ]
+        });
+        const ctx = createMockContext();
+        paintGradient(ctx, image, area, true);
+        expect(ctx.fillStyle).toBe(`rgba(191,0,0,${191 / 255})`);
+        expect(ctx.fill).toHaveBeenCalledOnce();
+        expect(ctx.createRadialGradient).not.toHaveBeenCalled();
+    });
+
+    it('collapses lengths but preserves percentage stops and hard edges in Blink', () => {
+        vi.spyOn(FEATURES, 'CSS_PAINT_MODEL', 'get').mockReturnValue('blink');
+        const ctx = createMockContext();
+        const end = { color: WHITE, stop: { ...ZERO_LENGTH, number: 8 } };
+        const image = radial({
+            type: CSSImageType.REPEATING_RADIAL_GRADIENT,
+            size: [ZERO_LENGTH],
+            interpolation: { space: 'hsl', hueMethod: 'longer' },
+            stops: [{ color: RED, stop: null }, { color: 0x0000ffff, stop: FIFTY_PERCENT }, end]
+        });
+        paintGradient(ctx, image, area);
+        expect(ctx.fillStyle).toBe('rgb(128,0,128)');
+        expect(end.stop.number).toBe(8);
+        paintGradient(ctx, { ...image, stops: [{ color: RED, stop: null }, end] }, area);
+        expect(ctx.fillStyle).toBe('rgb(255,255,255)');
+    });
+
+    it('keeps the terminal colour for a zero-radius repeat in Gecko', () => {
+        vi.spyOn(FEATURES, 'CSS_PAINT_MODEL', 'get').mockReturnValue('gecko');
+        const ctx = createMockContext();
+        paintGradient(ctx, radial({ type: CSSImageType.REPEATING_RADIAL_GRADIENT, size: [ZERO_LENGTH] }), area);
+        expect(ctx.fillStyle).toBe('rgb(255,255,255)');
+    });
+
+    it.each([
+        [false, 'rgba(0,0,0,0)'],
+        [true, 'rgb(0,0,0)']
+    ] as const)('resolves a collapsed WebKit ellipse before the flat colour shortcut (Skia %s)', (skia, color) => {
+        vi.spyOn(FEATURES, 'CSS_PAINT_MODEL', 'get').mockReturnValue('webkit');
+        vi.spyOn(FEATURES, 'WEBKIT_SKIA', 'get').mockReturnValue(skia);
+        const ctx = createMockContext();
+        const paint = (image: CSSRadialGradientImage) =>
+            paintGradient(ctx, resolveGradientTile(image, area, true), area);
+        paint(radial({ size: [ZERO_LENGTH] }));
+        expect(ctx.fillStyle).toBe('rgb(255,255,255)');
+        const image = radial({ size: [ZERO_LENGTH, FIFTY_PERCENT] });
+        paint(image);
+        expect(ctx.fillStyle).toBe(color);
+        const stops = [
+            { color: RED, stop: null },
+            { color: RED, stop: null }
+        ];
+        paint({ ...image, stops });
+        expect(ctx.fillStyle).toBe(color);
+        paint(radial({ stops }));
+        expect(ctx.fillStyle).toBe('rgb(255,0,0)');
+        expect(ctx.createRadialGradient).not.toHaveBeenCalled();
+    });
+
     it('extends repeating gradients to the farthest corner without stretching the period', () => {
         const ctx = createMockContext();
         paintGradient(ctx, radial({ type: CSSImageType.REPEATING_RADIAL_GRADIENT }), area);
@@ -163,6 +278,86 @@ describe('paintGradient', () => {
         expect(calls[1]?.[0]).toBeCloseTo(0.5 / Math.SQRT2);
         expect(calls[4]?.[0]).toBeCloseTo(1 / Math.SQRT2);
         expect(calls.at(-1)?.[0]).toBe(1);
+    });
+
+    const areaForRepeat = { left: 0, top: 0, width: 100, height: 40 };
+    const repeatingEllipse = (overrides: Partial<CSSRadialGradientImage> = {}): CSSRadialGradientImage =>
+        radial({
+            type: CSSImageType.REPEATING_RADIAL_GRADIENT,
+            size: [FIFTY_PERCENT, { ...ZERO_LENGTH, number: 10 }],
+            position: [FIFTY_PERCENT, ZERO_LENGTH],
+            stops: [
+                { color: BLACK, stop: ZERO_LENGTH },
+                { color: WHITE, stop: FIFTY_PERCENT },
+                { color: BLACK, stop: HUNDRED_PERCENT }
+            ],
+            ...overrides
+        });
+    const paintEllipse = (image: CSSRadialGradientImage) => {
+        const ctx = createMockContext();
+        paintGradient(ctx, image, areaForRepeat);
+        const gradient = vi.mocked(ctx.createRadialGradient).mock.results[0]!.value as CanvasGradient;
+        return vi.mocked(gradient.addColorStop).mock.calls;
+    };
+    it('ends WebKit ellipse repeats at the next colour after the unscaled corner', () => {
+        vi.spyOn(FEATURES, 'CSS_PAINT_MODEL', 'get').mockReturnValue('webkit');
+        const stops = paintEllipse(repeatingEllipse());
+        expect(stops).toHaveLength(5);
+        expect(stops.at(-1)?.[0]).toBeCloseTo(1.5 / Math.sqrt(17));
+        expect(stops.at(-1)?.[1]).toBe('rgb(255,255,255)');
+    });
+    it('keeps interior interpolation samples without using them to end the cycle', () => {
+        vi.spyOn(FEATURES, 'CSS_PAINT_MODEL', 'get').mockReturnValue('webkit');
+        const stops = paintEllipse(repeatingEllipse({ interpolation: { space: 'oklab', hueMethod: 'shorter' } }));
+        expect(stops.length).toBeGreaterThan(5);
+        expect(stops.at(-1)?.[0]).toBeCloseTo(1.5 / Math.sqrt(17));
+        expect(stops.at(-1)?.[1]).toBe('rgb(255,255,255)');
+    });
+    it('preserves the full original cycle when it already spans the WebKit corner', () => {
+        vi.spyOn(FEATURES, 'CSS_PAINT_MODEL', 'get').mockReturnValue('webkit');
+        const stops = paintEllipse(
+            repeatingEllipse({
+                stops: [
+                    { color: RED, stop: ZERO_LENGTH },
+                    { color: BLACK, stop: { ...ZERO_LENGTH, number: 70 } },
+                    { color: WHITE, stop: { ...ZERO_LENGTH, number: 90 } }
+                ]
+            })
+        );
+        expect(stops).toHaveLength(3);
+        expect(stops[2]?.[0]).toBeCloseTo(1.8 / Math.sqrt(17));
+        expect(stops[2]?.[1]).toBe('rgb(255,255,255)');
+    });
+    it('stops on the near side of a doubled colour stop at the WebKit limit', () => {
+        vi.spyOn(FEATURES, 'CSS_PAINT_MODEL', 'get').mockReturnValue('webkit');
+        const stops = paintEllipse(
+            repeatingEllipse({
+                stops: [
+                    { color: RED, stop: ZERO_LENGTH },
+                    { color: BLACK, stop: FIFTY_PERCENT },
+                    { color: WHITE, stop: FIFTY_PERCENT },
+                    { color: WHITE, stop: HUNDRED_PERCENT }
+                ]
+            })
+        );
+        expect(stops).toHaveLength(6);
+        expect(stops.at(-1)?.[1]).toBe('rgb(0,0,0)');
+    });
+    it('preserves the full ellipse for transition hints and centres outside the WebKit tile', () => {
+        vi.spyOn(FEATURES, 'CSS_PAINT_MODEL', 'get').mockReturnValue('webkit');
+        const hinted = paintEllipse(
+            repeatingEllipse({
+                stops: [
+                    { color: BLACK, stop: ZERO_LENGTH },
+                    { color: 0, hint: true, stop: { ...ZERO_LENGTH, number: 14 } },
+                    { color: WHITE, stop: HUNDRED_PERCENT }
+                ]
+            })
+        );
+        expect(hinted.at(-1)?.[0]).toBe(1);
+        expect(
+            paintEllipse(repeatingEllipse({ position: [FIFTY_PERCENT, { ...ZERO_LENGTH, number: -10 }] })).at(-1)?.[0]
+        ).toBe(1);
     });
 
     it('uses the last stop when the repeating period vanishes', () => {

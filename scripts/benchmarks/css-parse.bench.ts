@@ -7,6 +7,7 @@
 
 import assert from 'node:assert/strict';
 import { Parser } from '../../src/css/syntax/parser';
+import { getAbsoluteValue, parseOptionalCalcOrLength } from '../../src/css/types/length-percentage';
 import { JSDOM } from 'jsdom';
 import { Context } from '../../src/core/context';
 import { CSSParsedDeclaration } from '../../src/css/index';
@@ -255,6 +256,15 @@ console.log('================================\n');
             ITERATIONS
         )
     );
+}
+
+// Include tokenization and resolve the deferred length against a real basis.
+{
+    console.log('\n6. Calculated lengths:');
+    const expression = 'calc(calc(50% - 12px) * 3 / 4 + 8px)';
+    const resolve = () => getAbsoluteValue(parseOptionalCalcOrLength(Parser.parseValue(expression))!, 240);
+    assert.equal(resolve(), 89);
+    logResult(run('  nested calc()', resolve, 10000));
 }
 
 console.log('\nDone.\n');

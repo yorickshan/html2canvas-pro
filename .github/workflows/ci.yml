@@ -36,26 +36,24 @@ jobs:
                       exit 1
                     fi
                     size=$(stat -c%s "$file")
-                    size_kb=$(echo "scale=1; $size / 1024" | bc)
-                    echo "- \`$file\`: **${size_kb} KB** ($size bytes)" >> "$GITHUB_STEP_SUMMARY"
-                    # Alert if CJS bundle exceeds 560 KB
+                    size_kb=$(awk -v bytes="$size" 'BEGIN { printf "%.1f", bytes / 1024 }')
+                    gzipped=$(gzip -9nc "$file" | wc -c)
+                    echo "- \`$file\` **${size_kb} KiB** ($size bytes, $gzipped bytes gzip)" >> "$GITHUB_STEP_SUMMARY"
+                    # Alert if CJS bundle exceeds 560 KiB
                     if [ "$file" = "dist/html2canvas-pro.cjs" ] && [ "$size" -gt 573440 ]; then
-                      echo "::warning file=$file,title=Bundle size warning::CJS bundle exceeds 560 KB (${size_kb} KB)"
+                      echo "::warning file=$file,title=Bundle size warning::CJS bundle exceeds 560 KiB (${size_kb} KiB)"
                     fi
-                    # Alert if UMD bundle exceeds 600 KB
+                    # Alert if UMD bundle exceeds 600 KiB
                     if [ "$file" = "dist/html2canvas-pro.js" ] && [ "$size" -gt 614400 ]; then
-                      echo "::warning file=$file,title=Bundle size warning::UMD bundle exceeds 600 KB (${size_kb} KB)"
+                      echo "::warning file=$file,title=Bundle size warning::UMD bundle exceeds 600 KiB (${size_kb} KiB)"
                     fi
-                    # Alert if minified bundle exceeds 300 KB (raised from
-                    # 250 KB in v2.5.0 when background-clip: text, masking,
-                    # backdrop-filter and box-reflect landed; current size
-                    # is ~275 KiB)
+                    # Alert if minified bundle exceeds 300 KiB
                     if [ "$file" = "dist/html2canvas-pro.min.js" ] && [ "$size" -gt 307200 ]; then
-                      echo "::warning file=$file,title=Bundle size warning::Minified bundle exceeds 300 KB (${size_kb} KB)"
+                      echo "::warning file=$file,title=Bundle size warning::Minified bundle exceeds 300 KiB (${size_kb} KiB)"
                     fi
-                    # Alert if ESM bundle exceeds 550 KB
+                    # Alert if ESM bundle exceeds 550 KiB
                     if [ "$file" = "dist/html2canvas-pro.esm.js" ] && [ "$size" -gt 563200 ]; then
-                      echo "::warning file=$file,title=Bundle size warning::ESM bundle exceeds 550 KB (${size_kb} KB)"
+                      echo "::warning file=$file,title=Bundle size warning::ESM bundle exceeds 550 KiB (${size_kb} KiB)"
                     fi
                   done
             # Examples import the published package name; tsconfig.examples.json

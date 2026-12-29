@@ -413,11 +413,9 @@ export class Tokenizer {
 
     private consumeIdentLikeToken(): StringValueToken | Token {
         const value = this.consumeName();
-        if (value.toLowerCase() === 'url' && this.peekCodePoint(0) === LEFT_PARENTHESIS) {
+        if (this.peekCodePoint(0) === LEFT_PARENTHESIS) {
             this.consumeCodePoint();
-            return this.consumeUrlToken();
-        } else if (this.peekCodePoint(0) === LEFT_PARENTHESIS) {
-            this.consumeCodePoint();
+            if (value.toLowerCase() === 'url') return this.consumeUrlToken();
             return { type: TokenType.FUNCTION_TOKEN, value };
         }
 
@@ -505,6 +503,19 @@ export class Tokenizer {
     private consumeStringToken(endingCodePoint: number): StringValueToken | Token {
         let value = '';
         let start = this._cursor;
+        // Computed url("data:…") values can run to megabytes. Search the
+        // source string directly, keeping CSS escapes and newlines on the
+        // normal path. Short quoted keywords need no extra scan.
+        if (this._value.length - start > 64) {
+            const end = this._value.indexOf(String.fromCharCode(endingCodePoint), start);
+            if (end >= 0) {
+                const text = this._value.slice(start, end);
+                if (!text.includes('\\') && !text.includes('\n')) {
+                    this._cursor = end + 1;
+                    return { type: TokenType.STRING_TOKEN, value: text };
+                }
+            }
+        }
         while (true) {
             const end = this._cursor;
             const point = this.consumeCodePoint();
@@ -527,43 +538,33 @@ export class Tokenizer {
         }
     }
 
-    private consumeNumber(): [number, number] {
-        const repr = [];
-        let type = FLAG_INTEGER;
-        let c1 = this.peekCodePoint(0);
-        if (c1 === PLUS_SIGN || c1 === HYPHEN_MINUS) {
-            repr.push(this.consumeCodePoint());
-        }
-
-        while (isDigit(this.peekCodePoint(0))) {
-            repr.push(this.consumeCodePoint());
-        }
-        c1 = this.peekCodePoint(0);
-        let c2 = this.peekCodePoint(1);
-        if (c1 === FULL_STOP && isDigit(c2)) {
-            repr.push(this.consumeCodePoint(), this.consumeCodePoint());
-            type = FLAG_NUMBER;
-            while (isDigit(this.peekCodePoint(0))) {
-                repr.push(this.consumeCodePoint());
-            }
-        }
-
-        c1 = this.peekCodePoint(0);
-        c2 = this.peekCodePoint(1);
-        const c3 = this.peekCodePoint(2);
-        if ((c1 === E || c1 === e) && (((c2 === PLUS_SIGN || c2 === HYPHEN_MINUS) && isDigit(c3)) || isDigit(c2))) {
-            repr.push(this.consumeCodePoint(), this.consumeCodePoint());
-            type = FLAG_NUMBER;
-            while (isDigit(this.peekCodePoint(0))) {
-                repr.push(this.consumeCodePoint());
-            }
-        }
-
-        return [stringToNumber(repr), type];
-    }
-
     private consumeNumericToken(): NumberValueToken | DimensionToken {
-        const [number, flags] = this.consumeNumber();
+        // CSS numbers contain only ASCII. Scan the original string directly,
+        // leaving a trailing dot or incomplete exponent for the next token.
+        const value = this._value;
+        const start = this._cursor;
+        let end = start;
+        let flags = FLAG_INTEGER;
+        const first = value.charCodeAt(end);
+        if (first === PLUS_SIGN || first === HYPHEN_MINUS) end++;
+        while (isDigit(value.charCodeAt(end))) end++;
+        if (value.charCodeAt(end) === FULL_STOP && isDigit(value.charCodeAt(end + 1))) {
+            flags = FLAG_NUMBER;
+            end += 2;
+            while (isDigit(value.charCodeAt(end))) end++;
+        }
+        const exp = value.charCodeAt(end);
+        if (exp === E || exp === e) {
+            const sign = value.charCodeAt(end + 1);
+            const digit = end + (sign === PLUS_SIGN || sign === HYPHEN_MINUS ? 2 : 1);
+            if (isDigit(value.charCodeAt(digit))) {
+                flags = FLAG_NUMBER;
+                end = digit + 1;
+                while (isDigit(value.charCodeAt(end))) end++;
+            }
+        }
+        this._cursor = end;
+        const number = stringToNumber(value.slice(start, end));
         const c1 = this.peekCodePoint(0);
         const c2 = this.peekCodePoint(1);
         const c3 = this.peekCodePoint(2);

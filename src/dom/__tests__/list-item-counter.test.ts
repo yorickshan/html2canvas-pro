@@ -1,29 +1,27 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { CounterState } from '../../css/types/functions/counter';
-import { Context } from '../../core/context';
-import { Html2CanvasConfig } from '../../config';
-import { Bounds } from '../../css/layout/bounds';
-import { parseCounterDeclaration } from '../list-item-counter';
+import { CSSParsedCounterDeclaration } from '../../css';
+import { createRealContext } from '../../core/__mocks__/render-context';
+import { ListCounters } from '../list-item-counter';
 
-const context = new Context(
-    { logging: false, imageTimeout: 15000, useCORS: false, allowTaint: false },
-    new Bounds(0, 0, 800, 600),
-    new Html2CanvasConfig({ window: window as unknown as Window })
-);
+const context = createRealContext();
 
 /** `counters(list-item, ".")` at every element with an id, in tree order. */
 const getNumbers = (html: string, styles: Record<string, Partial<CSSStyleDeclaration>> = {}): string[] => {
     document.body.innerHTML = html;
     const state = new CounterState();
+    const lists = new ListCounters(context);
     const numbers: string[] = [];
     const walk = (element: Element) => {
         const display = element.tagName === 'LI' ? 'list-item' : 'block';
         const style = { display, ...styles[element.id] } as CSSStyleDeclaration;
-        state.parse(parseCounterDeclaration(context, element, style));
-        state.pushScope();
+        const outerStep = lists.step;
+        const declaration = lists.resolve(element, style.display, CSSParsedCounterDeclaration.from(context, style));
+        state.enter(declaration, style.display);
         if (element.id) numbers.push(state.getCounterValues('list-item').join('.'));
         Array.from(element.children).forEach(walk);
-        state.popScope();
+        state.leave();
+        lists.step = outerStep;
     };
     walk(document.body);
     return numbers;

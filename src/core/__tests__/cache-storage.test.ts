@@ -229,8 +229,9 @@ describe('Cache cross-origin image loading (issue #229)', () => {
         // With allowTaint disabled, cross-origin images used to be skipped
         // entirely. They are now loaded with crossOrigin='anonymous', which is
         // safe (never taints the canvas) and succeeds for CORS-enabled hosts.
-        const instances: Array<{ crossOrigin: string | null; src: string | null }> = [];
+        const instances: MockImage[] = [];
         class MockImage {
+            decode = vi.fn(() => Promise.resolve());
             crossOrigin: string | null = null;
             complete = false;
             onload: (() => void) | null = null;
@@ -259,7 +260,8 @@ describe('Cache cross-origin image loading (issue #229)', () => {
             const loaderImage = instances.find((i) => i.src === url);
             ok(loaderImage, 'the image load should have been attempted');
             // the loader sets crossOrigin='anonymous' so the canvas stays clean
-            strictEqual(loaderImage?.crossOrigin, 'anonymous');
+            strictEqual(loaderImage.crossOrigin, 'anonymous');
+            strictEqual(loaderImage.decode.mock.calls.length, 1);
         } finally {
             vi.unstubAllGlobals();
         }

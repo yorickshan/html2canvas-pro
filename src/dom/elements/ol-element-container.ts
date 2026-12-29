@@ -1,4 +1,5 @@
 import { ElementContainer, ElementContainerOptions } from '../element-container';
+import { hasListStart } from '../list-item-counter';
 import { Context } from '../../core/context';
 export class OLElementContainer extends ElementContainer {
     readonly start: number;
@@ -11,6 +12,6 @@ export class OLElementContainer extends ElementContainer {
         super(context, element, options);
         this.start = element.start;
         this.reversed = typeof element.reversed === 'boolean' && element.reversed === true;
-        this.hasStart = element.hasAttribute('start');
+        this.hasStart = hasListStart(element);
     }
 }

@@ -9,6 +9,51 @@ const tokenize = (value: string) => {
 };
 
 describe('tokenizer', () => {
+    it('handles very long dimensions without spreading digits onto the call stack', () => {
+        expect(Parser.parseValue('0'.repeat(600000) + '12px')).toEqual({
+            type: TokenType.DIMENSION_TOKEN,
+            number: 12,
+            flags: FLAG_INTEGER,
+            unit: 'px'
+        });
+    });
+
+    it.each(['.3', '-0.3', '0.29', '1.003', '+3e-1', '-4.5E+2', '1e-320', '-0.0', '0e999'])(
+        'converts the complete decimal %s with a single rounding step',
+        (value) => {
+            expect(Parser.parseValue(value + '%')).toEqual({
+                type: TokenType.PERCENTAGE_TOKEN,
+                number: Number(value),
+                flags: FLAG_NUMBER
+            });
+        }
+    );
+
+    it('leaves a unit beginning with e and a following non-BMP character intact', () => {
+        expect(tokenize('5em,12e-🌏,4e+3px')).toEqual([
+            { type: TokenType.DIMENSION_TOKEN, number: 5, flags: FLAG_INTEGER, unit: 'em' },
+            { type: TokenType.COMMA_TOKEN },
+            { type: TokenType.DIMENSION_TOKEN, number: 12, flags: FLAG_INTEGER, unit: 'e-🌏' },
+            { type: TokenType.COMMA_TOKEN },
+            { type: TokenType.DIMENSION_TOKEN, number: 4000, flags: FLAG_NUMBER, unit: 'px' }
+        ]);
+    });
+
+    it.each(['"', "'"])('preserves long %s strings, escapes and following tokens', (quote) => {
+        const prefix = '汉🌏'.repeat(100);
+        const input = quote + prefix + quote + ' ' + quote + prefix + '\\' + quote + '\\41 ' + quote;
+        expect(tokenize(input)).toEqual([
+            { type: TokenType.STRING_TOKEN, value: prefix },
+            { type: TokenType.WHITESPACE_TOKEN },
+            { type: TokenType.STRING_TOKEN, value: prefix + quote + 'A' }
+        ]);
+        expect(tokenize(quote + prefix + '\\\nnext' + quote)).toEqual([
+            { type: TokenType.STRING_TOKEN, value: prefix + 'next' }
+        ]);
+        expect(tokenize(quote + prefix + '\nnext' + quote)[0]?.type).toBe(TokenType.BAD_STRING_TOKEN);
+        expect(tokenize(quote + prefix)).toEqual([{ type: TokenType.STRING_TOKEN, value: prefix }]);
+    });
+
     it('handles long quoted and unquoted URLs without spreading the payload onto the call stack', () => {
         const value = 'data:image/png;base64,' + 'a'.repeat(250000);
         for (const url of [`url(${value})`, `url("${value}")`]) {

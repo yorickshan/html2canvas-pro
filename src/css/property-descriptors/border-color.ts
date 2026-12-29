@@ -1,4 +1,5 @@
 import { IPropertyTypeValueDescriptor, PropertyDescriptorParsingType } from '../property-descriptor';
+/* @__NO_SIDE_EFFECTS__ */
 const borderColorForSide = (side: string): IPropertyTypeValueDescriptor => ({
     name: `border-${side}-color`,
     initialValue: 'transparent',

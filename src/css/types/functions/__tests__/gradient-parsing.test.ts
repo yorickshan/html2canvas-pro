@@ -12,6 +12,7 @@ import {
 import { linearGradient } from '../linear-gradient';
 import { radialGradient } from '../radial-gradient';
 import { prefixRadialGradient } from '../-prefix-radial-gradient';
+import { prefixLinearGradient } from '../-prefix-linear-gradient';
 import { webkitGradient } from '../-webkit-gradient';
 import { calculateGradientDirection, calculateRadius, parseColorStop, processColorStops } from '../gradient';
 import { FIFTY_PERCENT, HUNDRED_PERCENT, ZERO_LENGTH } from '../../length-percentage';
@@ -98,8 +99,33 @@ describe('functions', () => {
         });
     });
 
+    it('measures prefixed angles counter-clockwise from the positive x axis', () => {
+        const image = parse(
+            prefixLinearGradient,
+            '-webkit-linear-gradient(45deg, red, blue)'
+        ) as CSSLinearGradientImage;
+        strictEqual(image.angle, Math.PI / 4);
+    });
+
     describe('-prefix-radial-gradient', () => {
         const parsePrefix = (value: string) => parse(prefixRadialGradient, value) as CSSRadialGradientImage;
+
+        it('does not steal lengths from colour stops when position or shape is implicit', () => {
+            for (const prelude of ['', 'top right, ', 'circle closest-side, ', 'center, circle, ']) {
+                const image = parsePrefix(`-webkit-radial-gradient(${prelude}red 0%, blue 40%, green)`);
+                strictEqual(image.stops.length, 3);
+                strictEqual(image.stops[0]?.color, colorOf('red'));
+                strictEqual(image.stops[1]?.stop?.number, 40);
+            }
+        });
+
+        it('resolves reversed position keywords and a shape without an explicit centre', () => {
+            const corner = parsePrefix('-webkit-radial-gradient(top right, red, blue)');
+            deepStrictEqual(corner.position, [HUNDRED_PERCENT, ZERO_LENGTH]);
+            const shape = parsePrefix('-webkit-radial-gradient(circle closest-side, red, blue)');
+            strictEqual(shape.shape, CSSRadialShape.CIRCLE);
+            strictEqual(shape.size, CSSRadialExtent.CLOSEST_SIDE);
+        });
 
         it('center position', () => {
             const image = parsePrefix('-webkit-radial-gradient(center, #000, #fff)');
@@ -177,6 +203,16 @@ describe('functions', () => {
     });
 
     describe('-webkit-gradient', () => {
+        it('sorts percentage and numbered stops by offset without reordering ties', () => {
+            const image = parse(
+                webkitGradient,
+                '-webkit-gradient(linear, left top, right top, to(blue), color-stop(40%,red), color-stop(.4,green), from(white))'
+            ) as CSSLinearGradientImage;
+            deepStrictEqual(
+                image.stops.map(({ color }) => color),
+                ['white', 'red', 'green', 'blue'].map(colorOf)
+            );
+        });
         it('linear with from/to stops', () => {
             const image = parse(webkitGradient, '-webkit-gradient(linear, from(rgb(255,0,0)), to(rgb(0,0,255)))') as {
                 type: CSSImageType;

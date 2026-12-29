@@ -128,7 +128,8 @@ export const paintBoxShadow = async (
     paint: ElementPaint,
     shadow: BoxShadow[number],
     options: ShadowOptions,
-    budget: SurfaceBudget
+    budget: SurfaceBudget,
+    composited = false
 ): Promise<void> => {
     if (options.signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
     if (isTransparent(shadow.color)) return;
@@ -139,23 +140,35 @@ export const paintBoxShadow = async (
     )
         return;
     // getTransform includes capture scale, CSS transforms and their origins.
-    // Without it the CTM is unknown: approximate it with the capture transform
-    // and only ever move the mask relative to the real CTM (see below).
-    const knownTransform = typeof ctx.getTransform === 'function';
-    const matrix = knownTransform
-        ? ctx.getTransform()
-        : {
-              a: options.scale,
-              b: 0,
-              c: 0,
-              d: options.scale,
-              e: -options.x * options.scale,
-              f: -options.y * options.scale
-          };
+    const matrix = ctx.getTransform();
     const space = shadowSpace(matrix, ctx.canvas.width, ctx.canvas.height);
     // Singular transforms have zero painted area; never attempt to invert them.
     if (!space) return;
     const { viewport } = space;
+    // Linux WebKit can drop native shadows cast from outside a cropped
+    // surface. Keep their silhouettes in local coordinates, including the
+    // crop and knockout. A sharp silhouette needs no intermediate bitmap.
+    if (composited && !shadow.inset) {
+        if (shadow.blur.number > 0) {
+            if (!(await paintShadowSurface(ctx, paint, shadow, options, budget, space))) {
+                throw new FilterSurfaceError('Box shadow surface unavailable');
+            }
+        } else {
+            ctx.save();
+            try {
+                const border = calculateBorderBoxPath(paint.curves);
+                complement(ctx, viewport, border);
+                ctx.clip('evenodd');
+                const path = spreadShadowPath(border, spread);
+                createCanvasPath(ctx, transformPath(path, shadow.offsetX.number, shadow.offsetY.number, 0, 0));
+                ctx.fillStyle = asString(shadow.color);
+                ctx.fill();
+            } finally {
+                ctx.restore();
+            }
+        }
+        return;
+    }
     if (
         shadow.blur.number > 0 &&
         (shadow.inset || !space.uniform) &&
@@ -207,14 +220,10 @@ export const paintBoxShadow = async (
             ctx.clip('evenodd');
         }
         // Current paths retain their device coordinates across transform changes.
-        // setTransform with an approximate matrix would discard CSS transforms
-        // on the real CTM, so the legacy path translates relative to it instead.
-        if (knownTransform) ctx.setTransform(a, b, c, d, e - displacement, f);
-        else ctx.translate(-displacement / a, 0);
+        ctx.setTransform(a, b, c, d, e - displacement, f);
         if (shadow.inset) complement(ctx, sourceBounds, insetHole(paint, shadow));
         else createCanvasPath(ctx, spreadShadowPath(calculateBorderBoxPath(paint.curves), spread));
-        if (knownTransform) ctx.setTransform(a, b, c, d, e, f);
-        else ctx.translate(displacement / a, 0);
+        ctx.setTransform(a, b, c, d, e, f);
         const offsetX = displacement + a * shadow.offsetX.number + c * shadow.offsetY.number;
         const offsetY = b * shadow.offsetX.number + d * shadow.offsetY.number;
         // Snap only after mapping into output pixels. Keep fractional coverage

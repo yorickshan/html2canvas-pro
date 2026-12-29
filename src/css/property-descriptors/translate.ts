@@ -1,7 +1,6 @@
 import { IPropertyListDescriptor, PropertyDescriptorParsingType } from '../property-descriptor';
-import { at } from '../../core/util';
 import { CSSValue, nonWhiteSpace } from '../syntax/parser';
-import { LengthPercentage, parseOptionalCalcOrLength, ZERO_LENGTH } from '../types/length-percentage';
+import { parseOptionalCalcOrLength, LengthPercentage, ZERO_LENGTH } from '../types/length-percentage';
 import { Context } from '../../core/context';
 
 /**
@@ -18,17 +17,16 @@ export const translate: IPropertyListDescriptor<TranslateValue> = {
     prefix: false,
     type: PropertyDescriptorParsingType.LIST,
     parse: (_context: Context, tokens: CSSValue[]): TranslateValue => {
-        const values: LengthPercentage[] = [];
-        for (const token of tokens.filter(nonWhiteSpace)) {
-            const length = parseOptionalCalcOrLength(token);
-            if (!length) {
-                return null;
-            }
-            values.push(length);
+        // Leave the computed translation in layout if either axis cannot
+        // be evaluated. Replacing that axis with zero moves the entire box.
+        let x: LengthPercentage | undefined;
+        for (const token of tokens) {
+            if (!nonWhiteSpace(token)) continue;
+            const value = parseOptionalCalcOrLength(token);
+            if (!value) return null;
+            if (x) return [x, value];
+            x = value;
         }
-        if (values.length === 0) {
-            return null;
-        }
-        return [at(values, 0), values.length > 1 ? at(values, 1) : ZERO_LENGTH];
+        return x ? [x, ZERO_LENGTH] : null;
     }
 };

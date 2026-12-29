@@ -1,5 +1,1 @@
-export const FEATURES = {
-    SUPPORT_RANGE_BOUNDS: true,
-    SUPPORT_SVG_DRAWING: true,
-    SUPPORT_CORS_IMAGES: true
-};
+export const FEATURES: Partial<typeof import('../features').FEATURES> = {};

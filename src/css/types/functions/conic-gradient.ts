@@ -1,5 +1,5 @@
 import { CSSValue, isIdentToken } from '../../syntax/parser';
-import { CSSConicGradientImage, CSSImageType, UnprocessedGradientColorStop } from '../image';
+import { CSSConicGradientImage, CSSImageType, UnprocessedGradientColorStop } from '../image-types';
 import { appendColorStop, parseGradientArgs, parseGradientPosition } from './gradient';
 import { angle, isAngle } from '../angle';
 import { LengthPercentage } from '../length-percentage';

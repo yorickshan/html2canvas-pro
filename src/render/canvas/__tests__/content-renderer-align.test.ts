@@ -9,19 +9,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderFormElements } from '../content-renderer';
 import { TextRenderer } from '../text-renderer';
 import { InputElementContainer } from '../../../dom/replaced-elements/input-element-container';
-import { Context } from '../../../core/context';
-import { Html2CanvasConfig } from '../../../config';
+import { createRealContext } from '../../../core/__mocks__/render-context';
 import { Bounds } from '../../../css/layout/bounds';
 import { TEXT_ALIGN } from '../../../css/property-descriptors/text-align';
-
-const createRealContext = (): Context => {
-    const config = new Html2CanvasConfig({ window: window as unknown as Window });
-    return new Context(
-        { logging: false, imageTimeout: 15000, useCORS: false, allowTaint: false },
-        { left: 0, top: 0, width: 800, height: 600 } as never,
-        config
-    );
-};
 
 interface FillCall {
     text: string;

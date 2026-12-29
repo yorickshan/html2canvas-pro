@@ -24,8 +24,20 @@ Images must be readable under the browser's same-origin and CORS rules. For othe
 
 ## Browser compatibility
 
-CI exercises Chromium, Firefox and WebKit through Playwright. The WebKit job runs on macOS. Check the actual browser and device you deploy to, especially for SVG, fonts and canvas size limits.
+The minimum supported versions are Chrome 120, Edge 120, Firefox 125 and Safari 17.0. The build uses the `browserslist` field in `package.json` to target JavaScript syntax for these browsers. Text layout uses native `Intl.Segmenter`. The package bundles no polyfills. Older versions are outside the maintenance policy.
 
-The browser bundle uses modern JavaScript syntax and `Intl.Segmenter` for text layout. Check `typeof Intl.Segmenter === 'function'` before capture if you support older browsers. Provide a polyfill when it is missing.
+CI exercises Chromium, Firefox and WebKit through Playwright. The WebKit job runs on macOS. Those jobs cover the engines bundled with the pinned Playwright release. Verify your target browser and device separately, especially for mobile WebViews, native controls, SVG, fonts and canvas size limits.
+
+A supported browser can still lay out the source page differently. Compare a capture with the page in the same browser, at the same viewport and zoom. These examples describe tested builds.
+
+| Tested environment | Effect on captures |
+| --- | --- |
+| Chrome and Edge 120 | CSS `zoom` can change the units used for DOM rectangles. The renderer measures that behavior. The browser does not lay out `sideways-lr` and `sideways-rl` text as newer versions do. |
+| Firefox 125.0.3 | This build ignores CSS `zoom`. It also lacks the Canvas `imageSmoothingQuality` setting. Passing `'high'` keeps the renderer's bitmap resizer available for eligible images. |
+| Playwright WebKit 17.0 | The Canvas context lacks native filters. Eligible layers can use the SVG filter path. Check form controls at high scales and generated list markers in both text directions. |
+
+The renderer uses native image decoding, DOM ranges, Canvas transforms and rounded rectangles directly. It still checks layout and drawing behavior where supported engines differ. See [image smoothing](./features#image-smoothing-control) and [form controls](./features#form-controls).
+
+The Playwright WebKit results cover the test engine. Test Safari and iOS on the devices you ship to.
 
 For development, use Node.js 24.15 or newer within the 24.x line, jsdom 31 and the pnpm version pinned in `package.json`. A browser consumer does not need this test toolchain.

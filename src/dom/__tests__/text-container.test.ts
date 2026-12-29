@@ -5,6 +5,9 @@ import { TEXT_TRANSFORM } from '../../css/property-descriptors/text-transform';
 import { Html2CanvasConfig } from '../../config';
 import { Bounds } from '../../css/layout/bounds';
 import { CSSParsedDeclaration } from '../../css/index';
+import { mockRangeLayout } from '../../css/layout/__mocks__/range';
+
+mockRangeLayout();
 
 function createMockWindow(): Window {
     return {
@@ -50,6 +53,21 @@ function createMockCSSStyleDeclaration(): CSSStyleDeclaration {
 }
 
 describe('TextContainer', () => {
+    it.each([
+        ['disc', '•'],
+        ['circle', '◦'],
+        ['square', '■']
+    ])('masks %s before segmenting plain text', (kind, glyph) => {
+        const context = createMockContext();
+        const source = Object.assign(createMockCSSStyleDeclaration(), { webkitTextSecurity: kind });
+        const node = document.createTextNode('hidden');
+        const styles = new CSSParsedDeclaration(context, source);
+        const text = new TextContainer(context, node, styles);
+        expect(text.text).toBe(glyph!.repeat(6));
+        expect(text.textBounds.map((run) => run.text).join('')).toBe(text.text);
+        expect(node.data).toBe('hidden');
+    });
+
     it('constructs with text content', () => {
         const textNode = document.createTextNode('Hello World');
         const styles = new CSSParsedDeclaration(createMockContext(), createMockCSSStyleDeclaration());

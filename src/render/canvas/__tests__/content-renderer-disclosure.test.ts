@@ -3,13 +3,16 @@
  * `<summary>`) are triangles, not list numbers.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { renderListMarker } from '../content-renderer';
+import { type ListMarker, measureListMarkers, renderListMarker } from '../list-marker';
+import { FEATURES } from '../../../core/features';
 import { TextRenderer } from '../text-renderer';
 import { ElementPaint } from '../../stacking-context';
 import { ElementContainer } from '../../../dom/element-container';
-import { Context } from '../../../core/context';
-import { Html2CanvasConfig } from '../../../config';
+import { createRealContext } from '../../../core/__mocks__/render-context';
 import { Bounds } from '../../../css/layout/bounds';
+import { mockRangeLayout } from '../../../css/layout/__mocks__/range';
+
+mockRangeLayout();
 
 const LEFT = 100;
 const TOP = 50;
@@ -20,11 +23,14 @@ const DESCENT = 10;
 const SIZE = 33;
 const GAP = 8;
 
-const render = async (style: string, marker = '') => {
-    const context = new Context(
-        { logging: false, imageTimeout: 15000, useCORS: false, allowTaint: false },
-        new Bounds(0, 0, 800, 600),
-        new Html2CanvasConfig({ window })
+const render = async (style: string, marker = '', color?: string) => {
+    const context = createRealContext();
+    vi.spyOn(FEATURES, 'CSS_PAINT_MODEL', 'get').mockReturnValue('blink');
+    const computedStyle = window.getComputedStyle.bind(window);
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((target, pseudo) =>
+        pseudo === '::marker'
+            ? ({ content: marker || 'normal', color } as CSSStyleDeclaration)
+            : computedStyle(target, pseudo)
     );
     const points: [number, number][] = [];
     const fillText = vi.fn();
@@ -41,24 +47,22 @@ const render = async (style: string, marker = '') => {
     } as unknown as CanvasRenderingContext2D;
 
     const element = document.createElement('div');
-    element.style.cssText = `display: list-item; font-size: 50px; line-height: normal; ${style}`;
-    element.id = 'item';
-    const sheet = document.createElement('style');
-    sheet.textContent = `#item::marker { ${marker} }`;
-    document.body.append(sheet, element);
+    element.style.cssText = `display: list-item; font-size: 50px; line-height: ${ASCENT + DESCENT}px; ${style}`;
+    document.body.appendChild(element);
     const container = new ElementContainer(context, element);
     container.bounds = new Bounds(LEFT, TOP, WIDTH, 60);
     const paint = new ElementPaint(container, null);
     paint.listValue = '1. ';
-    await renderListMarker(
-        ctx,
-        context,
-        new TextRenderer({ ctx, options: { scale: 1 } }),
-        paint,
-        container,
-        container.styles
-    );
+    const text = new TextRenderer({ ctx, options: { scale: 1 } });
+    const markers = new WeakMap<ElementContainer, ListMarker>();
+    await measureListMarkers(ctx, context, text, [paint], markers, 1);
+    const layout = markers.get(container);
+    if (layout) renderListMarker(ctx, text, container.styles, layout);
 
+    if (color) {
+        expect(container.styles.color).toBe(0x0000ffff);
+        expect(ctx.fillStyle).toBe(color);
+    }
     if (marker) {
         expect(ctx.fill).not.toHaveBeenCalled();
         return fillText.mock.calls;
@@ -69,7 +73,10 @@ const render = async (style: string, marker = '') => {
 };
 
 describe('disclosure list markers', () => {
-    afterEach(() => document.body.replaceChildren());
+    afterEach(() => {
+        vi.restoreAllMocks();
+        document.body.replaceChildren();
+    });
 
     const bottom = TOP + ASCENT;
     const top = bottom - SIZE;
@@ -77,8 +84,8 @@ describe('disclosure list markers', () => {
     it('points a closed marker to the right, inside the content box', async () => {
         expect(await render('list-style: inside disclosure-closed; padding: 0 0 0 8px; border: 0')).toEqual([
             [LEFT + 8, top],
-            [LEFT + 8 + 28.38, top + SIZE / 2],
-            [LEFT + 8, bottom]
+            [LEFT + 8, bottom],
+            [LEFT + 8 + 28.38, top + SIZE / 2]
         ]);
     });
 
@@ -98,8 +105,8 @@ describe('disclosure list markers', () => {
     it('mirrors a closed marker in right-to-left text', async () => {
         expect(await render('list-style: inside disclosure-closed; direction: rtl')).toEqual([
             [LEFT + WIDTH, top],
-            [LEFT + WIDTH - 28.38, top + SIZE / 2],
-            [LEFT + WIDTH, bottom]
+            [LEFT + WIDTH, bottom],
+            [LEFT + WIDTH - 28.38, top + SIZE / 2]
         ]);
     });
 
@@ -108,12 +115,16 @@ describe('disclosure list markers', () => {
         expect(first).toEqual([LEFT, top + 10]);
     });
 
+    it.each(['', '"AZ"'])('uses the authored marker color independently of the item for %j', async (content) => {
+        await render('list-style: inside disclosure-open; color:blue', content, 'rgb(221,0,0)');
+    });
+
     it('draws no triangle when ::marker has empty content', async () => {
-        const calls = await render('list-style: inside disclosure-closed', 'content: ""');
+        const calls = await render('list-style: inside disclosure-closed', '""');
         expect(calls.filter(([text]) => text !== '')).toEqual([]);
     });
 
     it('draws the text of ::marker instead of the triangle', async () => {
-        expect(await render('list-style: inside disclosure-closed', 'content: "+ "')).toEqual([['+ ', LEFT, bottom]]);
+        expect(await render('list-style: inside disclosure-closed', '"+ "')).toEqual([['+ ', LEFT, bottom]]);
     });
 });

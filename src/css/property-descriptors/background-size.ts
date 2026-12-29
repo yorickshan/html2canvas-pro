@@ -13,18 +13,20 @@ export enum BACKGROUND_SIZE {
 export type BackgroundSizeInfo = LengthPercentage | StringValueToken;
 export type BackgroundSize = BackgroundSizeInfo[][];
 
+export const parseSizeLayers = (_context: Context, tokens: CSSValue[]): BackgroundSize => {
+    return parseFunctionArgs(tokens).map((values) =>
+        values
+            .map((value) => (isBackgroundSizeInfoToken(value) ? value : parseOptionalCalcOrLength(value)))
+            .filter((v): v is NonNullable<typeof v> => v !== null)
+    );
+};
+
 export const backgroundSize: IPropertyListDescriptor<BackgroundSize> = {
     name: 'background-size',
     initialValue: '0',
     prefix: false,
     type: PropertyDescriptorParsingType.LIST,
-    parse: (_context: Context, tokens: CSSValue[]): BackgroundSize => {
-        return parseFunctionArgs(tokens).map((values) =>
-            values
-                .map((value) => (isBackgroundSizeInfoToken(value) ? value : parseOptionalCalcOrLength(value)))
-                .filter((v): v is NonNullable<typeof v> => v !== null)
-        );
-    }
+    parse: parseSizeLayers
 };
 
 const isBackgroundSizeInfoToken = (value: CSSValue): value is BackgroundSizeInfo =>

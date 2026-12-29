@@ -7,10 +7,13 @@ export type BackgroundPosition = BackgroundImagePosition[];
 
 export type BackgroundImagePosition = LengthPercentageTuple;
 
+export const parsePositionLayers = (_context: Context, tokens: CSSValue[]): BackgroundPosition =>
+    parseFunctionArgs(tokens).map(parsePosition);
+
 export const backgroundPosition: IPropertyListDescriptor<BackgroundPosition> = {
     name: 'background-position',
     initialValue: '0% 0%',
     type: PropertyDescriptorParsingType.LIST,
     prefix: false,
-    parse: (_context: Context, tokens: CSSValue[]): BackgroundPosition => parseFunctionArgs(tokens).map(parsePosition)
+    parse: parsePositionLayers
 };

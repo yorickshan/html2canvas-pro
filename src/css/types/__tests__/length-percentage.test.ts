@@ -25,6 +25,23 @@ describe('parseCalcForLengthPercentage', () => {
         expect(result!.type).toBe(TokenType.NUMBER_TOKEN);
     });
 
+    it.each([
+        ['calc(-25% + 48px)', 23],
+        ['calc(-10px + 2 * 25%)', 40],
+        ['calc(32px / -2 + 50%)', 34],
+        ['calc((50% + 10px) / 2)', 30],
+        ['calc(1e-7 * 1e8px)', 10]
+    ] as const)('resolves signed values and groups in %s', (expression, expected) => {
+        const length = parseCalc(expression);
+        expect(length).not.toBeNull();
+        expect(getAbsoluteValue(length!, 100)).toBeCloseTo(expected);
+    });
+
+    it.each(['calc(foo + 12px)', 'calc(1px 2px)', 'calc(1px + 2px / 0)', 'calc(10px + [4])'])(
+        'rejects invalid arithmetic in %s',
+        (expression) => expect(parseCalc(expression)).toBeNull()
+    );
+
     it('extracts percentage coefficient', () => {
         const result = parseCalc('calc(50% + 10px)');
         expect(result).not.toBeNull();

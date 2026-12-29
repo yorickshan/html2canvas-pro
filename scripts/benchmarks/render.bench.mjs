@@ -1,7 +1,7 @@
 /**
  * End-to-end render benchmark: html2canvas-pro vs upstream html2canvas 1.4.1.
  *
- * Renders real fixtures in headless Chromium via Playwright, timing the full
+ * Renders real fixtures in Playwright (Chromium by default), timing the full
  * clone → parse → rasterise pipeline of both libraries inside the same page,
  * with runs interleaved to cancel ordering / thermal bias.
  *
@@ -12,12 +12,17 @@
  * Run with:
  *   corepack pnpm bench:render
  *   BENCH_BASELINE=/path/to/previous/html2canvas-pro.js corepack pnpm bench:render
+ *   BENCH_LAYERS=1 BENCH_FORMS=1 BENCH_DOM=1 BENCH_BITMAP=1 BENCH_PIXELS=1 BENCH_BASELINE=/path/to/before.js corepack pnpm bench:render
+ *   BENCH_BROWSER=firefox BENCH_BITMAP=1 BENCH_BASELINE=/path/to/before.js corepack pnpm bench:render
+ *   BENCH_GRADIENTS=1 BENCH_PIXELS=1 BENCH_BASELINE=/path/to/before.js corepack pnpm bench:render
  */
 
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright';
+import { chromium, firefox, webkit } from 'playwright';
+import { PNG } from 'pngjs';
+import { evaluateWithTimeout } from './evaluate.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const PRO_UMD = path.join(ROOT, 'dist', 'html2canvas-pro.js');
@@ -26,9 +31,13 @@ const COMPARISON_UMD = BASELINE
     ? path.resolve(BASELINE)
     : path.join(ROOT, 'node_modules/html2canvas/dist/html2canvas.min.js');
 const comparison = BASELINE ? 'local baseline' : 'html2canvas 1.4.1';
+const engines = { chromium, firefox, webkit };
+const engine = process.env.BENCH_BROWSER ?? 'chromium';
+if (!Object.hasOwn(engines, engine)) throw new Error(`Unknown benchmark browser: ${engine}`);
+const checkPixels = process.env.BENCH_PIXELS === '1';
+if (checkPixels && !BASELINE) throw new Error('BENCH_PIXELS requires a local BENCH_BASELINE');
 const RUNS = 10;
 const WARMUP = 2;
-const RUN_TIMEOUT_MS = 60000;
 
 const SIMPLE_FIXTURE = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
     body { font-family: Arial, sans-serif; margin: 24px; color: #333; }
@@ -121,6 +130,166 @@ const MODERN_FIXTURE = `<!DOCTYPE html><style>
            background: conic-gradient(oklch(65% 0.18 250) 70%, oklch(98% 0 0) 70%); }
 </style><body>${Array.from({ length: 24 }, (_, i) => `<article><span></span>Region ${i + 1}</article>`).join('')}</body>`;
 
+// Hold tile count and output size constant. The distinct case exercises
+// cache misses using one different computed value per tile.
+const gradientGrid = (image) => {
+    const cells =
+        typeof image === 'string'
+            ? '<i></i>'.repeat(792)
+            : Array.from({ length: 792 }, (_, i) => `<i style="background-image:${image(i)}"></i>`).join('');
+    return `<!doctype html><style>
+        body{margin:0}main{display:grid;grid-template-columns:repeat(36,20px);width:720px}
+        i{height:20px;background-image:${typeof image === 'string' ? image : 'none'}}
+    </style><main>${cells}</main>`;
+};
+
+// Exercise both the composited and direct paths without a large output
+// bitmap dominating layout and ancestor traversal. Each group has siblings.
+const nestedLayers = (kind, depth) => {
+    const effects = [
+        'opacity:.997',
+        'filter:brightness(1)',
+        'transform:translate(0,0)',
+        'mask:linear-gradient(black,black)'
+    ];
+    const leaf = kind === 'list' ? 'display:list-item;list-style:none' : kind === 'clip' ? 'clip-path:inset(1px)' : '';
+    let tree = `<div style="background:#123;width:32px;height:20px;${leaf}"></div>`;
+    for (let i = 0; i < depth; i++) {
+        const style = kind === 'flat' ? '' : effects[i % effects.length];
+        tree = `<div style="${style}">${tree}${'<span></span>'.repeat(4)}</div>`;
+    }
+    return `<!doctype html><style>*{margin:0}main{width:48px;height:36px}div{width:40px;height:32px}</style><main>${tree}</main>`;
+};
+
+const nestedClips = (depth) => `<!doctype html><style>
+    *{margin:0}main{width:100px;height:60px}div{width:80px;height:48px;overflow:hidden;background:rgba(120,0,0,.05)}
+</style><main>${'<div>'.repeat(depth - 1)}<div style="background:red"></div>${'</div>'.repeat(depth - 1)}</main>`;
+
+// Fields share a few line boxes. Constrain the single-line controls enough
+// that guessing the baseline from the content height can clip their ink.
+const slottedCards = `<!doctype html><style>
+    body {margin:0}
+    main {display:grid;grid-template-columns:repeat(8,120px);width:960px;font:16px/24px Arial}
+    x-item {display:block;padding:4px;border-bottom:1px solid navy}
+    b {display:block;background:#235;color:white}
+</style><main>${Array.from({ length: 96 }, (_, i) => `<x-item><b>Team ${i}</b><span>Project <em>${i + 1}</em></span></x-item>`).join('')}</main>
+<script>
+    for(const item of document.querySelectorAll('x-item')){
+        item.attachShadow({mode:'open'}).innerHTML='<slot></slot>';
+    }
+</script>`;
+
+const hiddenPanels = `<!doctype html><style>
+    body{margin:0}
+    main{display:grid;grid-template-columns:repeat(10,90px);width:900px}
+    div{height:6px;background:#1549ad}
+    div:nth-child(2n){display:none}
+    div:nth-child(5n+1){opacity:0}
+</style><main>${'<div></div>'.repeat(2400)}</main>`;
+
+const generatedLabels = `<!doctype html><style>
+    *{margin:0}main{display:grid;width:800px;grid-template-columns:repeat(10,80px)}
+    div{font:14px/20px Arial,sans-serif;color:#234}
+    div::before{content:attr(data-label);display:inline-block;padding:2px 4px;background:#cde}
+</style><main>${Array.from({ length: 300 }, (_, i) => `<div data-label="Item ${i}"></div>`).join('')}</main>`;
+
+const formFields = (rows) => `<!doctype html><style>
+    *{margin:0}main{display:grid;grid-template-columns:repeat(4,180px);width:720px}
+    input,textarea{box-sizing:border-box;width:180px;padding:8px;border:1px solid #aaa;
+        font:16px/20px Arial,sans-serif;color:black;background:white;resize:none}
+    textarea{height:60px}
+</style><main>${Array.from(
+    { length: rows },
+    (_, i) =>
+        [25, 28, 31].map((height) => `<input style="height:${height}px" value="Field ${i}">`).join('') +
+        `<textarea>Row ${i}\nSecond line</textarea>`
+).join('')}</main>`;
+
+// Wrapping a long value used to measure and draw the entire editor, even
+// when the viewport could only display five lines.
+const longEditor = `<!doctype html><style>
+    *{margin:0}textarea{display:block;resize:none;overflow:hidden;border:0;padding:0;
+        width:140px;height:120px;font:14px/24px Arial;letter-spacing:5px;background:white;color:black}
+</style><textarea>${'AVAVAVAVAV TeTeTeTeTeT YaYaYaYaYa\n'.repeat(350)}</textarea>`;
+
+// Track shared and distinct layout costs separately, including scroll
+// windows in editors whose contents extend well below the last visible row.
+const fieldGrid = (fields) => `<!doctype html><style>
+    *{margin:0}main{display:grid;width:560px;grid-template-columns:repeat(4,140px)}
+    textarea{display:block;resize:none;overflow:hidden;border:0;padding:0;
+        width:140px;height:96px;font:14px/24px Arial;background:white;color:black}
+    .editor{grid-column:span 2;width:280px}
+</style><main>${fields.join('')}</main>`;
+const mixedText = '第1章CSS颜色与渲染，ThisIsALongWord无缝切换中英。';
+const languageGrid = (unique) =>
+    fieldGrid(
+        Array.from({ length: 25 }, (_, row) => {
+            const suffix = unique ? ` ${row}` : '';
+            return (
+                `<textarea>${mixedText}${suffix}</textarea>` +
+                `<textarea>สวัสดีประเทศไทยภาษาไทยทดสอบในกระดาน${suffix}</textarea>` +
+                `<textarea dir="rtl" style="letter-spacing:1px">السَّلَامُ عَلَيْكُمْ 12345 abc مثال عربي آخر${suffix}</textarea>` +
+                `<textarea>1\tfoo\tbar\n2\tstuff\twith words and control.${suffix}</textarea>`
+            );
+        })
+    );
+const multilingualFields = languageGrid(false);
+const editors =
+    fieldGrid(Array.from({ length: 18 }, (_, i) => `<textarea class="editor">${mixedText.repeat(12)}${i}</textarea>`)) +
+    `<script>document.querySelectorAll('textarea').forEach((field,i) => field.scrollTop = i * 24)</script>`;
+
+// A large backing store behind a smaller CSS box exercises bitmap copying
+// separately from the cost of allocating a full-resolution output.
+const bitmap = `<!doctype html><style>
+    *{margin:0}canvas{display:block;width:800px;height:450px}
+</style><canvas width="3840" height="2160"></canvas>
+<main style="width:300px;height:180px;background:#369"></main><script>
+    const ctx = document.querySelector('canvas').getContext('2d');
+    ctx.fillStyle = 'rgba(25,85,135,.45)';
+    ctx.fillRect(0, 0, 3840, 2160);
+    for (let i = 0; i < 150; i++) {
+        ctx.fillStyle = 'rgba(' + (i * 12 % 256) + ',90,140,' + (i % 17 / 17) + ')';
+        ctx.fillRect((i % 15) * 256, Math.floor(i / 15) * 216, 255, 215);
+    }
+</script>`;
+
+// Repeated photos and icons exercise reuse at the same painted size.
+// All inputs are generated before timing and require no network access.
+const thumbnails = (w, h, width, height, columns, rows) => `<!doctype html><style>
+    *{margin:0}main{display:flex;flex-wrap:wrap;width:${width * columns}px}
+</style><main></main><script>
+    const c = document.createElement('canvas');
+    c.width = ${w};
+    c.height = ${h};
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#369';
+    for (let x = 0; x < c.width; x += 3) ctx.fillRect(x, 0, 2, c.height);
+    const src = c.toDataURL();
+    c.width = 0;
+    const main = document.querySelector('main');
+    for (let i = 0; i < ${columns * rows}; i++) {
+        const img = new Image(${width}, ${height});
+        img.src = src;
+        main.appendChild(img);
+    }
+</script>`;
+
+// Use the same non-compressible sprite and CSS in all three engines.
+// Generate the image outside the timed capture, including warmup runs.
+const inlineTiles = () => {
+    const tile = new PNG({ width: 192, height: 192 });
+    let state = 138927;
+    for (let i = 0; i < tile.data.length; i++) {
+        state = (Math.imul(state, 1664525) + 1013904223) | 0;
+        tile.data[i] = i % 4 === 3 ? 255 : state >>> 24;
+    }
+    const url = PNG.sync.write(tile).toString('base64');
+    return `<!doctype html><style>
+        *{margin:0}main{width:1200px;display:grid;grid-template-columns:repeat(30,40px)}
+        i{width:40px;height:30px;background:url("data:image/png;base64,${url}") 0 0/20px 15px repeat}
+    </style><main>${'<i></i>'.repeat(120)}</main>`;
+};
+
 // Both bundles expose the global `html2canvas`, so the pro build is loaded first
 // and aliased before the upstream build overwrites the global.
 const installBench = () => {
@@ -129,25 +298,15 @@ const installBench = () => {
         const start = performance.now();
         try {
             const canvas = await window[globalName](document.querySelector(selector), { logging: false, scale: 1 });
-            return { ms: performance.now() - start, width: canvas.width, height: canvas.height };
+            const result = { ms: performance.now() - start, width: canvas.width, height: canvas.height };
+            // Each invocation owns its output. Release the backing bitmap
+            // after timing, before the next measured capture allocates one.
+            canvas.width = canvas.height = 0;
+            return result;
         } catch (err) {
             return { error: String(err && err.message ? err.message : err) };
         }
     };
-};
-
-const timedRun = async (page, globalName, selector) => {
-    let timer;
-    try {
-        return await Promise.race([
-            page.evaluate(([name, selector]) => window.__run(name, selector), [globalName, selector]),
-            new Promise((_, reject) => {
-                timer = setTimeout(() => reject(new Error(`${globalName} timed out`)), RUN_TIMEOUT_MS);
-            })
-        ]);
-    } finally {
-        clearTimeout(timer);
-    }
 };
 
 const stats = (values) => {
@@ -164,6 +323,41 @@ const stats = (values) => {
 
 const fmt = (ms) => (ms == null ? '   n/a    ' : `${ms.toFixed(1)} ms`.padStart(9));
 
+// Keep pixel readback out of every timed run. Compare in strips so a
+// long page needs no additional full-size pair of RGBA arrays.
+const comparePixels = async (selector) => {
+    const element = document.querySelector(selector);
+    const options = { logging: false, scale: 1 };
+    const a = await window.html2canvas(element, options);
+    let b;
+    try {
+        b = await window.html2canvasPro(element, options);
+        const { width, height } = a;
+        if (width !== b.width || height !== b.height) throw new Error('Cannot compare different canvas sizes');
+        let changed = 0,
+            beforeInk = 0,
+            afterInk = 0;
+        for (let y = 0; y < height; y += 256) {
+            const strip = (canvas) =>
+                new Uint32Array(
+                    canvas.getContext('2d').getImageData(0, y, width, Math.min(256, height - y)).data.buffer
+                );
+            const before = strip(a);
+            const after = strip(b);
+            for (let i = 0; i < before.length; i++) {
+                if (before[i] !== after[i]) changed++;
+                if (before[i] && before[i] !== 0xffffffff) beforeInk++;
+                if (after[i] && after[i] !== 0xffffffff) afterInk++;
+            }
+        }
+        if (!beforeInk || !afterInk) throw new Error('Blank benchmark output');
+        return { changed, beforeInk, afterInk };
+    } finally {
+        a.width = a.height = 0;
+        if (b) b.width = b.height = 0;
+    }
+};
+
 const benchFixture = async (page, label, fixture, check, count, selector = 'body') => {
     const pageErrors = [];
     const recordError = (err) => pageErrors.push(String(err));
@@ -176,7 +370,8 @@ const benchFixture = async (page, label, fixture, check, count, selector = 'body
     await page.addScriptTag({ path: PRO_UMD });
     await page.evaluate(installBench);
     await page.addScriptTag({ path: COMPARISON_UMD });
-    const run = (name) => timedRun(page, name, selector);
+    const run = (name) =>
+        evaluateWithTimeout(page, name, ([name, selector]) => window.__run(name, selector), [name, selector]);
     for (let i = 0; i < WARMUP; i++) {
         await run('html2canvasPro');
         await run('html2canvas');
@@ -230,6 +425,15 @@ const benchFixture = async (page, label, fixture, check, count, selector = 'body
         console.log(`  ⚠ ${comparison} failed on ${upstreamFailures}/${RUNS} measured runs: ${firstUpstreamError}`);
         if (BASELINE) process.exitCode = 1;
     }
+    if (checkPixels) {
+        const { changed, beforeInk, afterInk } = await evaluateWithTimeout(
+            page,
+            `${label} pixels`,
+            comparePixels,
+            selector
+        );
+        console.log(`  untimed pixels: ${changed} changed, non-white pixels ${beforeInk} → ${afterInk}`);
+    }
     if (pageErrors.length > 0) {
         console.log(`  ⚠ page errors: ${pageErrors.slice(0, 3).join(' | ')}`);
         if (BASELINE) process.exitCode = 1;
@@ -241,17 +445,78 @@ const pkg = JSON.parse(await readFile(path.join(ROOT, 'package.json'), 'utf8'));
 
 console.log(`\nRender benchmark — html2canvas-pro ${pkg.version} vs ${comparison}`);
 if (BASELINE) console.log(`Baseline: ${COMPARISON_UMD}`);
-console.log('Chromium (Playwright, headless), scale: 1 pinned for both, runs interleaved\n');
+console.log('Playwright (headless), scale: 1 pinned for both, runs interleaved\n');
 
-const browser = await chromium.launch();
+const browser = await engines[engine].launch();
 try {
     const page = await browser.newPage();
-    console.log(`Chromium ${browser.version()}`);
+    console.log(`${engine} ${browser.version()}`);
     await benchFixture(page, 'simple document (40 cards and banner)', SIMPLE_FIXTURE, '.card', 40);
     await benchFixture(page, 'large document (300 cards)', LARGE_FIXTURE, '.card', 300);
     await benchFixture(page, 'one card in a 300-card document', LARGE_FIXTURE, '.card', 300, '.card');
     await benchFixture(page, 'icon-heavy document (700 SVG icons)', ICONS_FIXTURE, 'svg', 700);
     await benchFixture(page, 'modern CSS (24 cards, OKLCH and conic gradients)', MODERN_FIXTURE, 'article', 24);
+    if (process.env.BENCH_GRADIENTS === '1') {
+        const stops = Array.from({ length: 32 }, (_, i) => `hsl(${i * 11} 75% 51% / .9)`).join(',');
+        const hinted = 'repeating-radial-gradient(circle 15px in oklch, #f40, 55%, #752)';
+        const distinct = (i) => `linear-gradient(140deg,rgb(${i % 256},${Math.floor(i / 256)},88),white)`;
+        await benchFixture(
+            page,
+            '792 linear gradients (32 stops)',
+            gradientGrid(`linear-gradient(65deg,${stops})`),
+            'i',
+            792,
+            'main'
+        );
+        await benchFixture(page, '792 radial gradients (OKLCH hint)', gradientGrid(hinted), 'i', 792, 'main');
+        await benchFixture(page, '792 distinct gradients', gradientGrid(distinct), 'i', 792, 'main');
+    }
+    if (process.env.BENCH_LAYERS === '1') {
+        for (const kind of ['mixed', 'clip', 'list', 'flat']) {
+            await benchFixture(page, `120 nested groups (${kind})`, nestedLayers(kind, 120), 'div', 121, 'main');
+        }
+        await benchFixture(page, '400 painted overflow clips', nestedClips(400), 'div', 400, 'main');
+    }
+    if (process.env.BENCH_DOM === '1') {
+        await benchFixture(page, '96 open shadow hosts (one slot each)', slottedCards, 'x-item', 96, 'main');
+        await benchFixture(page, '2400 panels (960 visible)', hiddenPanels, 'div', 2400, 'main');
+        await benchFixture(page, '300 generated labels with shared styles', generatedLabels, 'div', 300, 'main');
+    }
+    if (process.env.BENCH_FORMS === '1') {
+        await benchFixture(
+            page,
+            '200 form fields (150 inputs, 50 textareas)',
+            formFields(50),
+            'input,textarea',
+            200,
+            'main'
+        );
+        await benchFixture(page, 'long editor (350 paragraphs)', longEditor, 'textarea', 1, 'textarea');
+        await benchFixture(page, '100 multilingual textareas', multilingualFields, 'textarea', 100, 'main');
+        await benchFixture(page, '100 distinct multilingual textareas', languageGrid(true), 'textarea', 100, 'main');
+        await benchFixture(page, '18 scrolled multilingual editors', editors, 'textarea', 18, 'main');
+    }
+    if (process.env.BENCH_BITMAP === '1') {
+        await benchFixture(page, '120 inline sprite backgrounds (192x192 source)', inlineTiles(), 'i', 120, 'main');
+        await benchFixture(page, '4K canvas (3840x2160 backing store)', bitmap, 'canvas', 1, 'canvas');
+        await benchFixture(page, 'panel next to a 4K canvas', bitmap, 'canvas', 1, 'main');
+        await benchFixture(
+            page,
+            '64 thumbnails (1920x1080 source)',
+            thumbnails(1920, 1080, 96, 54, 8, 8),
+            'img',
+            64,
+            'main'
+        );
+        await benchFixture(
+            page,
+            '400 small icons (17x15 source)',
+            thumbnails(17, 15, 41, 30, 20, 20),
+            'img',
+            400,
+            'main'
+        );
+    }
 } finally {
     await browser.close();
 }

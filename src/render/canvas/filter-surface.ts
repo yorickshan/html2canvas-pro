@@ -1,12 +1,12 @@
+import { releaseSurface } from './surface-budget';
+import { LRUMap } from '../../core/lru-map';
 import { throwIfAborted } from '../../core/abort-helper';
 import { FilterReference, FilterReferences, parseFilterReference } from '../../dom/filter-reference';
 
 // Only errors in the optional surface path are eligible for legacy fallback.
 export class FilterSurfaceError extends Error {}
 
-export const releaseSurface = (canvas: HTMLCanvasElement): void => {
-    canvas.width = canvas.height = 0;
-};
+export { releaseSurface };
 
 /**
  * A parsed CSS filter chain. Functions keep their declaration order — CSS
@@ -29,40 +29,34 @@ export interface ParsedFilter {
     functions: FilterFunction[];
 }
 
-const UNITLESS_NAMES: readonly UnitlessFilterName[] = [
-    'brightness',
-    'contrast',
-    'grayscale',
-    'hue-rotate',
-    'invert',
-    'opacity',
-    'saturate',
-    'sepia'
-];
+const IDENTITY_VALUES: Record<UnitlessFilterName, number> = {
+    brightness: 1,
+    contrast: 1,
+    grayscale: 0,
+    'hue-rotate': 0,
+    invert: 0,
+    opacity: 1,
+    saturate: 1,
+    sepia: 0
+};
 
-// Distinct filter strings are few, but parsing runs for every node of a
-// canComposite() subtree walk, so identical values are memoised with a small
-// LRU bound. Returned objects are treated as read-only by all callers.
-const PARSED_FILTER_CACHE_MAX = 256;
-const parsedFilterCache = new Map<string, ParsedFilter | null>();
+const isIdentityOperation = (fn: FilterFunction): boolean =>
+    fn.kind === 'blur' ? fn.value === 0 : fn.kind === 'unitless' && fn.value === IDENTITY_VALUES[fn.name];
 
+// Keep the parsed chain intact: even a neutral filter creates a stacking
+// context. Only skip the pixel pass after the group has been painted.
+export const isIdentityFilter = (filter: ParsedFilter): boolean => filter.functions.every(isIdentityOperation);
+
+// Computed filter strings repeat across elements. Bound their lifetime and
+// cache negative parse results as well. Callers never mutate a parsed chain.
+const parsedFilterCache = /* @__PURE__ */ new LRUMap<string, ParsedFilter | null>(256);
 const EMPTY_FILTER: ParsedFilter = { functions: [] };
 
 export function parseFilterChain(value: string | null): ParsedFilter | null {
     if (!value || value === 'none') return EMPTY_FILTER;
-
     const cached = parsedFilterCache.get(value);
-    if (cached !== undefined) {
-        parsedFilterCache.delete(value);
-        parsedFilterCache.set(value, cached);
-        return cached;
-    }
-
+    if (cached !== undefined) return cached;
     const parsed = computeFilterChain(value);
-    if (parsedFilterCache.size >= PARSED_FILTER_CACHE_MAX) {
-        const oldest = parsedFilterCache.keys().next().value;
-        if (oldest !== undefined) parsedFilterCache.delete(oldest);
-    }
     parsedFilterCache.set(value, parsed);
     return parsed;
 }
@@ -117,7 +111,7 @@ const parseFilterFunction = (name: string, body: string): FilterFunction | null 
     if (name === 'drop-shadow') {
         return parseDropShadowBody(body);
     }
-    if ((UNITLESS_NAMES as readonly string[]).indexOf(name) !== -1) {
+    if (Object.prototype.hasOwnProperty.call(IDENTITY_VALUES, name)) {
         const unitless = name as UnitlessFilterName;
         if (unitless === 'hue-rotate') {
             const degrees = parseAngleDegrees(body);
@@ -213,16 +207,17 @@ export const nativeFilterString = (filter: ParsedFilter, scale: number): string 
  */
 export function filterOutset(filter: ParsedFilter, references?: FilterReferences): number {
     let blurSum = 0;
-    let maxShadowOffset = 0;
+    let shadowOffset = 0;
     let referenceOutset = 0;
     for (const fn of filter.functions) {
         if (fn.kind === 'blur') blurSum += fn.value;
         else if (fn.kind === 'drop-shadow') {
             blurSum += fn.blur;
-            maxShadowOffset = Math.max(maxShadowOffset, Math.abs(fn.x), Math.abs(fn.y));
+            // Each shadow sees the output of all preceding filter functions.
+            shadowOffset += Math.max(Math.abs(fn.x), Math.abs(fn.y));
         } else if (fn.kind === 'url') referenceOutset += references?.get(fn.ref)?.outset ?? 0;
     }
-    return Math.ceil(3 * blurSum + maxShadowOffset + referenceOutset);
+    return Math.ceil(3 * blurSum + shadowOffset + referenceOutset);
 }
 
 function canvasLike(source: HTMLCanvasElement): HTMLCanvasElement {
@@ -232,31 +227,117 @@ function canvasLike(source: HTMLCanvasElement): HTMLCanvasElement {
     return canvas;
 }
 
-const decodeSurface = (image: HTMLImageElement, signal?: AbortSignal): Promise<void> =>
+const READBACK_PIXELS = 65536;
+
+// Most surfaces have ink at the centre. Check sparse surfaces in strips
+// (at most 256 KiB per read) before deciding a draw produced no pixels.
+function isTransparentSurface(canvas: HTMLCanvasElement): boolean | undefined {
+    try {
+        const context = canvas.getContext('2d');
+        const { width, height } = canvas;
+        if (!context || !width || !height) return undefined;
+        if (context.getImageData(width >> 1, height >> 1, 1, 1).data[3]) return false;
+        const rows = Math.max(1, Math.floor(READBACK_PIXELS / width));
+        for (let y = 0; y < height; y += rows) {
+            const { data } = context.getImageData(0, y, width, Math.min(rows, height - y));
+            for (let i = 3; i < data.length; i += 4) if (data[i]) return false;
+        }
+        return true;
+    } catch {
+        // Readback is optional. A policy that prevents it must not reject a draw.
+        return undefined;
+    }
+}
+
+const BITMAP_RETRY_DELAYS = [8, 16, 32];
+
+const drawDecodedSurface = (
+    image: HTMLImageElement,
+    source: HTMLCanvasElement,
+    opacity: number,
+    signal: AbortSignal | undefined,
+    standard: boolean
+): Promise<HTMLCanvasElement> =>
     new Promise((resolve, reject) => {
         let settled = false;
+        let output: HTMLCanvasElement | undefined;
+        let emptySource: boolean | undefined;
         let drawTimer: ReturnType<typeof setTimeout> | undefined;
         const finish = (error?: Error) => {
+            if (settled) return;
             settled = true;
             clearTimeout(timer);
             clearTimeout(drawTimer);
             signal?.removeEventListener('abort', abort);
-            if (error) reject(error);
-            else resolve();
+            if (output && !error) resolve(output);
+            else {
+                if (output) releaseSurface(output);
+                reject(error);
+            }
         };
         const abort = () => finish(new DOMException('The operation was aborted.', 'AbortError'));
         const timer = setTimeout(() => finish(new FilterSurfaceError('Filter surface image decode timed out')), 10000);
         signal?.addEventListener('abort', abort, { once: true });
         if (signal?.aborted) return abort();
 
+        const draw = (attempt?: number) => {
+            if (settled) return;
+            try {
+                if (!output) output = drawWithOpacity(source, opacity, signal, image);
+                else {
+                    const context = output.getContext('2d');
+                    if (!context) return finish(new FilterSurfaceError('Filter surface canvas is unavailable'));
+                    context.clearRect(0, 0, output.width, output.height);
+                    context.drawImage(image, 0, 0);
+                }
+                // A valid filter can also produce transparent pixels. Limit
+                // retries and keep the actual filtered result in that case.
+                // The input stays unchanged across draws. Read it only on
+                // the first blank output and only retry for confirmed ink.
+                if (
+                    attempt !== undefined &&
+                    attempt < BITMAP_RETRY_DELAYS.length &&
+                    isTransparentSurface(output) &&
+                    (attempt > 0 || (emptySource ?? isTransparentSurface(source)) === false) &&
+                    !settled
+                ) {
+                    drawTimer = setTimeout(() => draw(attempt + 1), BITMAP_RETRY_DELAYS[attempt]);
+                } else finish();
+            } catch {
+                finish(new FilterSurfaceError('Filter surface image cannot be drawn'));
+            }
+        };
         const decoded = () => {
             if (settled) return;
-            // In WKWebView without native Canvas filters, decode() completes
-            // for the outer SVG before its embedded PNG is drawable. A single
-            // microtask or a zero-delay timer can still yield a blank image.
             const prototype = image.ownerDocument.defaultView?.CanvasRenderingContext2D?.prototype;
-            if (prototype && !('filter' in prototype)) drawTimer = setTimeout(finish, 4);
-            else finish();
+            if (!opacity || !prototype || 'filter' in prototype) return draw();
+
+            // WebKit can decode the outer SVG before the PNG is drawable.
+            // Try small standard filters immediately. Ink proves the PNG
+            // loaded, and a fully transparent source stays transparent.
+            // Referenced filters (e.g. feFlood) need not have this property.
+            if (
+                standard &&
+                source.width * source.height <= READBACK_PIXELS &&
+                image.complete &&
+                image.naturalWidth === source.width &&
+                image.naturalHeight === source.height
+            ) {
+                try {
+                    output = drawWithOpacity(source, opacity, signal, image);
+                    const empty = isTransparentSurface(output);
+                    if (empty === false) return finish();
+                    if (empty && !settled) {
+                        emptySource = isTransparentSurface(source);
+                        if (emptySource) return finish();
+                    }
+                } catch {
+                    // An early draw can fail while the embedded image loads.
+                }
+            }
+            // Preserve the full delayed path on a miss, including restricted
+            // readback. draw() clears the same output before the next attempt.
+            if (!settled) drawTimer = setTimeout(() => draw(0), 4);
         };
         const failed = () => finish(new FilterSurfaceError('Filter surface image decode failed'));
         try {
@@ -309,68 +390,72 @@ export function supportsNativeFilters(owner: Document = document): boolean {
     return supported;
 }
 
-function tryNativeFilterSurface(
+// Full sRGB inversion is exact on unpremultiplied bytes. On hosts without
+// native filters this avoids colour drift from the PNG/SVG round trip.
+// Limit the extra ImageData allocation to one readback strip.
+function canInvertPixels(source: HTMLCanvasElement, filter: ParsedFilter, opacity: number): boolean {
+    const fn = filter.functions[0];
+    return (
+        opacity === 1 &&
+        filter.functions.length === 1 &&
+        fn?.kind === 'unitless' &&
+        fn.name === 'invert' &&
+        fn.value >= 1 &&
+        source.width * source.height <= READBACK_PIXELS
+    );
+}
+
+function tryCanvasFilterSurface(
     source: HTMLCanvasElement,
     filter: ParsedFilter,
     opacity: number,
     scale: number,
+    native: boolean,
     signal?: AbortSignal
 ): HTMLCanvasElement | null {
     let filtered: HTMLCanvasElement | undefined;
-    let output: HTMLCanvasElement | undefined;
-    let complete = false;
     try {
         throwIfAborted(signal);
         filtered = canvasLike(source);
         const context = filtered.getContext('2d');
-        if (!context || !('filter' in context)) return null;
-        context.filter = nativeFilterString(filter, scale);
-        if (context.filter === 'none' || context.filter === '') return null;
-        // Canvas applies globalAlpha before filtering. Filter the complete layer
-        // at alpha 1, then composite opacity separately, including its shadow.
-        context.drawImage(source, 0, 0);
+        if (!context) return null;
+        if (native) {
+            if (!('filter' in context)) return null;
+            context.filter = nativeFilterString(filter, scale);
+            if (context.filter === 'none' || context.filter === '') return null;
+            // Canvas applies globalAlpha before filtering. Filter the complete layer
+            // at alpha 1, then composite opacity separately, including its shadow.
+            context.drawImage(source, 0, 0);
+        } else {
+            const pixels = source.getContext('2d')?.getImageData(0, 0, source.width, source.height);
+            if (!pixels) return null;
+            const { data } = pixels;
+            for (let i = 0; i < data.length; i += 4) {
+                data[i] = 255 - data[i]!;
+                data[i + 1] = 255 - data[i + 1]!;
+                data[i + 2] = 255 - data[i + 2]!;
+            }
+            context.putImageData(pixels, 0, 0);
+        }
         throwIfAborted(signal);
-        output = canvasLike(source);
-        const composite = output.getContext('2d');
-        if (!composite) return null;
-        composite.globalAlpha = opacity;
-        composite.drawImage(filtered, 0, 0);
-        throwIfAborted(signal);
-        complete = true;
-        return output;
+        if (opacity === 1) {
+            // The caller may still draw a mask onto this canvas. Transfer
+            // ownership of the first pass with no lingering filter state.
+            if (native) context.filter = 'none';
+            const result = filtered;
+            filtered = undefined;
+            return result;
+        }
+        return drawWithOpacity(filtered, opacity, signal);
     } catch {
-        // A native allocation/draw failure may still succeed through SVG, but
-        // cancellation must never silently degrade to a successful fallback.
+        // A canvas failure may still succeed through SVG, but cancellation
+        // must never silently degrade to a successful fallback.
         throwIfAborted(signal);
         return null;
     } finally {
         if (filtered) releaseSurface(filtered);
-        if (output && !complete) releaseSurface(output);
     }
 }
-
-/**
- * The SVG fallback predates the ordered-chain parser and only expresses the
- * blur + single drop-shadow subset (at most one of each, blur before the
- * shadow). Chains outside that subset reject with FilterSurfaceError so the
- * caller keeps its legacy renderer instead of rendering a wrong filter.
- */
-const isSvgExpressible = (filter: ParsedFilter): boolean => {
-    let blurs = 0;
-    let shadows = 0;
-    for (const fn of filter.functions) {
-        if (fn.kind === 'blur') blurs++;
-        else if (fn.kind === 'drop-shadow') shadows++;
-        else return false;
-    }
-    if (blurs > 1 || shadows > 1) return false;
-    if (blurs > 0 && shadows > 0) {
-        const blurIndex = filter.functions.findIndex((fn) => fn.kind === 'blur');
-        const shadowIndex = filter.functions.findIndex((fn) => fn.kind === 'drop-shadow');
-        return blurIndex < shadowIndex;
-    }
-    return true;
-};
 
 /** Where url() references resolve, and the border box origin inside the surface (CSS px). */
 export interface FilterSurfaceReferences {
@@ -391,15 +476,22 @@ export async function renderFilterSurface(
     if (filter.functions.some((fn) => fn.kind === 'url')) {
         return renderReferencedFilterSurface(source, filter, opacity, scale, signal, references);
     }
-    if (filter.functions.length > 0 && supportsNativeFilters(source.ownerDocument ?? document)) {
-        const output = tryNativeFilterSurface(source, filter, opacity, scale, signal);
+    return renderStandardFilterSurface(source, filter, opacity, scale, signal, 'standalone');
+}
+
+function renderStandardFilterSurface(
+    source: HTMLCanvasElement,
+    filter: ParsedFilter,
+    opacity: number,
+    scale: number,
+    signal: AbortSignal | undefined,
+    mode: 'standalone' | 'reference'
+): HTMLCanvasElement | Promise<HTMLCanvasElement> {
+    const native = filter.functions.length > 0 && supportsNativeFilters(source.ownerDocument ?? document);
+    // Keep colour conversion consistent across every step of an SVG chain.
+    if (native || (mode === 'standalone' && canInvertPixels(source, filter, opacity))) {
+        const output = tryCanvasFilterSurface(source, filter, opacity, scale, native, signal);
         if (output) return output;
-    }
-    if (!isSvgExpressible(filter)) {
-        // Native filters are unavailable (older WebKit) and the SVG fallback
-        // cannot express this chain — reject so the caller keeps the legacy
-        // renderer instead of rendering a wrong filter.
-        throw new FilterSurfaceError('Filter chain requires native canvas filters');
     }
     return renderSvgFilterSurface(source, filter, opacity, scale, signal);
 }
@@ -431,49 +523,60 @@ async function renderReferencedFilterSurface(
         else steps.push([fn]);
     }
     const origin = context?.origin ?? { x: 0, y: 0 };
-    const last = steps[steps.length - 1];
-    // A trailing standard step applies opacity itself, after its filter.
-    const opacityApplied = Array.isArray(last);
     let current = source;
     try {
-        for (const step of steps) {
+        // Both backends can fade their final output. Test by position:
+        // the same SVG reference may occur more than once in a chain.
+        for (let i = 0; i < steps.length; i++) {
+            throwIfAborted(signal);
+            const step = steps[i]!;
+            const alpha = i === steps.length - 1 ? opacity : 1;
             const next = Array.isArray(step)
-                ? await renderFilterSurface(current, { functions: step }, step === last ? opacity : 1, scale, signal)
-                : await renderReferenceSurface(current, step, origin, scale, signal);
+                ? await renderStandardFilterSurface(current, { functions: step }, alpha, scale, signal, 'reference')
+                : await renderReferenceSurface(current, step, origin, alpha, scale, signal);
             if (current !== source) releaseSurface(current);
             current = next;
         }
-        if (opacityApplied || opacity === 1) {
-            const output = current;
-            current = source; // ownership moves to the caller
-            return output;
-        }
-        return drawWithOpacity(current, opacity);
-    } finally {
+        return current;
+    } catch (error) {
         if (current !== source) releaseSurface(current);
+        throw error;
     }
 }
 
-function drawWithOpacity(source: HTMLCanvasElement, opacity: number): HTMLCanvasElement {
-    const output = canvasLike(source);
-    const context = output.getContext('2d');
-    if (!context) {
-        releaseSurface(output);
-        throw new FilterSurfaceError('Filter surface canvas is unavailable');
-    }
-    context.globalAlpha = opacity;
+// Allocate the result in the source's document. The SVG path supplies an
+// already filtered image, so it needs only this single pass at layer alpha.
+function drawWithOpacity(
+    source: HTMLCanvasElement,
+    opacity: number,
+    signal?: AbortSignal,
+    image: CanvasImageSource = source
+): HTMLCanvasElement {
+    let output: HTMLCanvasElement | undefined;
     try {
-        context.drawImage(source, 0, 0);
+        output = canvasLike(source);
+        const context = output.getContext('2d');
+        if (!context) throw new FilterSurfaceError('Filter surface canvas is unavailable');
+        context.globalAlpha = opacity;
+        context.drawImage(image, 0, 0);
+        throwIfAborted(signal);
         return output;
-    } catch {
-        releaseSurface(output);
-        throw new FilterSurfaceError('Filter surface image cannot be drawn');
+    } catch (error) {
+        if (output) releaseSurface(output);
+        throwIfAborted(signal);
+        throw error instanceof FilterSurfaceError
+            ? error
+            : new FilterSurfaceError('Filter surface image cannot be drawn');
     }
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-function createSvgElement(owner: Document, tag: string, attributes: Record<string, string | number> = {}): SVGElement {
+export function createSvgElement(
+    owner: Document,
+    tag: string,
+    attributes: Record<string, string | number> = {}
+): SVGElement {
     const node = owner.createElementNS(SVG_NS, tag) as SVGElement;
     Object.entries(attributes).forEach(([key, value]) => node.setAttribute(key, String(value)));
     return node;
@@ -496,25 +599,17 @@ async function drawSvgSurface(
     svg: SVGElement,
     source: HTMLCanvasElement,
     opacity: number,
-    signal?: AbortSignal
+    signal: AbortSignal | undefined,
+    standard = false
 ): Promise<HTMLCanvasElement> {
     const svgDocument = source.ownerDocument ?? document;
     const imageWindow = svgDocument.defaultView as (Window & { Image?: typeof Image }) | null;
     const image = imageWindow?.Image ? new imageWindow.Image() : new Image();
-    let output: HTMLCanvasElement | undefined;
     try {
         image.src = `data:image/svg+xml,${encodeURIComponent(new XMLSerializer().serializeToString(svg))}`;
-        await decodeSurface(image, signal);
-        throwIfAborted(signal);
-        output = canvasLike(source);
-        const context = output.getContext('2d');
-        if (!context) throw new FilterSurfaceError('Filter surface canvas is unavailable');
-        context.globalAlpha = opacity;
-        context.drawImage(image, 0, 0);
-        return output;
+        return await drawDecodedSurface(image, source, opacity, signal, standard);
     } catch (error) {
-        if (output) releaseSurface(output);
-        if (signal?.aborted) throwIfAborted(signal);
+        throwIfAborted(signal);
         throw error instanceof FilterSurfaceError
             ? error
             : new FilterSurfaceError('Filter surface image cannot be drawn');
@@ -534,6 +629,7 @@ async function renderReferenceSurface(
     source: HTMLCanvasElement,
     reference: FilterReference,
     origin: { x: number; y: number },
+    opacity: number,
     scale: number,
     signal?: AbortSignal
 ): Promise<HTMLCanvasElement> {
@@ -563,7 +659,41 @@ async function renderReferenceSurface(
         })
     );
     svg.appendChild(group);
-    return drawSvgSurface(svg, source, 1, signal);
+    return drawSvgSurface(svg, source, opacity, signal);
+}
+
+// Filter Effects Level 1, section 13.1. Work in sRGB like CSS filters.
+// Matrix operations interpolate from the identity. Component operations
+// affect RGB alone except for filter:opacity(), which changes only alpha.
+function svgColorFilter(owner: Document, { name, value }: Extract<FilterFunction, { kind: 'unitless' }>): SVGElement {
+    if (name === 'saturate' || name === 'hue-rotate') {
+        return createSvgElement(owner, 'feColorMatrix', {
+            type: name === 'saturate' ? name : 'hueRotate',
+            values: value
+        });
+    }
+    if (name === 'sepia' || name === 'grayscale') {
+        const amount = Math.min(1, value);
+        const weights =
+            name === 'sepia'
+                ? [0.393, 0.769, 0.189, 0.349, 0.686, 0.168, 0.272, 0.534, 0.131]
+                : [0.2126, 0.7152, 0.0722, 0.2126, 0.7152, 0.0722, 0.2126, 0.7152, 0.0722];
+        const values = [];
+        for (let i = 0; i < weights.length; i++) {
+            values.push((i % 4 === 0 ? 1 - amount : 0) + amount * weights[i]!);
+            if (i % 3 === 2) values.push(0, 0);
+        }
+        values.push(0, 0, 0, 1, 0);
+        return createSvgElement(owner, 'feColorMatrix', { type: 'matrix', values: values.join(' ') });
+    }
+    const transfer = createSvgElement(owner, 'feComponentTransfer');
+    const amount = name === 'invert' || name === 'opacity' ? Math.min(value, 1) : value;
+    const slope = name === 'invert' ? 1 - 2 * amount : amount;
+    const intercept = name === 'contrast' ? (1 - amount) / 2 : name === 'invert' ? amount : 0;
+    for (const channel of name === 'opacity' ? 'A' : 'RGB') {
+        transfer.appendChild(createSvgElement(owner, 'feFunc' + channel, { type: 'linear', slope, intercept }));
+    }
+    return transfer;
 }
 
 // Explicit SVG entry is internal and allows independent fallback benchmarks/tests.
@@ -576,14 +706,7 @@ export async function renderSvgFilterSurface(
     signal?: AbortSignal
 ): Promise<HTMLCanvasElement> {
     throwIfAborted(signal);
-    const blur = filter.functions.find((fn) => fn.kind === 'blur');
-    const shadow = filter.functions.find((fn) => fn.kind === 'drop-shadow');
-    const blurValue = blur && blur.kind === 'blur' ? blur.value : 0;
-    const shadowValue =
-        shadow && shadow.kind === 'drop-shadow'
-            ? { x: shadow.x, y: shadow.y, blur: shadow.blur, color: shadow.color }
-            : undefined;
-    if (!blurValue && !shadowValue) return drawWithOpacity(source, opacity);
+    if (isIdentityFilter(filter)) return drawWithOpacity(source, opacity, signal);
     const svgDocument = source.ownerDocument ?? document;
     const element = (tag: string, attributes: Record<string, string | number> = {}) =>
         createSvgElement(svgDocument, tag, attributes);
@@ -602,28 +725,34 @@ export async function renderSvgFilterSurface(
         height: source.height,
         'color-interpolation-filters': 'sRGB'
     });
-    if (blurValue) {
-        filterElement.appendChild(
-            element('feGaussianBlur', { stdDeviation: blurValue * scale, result: 'blurred-source' })
-        );
-    }
-    if (shadowValue) {
-        // Explicit primitives avoid the narrower feDropShadow blur observed in WebKit.
-        filterElement.appendChild(
-            element('feGaussianBlur', {
-                in: blurValue ? 'blurred-source' : 'SourceAlpha',
-                stdDeviation: shadowValue.blur * scale
-            })
-        );
-        filterElement.appendChild(
-            element('feOffset', { dx: shadowValue.x * scale, dy: shadowValue.y * scale, result: 'offset-shadow' })
-        );
-        filterElement.appendChild(element('feFlood', { 'flood-color': shadowValue.color }));
-        filterElement.appendChild(element('feComposite', { in2: 'offset-shadow', operator: 'in' }));
-        const merge = element('feMerge');
-        merge.appendChild(element('feMergeNode'));
-        merge.appendChild(element('feMergeNode', { in: blurValue ? 'blurred-source' : 'SourceGraphic' }));
-        filterElement.appendChild(merge);
+    let input = 'SourceGraphic';
+    for (const [index, fn] of filter.functions.entries()) {
+        let step: SVGElement;
+        if (fn.kind === 'blur') {
+            if (!fn.value) continue;
+            step = element('feGaussianBlur', { stdDeviation: fn.value * scale });
+        } else if (fn.kind === 'unitless') {
+            // None of the standard functions can restore a zero alpha
+            // channel. This pass can legitimately be blank on its first draw.
+            if (fn.name === 'opacity' && fn.value === 0) opacity = 0;
+            step = svgColorFilter(svgDocument, fn);
+        } else if (fn.kind === 'drop-shadow') {
+            // Explicit primitives avoid the narrower feDropShadow blur in WebKit.
+            // Each shadow uses the *whole* previous result, including earlier shadows.
+            const offset = 'offset' + index;
+            if (fn.blur) filterElement.appendChild(element('feGaussianBlur', { stdDeviation: fn.blur * scale }));
+            filterElement.appendChild(element('feOffset', { dx: fn.x * scale, dy: fn.y * scale, result: offset }));
+            filterElement.appendChild(element('feFlood', { 'flood-color': fn.color }));
+            filterElement.appendChild(element('feComposite', { in2: offset, operator: 'in' }));
+            step = element('feMerge');
+            step.appendChild(element('feMergeNode'));
+            step.appendChild(element('feMergeNode', { in: input }));
+        } else {
+            throw new FilterSurfaceError('Filter references need their own SVG pass');
+        }
+        input = 'step' + index;
+        step.setAttribute('result', input);
+        filterElement.appendChild(step);
     }
     defs.appendChild(filterElement);
     svg.appendChild(defs);
@@ -635,5 +764,5 @@ export async function renderSvgFilterSurface(
             filter: 'url(#composited-filter)'
         })
     );
-    return drawSvgSurface(svg, source, opacity, signal);
+    return drawSvgSurface(svg, source, opacity, signal, true);
 }

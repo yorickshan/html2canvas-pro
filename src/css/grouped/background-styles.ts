@@ -13,6 +13,9 @@ export class BackgroundStyles {
     get color() {
         return this.styles.backgroundColor;
     }
+    get attachment() {
+        return this.styles.backgroundAttachment;
+    }
     get image() {
         return this.styles.backgroundImage;
     }

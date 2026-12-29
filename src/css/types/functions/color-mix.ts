@@ -1,10 +1,11 @@
 import { Color, TRANSPARENT_COLOR, color as colorType } from '../color';
 import type { UnprocessedGradientColorStop } from '../image';
 import { Context } from '../../../core/context';
+import { FEATURES } from '../../../core/features';
 import { CSSValue, isIdentToken } from '../../syntax/parser';
 import { TokenType } from '../../syntax/tokenizer';
 import { at } from '../../../core/util';
-import { Matrix3x3, multiplyMatrices, RGB3, RGBA4 } from '../color-math';
+import { clamp, Matrix3x3, multiplyMatrices, RGB3, RGBA4 } from '../color-math';
 import {
     d50toD65,
     d65toD50,
@@ -14,9 +15,12 @@ import {
     oklab2xyz,
     packSrgb,
     packSrgbLinear,
+    packViaXyz,
+    unpackSrgb,
+    rgbToHslTurns,
     packXYZ
 } from '../color-utilities';
-import { rgbLinear2xyz, rgb2rgbLinear, srgbLinear2rgb, xyz2rgbLinear } from '../color-spaces/srgb';
+import { rgbLinear2xyz, rgb2rgbLinear, xyz2rgbLinear } from '../color-spaces/srgb';
 
 /**
  * CSS Color 5 `color-mix(in <space>, <color> <percentage>?, <color> <percentage>?).
@@ -78,8 +82,8 @@ const matrix3Inverse = (m: Matrix3x3): Matrix3x3 => {
     ];
 };
 
-const XYZ_TO_LMS = matrix3Inverse(XYZ_FROM_LMS);
-const OKLAB_FROM_LMS = matrix3Inverse(LMS_FROM_OKLAB);
+const XYZ_TO_LMS = /* @__PURE__ */ matrix3Inverse(XYZ_FROM_LMS);
+const OKLAB_FROM_LMS = /* @__PURE__ */ matrix3Inverse(LMS_FROM_OKLAB);
 
 // CIE Lab constants (mirroring color-utilities' lab2xyz, which outputs D65 XYZ
 // after adapting from D50).
@@ -88,12 +92,6 @@ const LAB_E = 24 / 116;
 const LAB_E3 = LAB_E * LAB_E * LAB_E;
 const LAB_X_SCALE = 0.3457 / 0.3585;
 const LAB_Z_SCALE = (1 - 0.3457 - 0.3585) / 0.3585;
-
-const unpackSrgb = (color: Color): RGB3 => [
-    (0xff & (color >> 24)) / 255,
-    (0xff & (color >> 16)) / 255,
-    (0xff & (color >> 8)) / 255
-];
 
 /** Inverse of color-utilities' lab2xyz: D65 XYZ → CIE Lab (0..100 scale). */
 export const xyzD65ToLab = (xyz: RGB3): RGB3 => {
@@ -119,30 +117,6 @@ const labToLch = (lab: RGB3): RGB3 => {
     const c = Math.hypot(lab[1], lab[2]);
     const h = (Math.atan2(lab[2], lab[1]) * 180) / Math.PI;
     return [lab[0], c, (h + 360) % 360];
-};
-
-/** Gamma sRGB (0..1) → HSL with hue in turns (0..1), matching hsl2rgb input. */
-const rgbToHslTurns = (rgb: RGB3): RGB3 => {
-    const r = rgb[0],
-        g = rgb[1],
-        b = rgb[2];
-    const max = Math.max(r, g, b);
-    const min = Math.min(r, g, b);
-    const l = (max + min) / 2;
-    if (max === min) {
-        return [0, 0, l];
-    }
-    const d = max - min;
-    const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-    let h: number;
-    if (max === r) {
-        h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
-    } else if (max === g) {
-        h = ((b - r) / d + 2) / 6;
-    } else {
-        h = ((r - g) / d + 4) / 6;
-    }
-    return [h, s, l];
 };
 
 /** Packed color → coordinates in the given space, alpha kept on a 0..1 scale. */
@@ -214,11 +188,6 @@ const fromCoords = (coords: RGBA4, space: SpaceName): Color => {
             return packSrgb([rgb[0], rgb[1], rgb[2], a]);
         }
     }
-};
-
-const packViaXyz = (xyz: RGB3, a: number): Color => {
-    const rgb = srgbLinear2rgb(xyz2rgbLinear(xyz));
-    return packSrgb([rgb[0], rgb[1], rgb[2], a]);
 };
 
 /**
@@ -333,14 +302,30 @@ const mixCoords = (
     return out;
 };
 
+const stopCoords = (stop: UnprocessedGradientColorStop, space: SpaceName): RGBA4 => {
+    if (space !== 'oklab' || !stop.oklab) return toCoords(stop.color, space);
+    // WebKit's Skia backend clips the stops to the destination gamut
+    // before mixing. Preserve floating-point channels and alpha until
+    // the result is packed, including for stops already in gamut.
+    if (FEATURES.WEBKIT_SKIA) {
+        const [l, a, b, alpha] = stop.oklab;
+        const rgb = xyz2rgbLinear(oklab2xyz([l, a, b]));
+        if (rgb.some((v) => v < 0 || v > 1)) {
+            const clipped = rgbLinear2xyz([clamp(rgb[0], 0, 1), clamp(rgb[1], 0, 1), clamp(rgb[2], 0, 1)]);
+            return [...xyzD65ToOklab(clipped), alpha];
+        }
+    }
+    return stop.oklab;
+};
+
 // Convert each endpoint once even when a gradient needs many samples.
 export const createColorInterpolator = (
     a: UnprocessedGradientColorStop,
     b: UnprocessedGradientColorStop,
     { space, hueMethod }: ColorInterpolation
 ) => {
-    const first = space === 'oklab' && a.oklab ? a.oklab : toCoords(a.color, space);
-    const second = space === 'oklab' && b.oklab ? b.oklab : toCoords(b.color, space);
+    const first = stopCoords(a, space);
+    const second = stopCoords(b, space);
     return (t: number): Color => fromCoords(mixCoords(first, second, 1 - t, t, space, hueMethod), space);
 };
 
@@ -399,7 +384,9 @@ const computeColorMix = (context: Context, args: CSSValue[]): Color => {
     return fromCoords(mixed, space);
 };
 
-export const colorMix = (context: Context, args: CSSValue[]): Color => {
+// color.ts registers this parser during module initialization. A function
+// declaration is available even when color-mix is imported first.
+export function colorMix(context: Context, args: CSSValue[]): Color {
     try {
         return computeColorMix(context, args);
     } catch (e) {
@@ -408,4 +395,4 @@ export const colorMix = (context: Context, args: CSSValue[]): Color => {
         context.logger.warn(`Unsupported color-mix() value: ${e instanceof Error ? e.message : e}`);
         return TRANSPARENT_COLOR;
     }
-};
+}

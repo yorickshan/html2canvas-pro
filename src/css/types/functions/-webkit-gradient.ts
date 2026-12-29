@@ -1,73 +1,81 @@
-import { CSSValue, isIdentToken, isNumberToken, nonFunctionArgSeparator, parseFunctionArgs } from '../../syntax/parser';
-import { at } from '../../../core/util';
+import {
+    CSSValue,
+    isIdentWithValue,
+    isNumberToken,
+    nonFunctionArgSeparator,
+    parseFunctionArgs
+} from '../../syntax/parser';
 import {
     CSSImageType,
     CSSLinearGradientImage,
     CSSRadialExtent,
     CSSRadialGradientImage,
-    CSSRadialShape,
-    CSSRadialSize,
-    UnprocessedGradientColorStop
-} from '../image';
-import { deg } from '../angle';
-import { TokenType } from '../../syntax/tokenizer';
-import { color as colorType } from '../color';
-import { HUNDRED_PERCENT, LengthPercentage, ZERO_LENGTH } from '../length-percentage';
+    CSSRadialShape
+} from '../image-types';
+import { NumberValueToken, TokenType } from '../../syntax/tokenizer';
+import { Color, color as colorType } from '../color';
+import { HUNDRED_PERCENT, parsePosition, ZERO_LENGTH } from '../length-percentage';
 import { Context } from '../../../core/context';
 
 export const webkitGradient = (
     context: Context,
     tokens: CSSValue[]
 ): CSSLinearGradientImage | CSSRadialGradientImage => {
-    const angle = deg(180);
-    const stops: UnprocessedGradientColorStop[] = [];
-    let type = CSSImageType.LINEAR_GRADIENT;
-    const shape: CSSRadialShape = CSSRadialShape.CIRCLE;
-    const size: CSSRadialSize = CSSRadialExtent.FARTHEST_CORNER;
-    const position: LengthPercentage[] = [];
-    parseFunctionArgs(tokens).forEach((arg, i) => {
-        const firstToken = arg[0];
-        if (!firstToken) {
-            return;
+    const args = parseFunctionArgs(tokens);
+    const stops: { stop: NumberValueToken; color: Color }[] = [];
+    for (const [fn] of args) {
+        if (fn?.type !== TokenType.FUNCTION) continue;
+        const values = fn.values.filter(nonFunctionArgSeparator);
+        const [first, second] = values;
+        if (!first) continue;
+        if (fn.name === 'from' || fn.name === 'to') {
+            stops.push({
+                stop: fn.name === 'from' ? ZERO_LENGTH : HUNDRED_PERCENT,
+                color: colorType.parse(context, first)
+            });
+        } else if (
+            fn.name === 'color-stop' &&
+            values.length === 2 &&
+            second &&
+            (first.type === TokenType.NUMBER_TOKEN || first.type === TokenType.PERCENTAGE_TOKEN)
+        ) {
+            stops.push({
+                stop:
+                    first.type === TokenType.NUMBER_TOKEN
+                        ? { type: TokenType.PERCENTAGE_TOKEN, number: first.number * 100, flags: first.flags }
+                        : first,
+                color: colorType.parse(context, second)
+            });
         }
-        if (i === 0) {
-            if (isIdentToken(firstToken) && firstToken.value === 'linear') {
-                type = CSSImageType.LINEAR_GRADIENT;
-                return;
-            } else if (isIdentToken(firstToken) && firstToken.value === 'radial') {
-                type = CSSImageType.RADIAL_GRADIENT;
-                return;
-            }
-        }
+    }
 
-        if (firstToken.type === TokenType.FUNCTION) {
-            if (firstToken.name === 'from') {
-                const color = colorType.parse(context, at(firstToken.values, 0));
-                stops.push({ stop: ZERO_LENGTH, color });
-            } else if (firstToken.name === 'to') {
-                const color = colorType.parse(context, at(firstToken.values, 0));
-                stops.push({ stop: HUNDRED_PERCENT, color });
-            } else if (firstToken.name === 'color-stop') {
-                const values = firstToken.values.filter(nonFunctionArgSeparator);
-                if (values.length === 2) {
-                    const color = colorType.parse(context, at(values, 1));
-                    const stop = at(values, 0);
-                    if (isNumberToken(stop)) {
-                        stops.push({
-                            stop: { type: TokenType.PERCENTAGE_TOKEN, number: stop.number * 100, flags: stop.flags },
-                            color
-                        });
-                    }
-                }
-            }
+    // Unlike standard gradients, legacy author order need not be monotonic.
+    // Stable sorting preserves both sides of a hard stop at equal offsets.
+    stops.sort((a, b) => a.stop.number - b.stop.number);
+    const [kind, start, second, end, fourth] = args;
+    if (kind?.[0] && isIdentWithValue(kind[0], 'radial')) {
+        const image: CSSRadialGradientImage = {
+            type: CSSImageType.RADIAL_GRADIENT,
+            shape: CSSRadialShape.CIRCLE,
+            size: CSSRadialExtent.FARTHEST_CORNER,
+            position: [],
+            stops
+        };
+        const r0 = second?.[0];
+        const r1 = fourth?.[0];
+        if (start && end && r0 && r1 && isNumberToken(r0) && isNumberToken(r1) && r0.number >= 0 && r1.number >= 0) {
+            image.startCircle = { position: parsePosition(start), radius: r0.number };
+            image.position = parsePosition(end);
+            image.size = [r1];
         }
-    });
+        return image;
+    }
 
-    return type === CSSImageType.LINEAR_GRADIENT
-        ? {
-              angle: (angle + deg(180)) % deg(360),
-              stops,
-              type
-          }
-        : { size, shape, stops, position, type };
+    const image: CSSLinearGradientImage = {
+        type: CSSImageType.LINEAR_GRADIENT,
+        angle: 0,
+        stops
+    };
+    if (start?.length === 2 && second?.length === 2) image.line = [parsePosition(start), parsePosition(second)];
+    return image;
 };

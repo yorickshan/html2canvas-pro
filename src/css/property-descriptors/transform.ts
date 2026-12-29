@@ -1,7 +1,7 @@
 import { IPropertyValueDescriptor, PropertyDescriptorParsingType } from '../property-descriptor';
 import { at } from '../../core/util';
 import { CSSValue } from '../syntax/parser';
-import { NumberValueToken, TokenType } from '../syntax/tokenizer';
+import { TokenType } from '../syntax/tokenizer';
 import { Context } from '../../core/context';
 import { angle } from '../types/angle';
 export type Matrix = [number, number, number, number, number, number];
@@ -12,42 +12,38 @@ export const transform: IPropertyValueDescriptor<Transform> = {
     initialValue: 'none',
     prefix: true,
     type: PropertyDescriptorParsingType.VALUE,
-    parse: (_context: Context, token: CSSValue) => {
-        if (token.type === TokenType.IDENT_TOKEN && token.value === 'none') {
-            return null;
-        }
-
+    parse: (context: Context, token: CSSValue) => {
         if (token.type === TokenType.FUNCTION) {
-            const transformFunction = SUPPORTED_TRANSFORM_FUNCTIONS[token.name];
-            if (typeof transformFunction === 'undefined') {
-                throw new Error(`Attempting to parse an unsupported transform function "${token.name}"`);
+            switch (token.name) {
+                case 'matrix':
+                case 'matrix3d':
+                    return matrix(token.values, token.name === 'matrix3d');
+                case 'rotate':
+                    return rotate(context, token.values);
+                default:
+                    throw new Error(`Attempting to parse an unsupported transform function "${token.name}"`);
             }
-            return transformFunction(_context, token.values);
         }
 
         return null;
     }
 };
 
-const matrix = (_context: Context, args: CSSValue[]): Transform => {
-    const values = args
-        .filter((arg): arg is NumberValueToken => arg.type === TokenType.NUMBER_TOKEN)
-        .map((arg) => arg.number);
-
-    return values.length === 6 ? (values as Matrix) : null;
-};
-
-// doesn't support 3D transforms at the moment
-const matrix3d = (_context: Context, args: CSSValue[]): Transform => {
-    const values = args
-        .filter((arg): arg is NumberValueToken => arg.type === TokenType.NUMBER_TOKEN)
-        .map((arg) => arg.number);
-
-    if (values.length !== 16) {
-        return null;
+const matrix = (args: CSSValue[], is3D: boolean): Transform => {
+    const size = is3D ? 16 : 6;
+    const values = new Array<number>(size);
+    let count = 0;
+    for (let i = 0; i < args.length; i++) {
+        const arg = args[i];
+        if (arg?.type === TokenType.NUMBER_TOKEN) {
+            if (count === size) return null;
+            values[count++] = arg.number;
+        }
     }
+    if (count !== size) return null;
+    if (!is3D) return values as Matrix;
 
-    // Row-major 3D matrix; only the 2D-relevant components are retained.
+    // Project the column-major matrix onto the 2D components used by Canvas.
     return [at(values, 0), at(values, 1), at(values, 4), at(values, 5), at(values, 12), at(values, 13)];
 };
 
@@ -71,12 +67,4 @@ const rotate = (context: Context, args: CSSValue[]): Transform => {
     const sin = Math.sin(radians);
 
     return [cos, sin, -sin, cos, 0, 0];
-};
-
-const SUPPORTED_TRANSFORM_FUNCTIONS: {
-    [key: string]: (context: Context, args: CSSValue[]) => Transform;
-} = {
-    matrix: matrix,
-    matrix3d: matrix3d,
-    rotate: rotate
 };

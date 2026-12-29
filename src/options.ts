@@ -65,12 +65,12 @@ export type Options = CloneOptions &
         /**
          * Image smoothing quality level when imageSmoothing is enabled.
          * - `'low'`: Faster, lower quality (good for preview)
-         * - `'medium'`: Balanced (default in most browsers)
+         * - `'medium'`: Balanced
          * - `'high'`: Slower, best quality (good for final export)
          *
-         * Browser support: Chrome 54+, Firefox 94+, Safari 17+
-         * Falls back gracefully in older browsers.
-         * @default browser default (usually 'low' or 'medium')
+         * Native support varies. Without the Canvas quality attribute, 'high'
+         * keeps the renderer's high-quality bitmap resizer available.
+         * @default browser default
          */
         imageSmoothingQuality?: 'low' | 'medium' | 'high';
         /**

@@ -1,6 +1,10 @@
-import { isElementNode, isScriptElement, isSlotElement, isStyleElement } from './node-type-guards';
+import { isElementNode, isTextNode, isScriptElement, isSlotElement, isStyleElement } from './node-type-guards';
 import { Context } from '../core/context';
+import { copyInlineLengths } from './copy-css-styles';
+import { isWebKit } from '../core/paint-model';
 import { createAdoptedStylesElement } from './adopted-styles';
+
+type Target = HTMLElement | SVGElement | ShadowRoot;
 
 /** Options subset needed by SlotCloner */
 export interface SlotClonerOptions {
@@ -13,200 +17,115 @@ export interface SlotClonerOptions {
 /** Exported for reuse in document-cloner.ts */
 export const IGNORE_ATTRIBUTE = 'data-html2canvas-ignore';
 
-/**
- * Handles shadow DOM child cloning, slot assignment, and light DOM traversal.
- * Extracted from DocumentCloner to reduce file size and improve separation of concerns.
- */
+/** Preserve slot distribution without visiting light children twice. */
 export class SlotCloner {
+    private manual?: { host: Element; copies: Map<Node, Node> };
+    private flattened?: ShadowRoot;
+
     constructor(
         private readonly cloneNodeFn: (node: Node, copyStyles: boolean) => Node,
         private readonly options: SlotClonerOptions,
         private readonly context: Context
     ) {}
 
-    appendChildNode(clone: HTMLElement | SVGElement, child: Node, copyStyles: boolean): void {
-        this.safeAppendClonedChild(clone, child, copyStyles);
+    createHost(node: HTMLElement, tag: string, source: HTMLElement): HTMLElement {
+        const clone = node.ownerDocument.createElement(tag);
+        // Preserve selector targets, namespaced attributes and slot names.
+        const attributes = source.attributes;
+        for (let i = 0; i < attributes.length; i++) {
+            const attribute = attributes.item(i);
+            if (attribute) clone.setAttributeNodeNS(attribute.cloneNode(false) as Attr);
+        }
+        if (isWebKit()) copyInlineLengths(source, clone);
+        const shadow = node.shadowRoot;
+        if (shadow) {
+            try {
+                clone.attachShadow({ mode: 'open', slotAssignment: shadow.slotAssignment });
+            } catch (error) {
+                this.context.logger.warn('Failed to attach shadow root to clone', error);
+            }
+        }
+        return clone;
     }
 
-    /**
-     * Clone child nodes from source element to clone element.
-     * Handles shadow DOM, slots, and light DOM appropriately.
-     */
+    appendChildNode(target: Target, child: Node, copyStyles: boolean): void {
+        if (
+            isElementNode(child) &&
+            (isScriptElement(child) ||
+                child.hasAttribute(IGNORE_ATTRIBUTE) ||
+                (typeof this.options.ignoreElements === 'function' && this.options.ignoreElements(child)) ||
+                (this.options.copyStyles && isStyleElement(child)))
+        )
+            return;
+        const clone = this.cloneNodeFn(child, copyStyles);
+        target.appendChild(clone);
+        // A slot can be nested, but only direct light children of its
+        // host can be assigned. Avoid indexing their entire subtrees.
+        const manual = this.manual;
+        if (manual && (child.parentNode === manual.host || (isElementNode(child) && isSlotElement(child))))
+            manual.copies.set(child, clone);
+    }
+
+    private cloneChildren(source: Element | ShadowRoot, target: Target, copyStyles: boolean): void {
+        for (let child = source.firstChild; child; child = child.nextSibling)
+            this.appendChildNode(target, child, copyStyles);
+    }
+
     cloneChildNodes(node: Element, clone: HTMLElement | SVGElement, copyStyles: boolean): void {
-        if (node.shadowRoot && clone.shadowRoot) {
-            // Both original and clone have shadow roots - clone shadow DOM content
-            this.cloneShadowDOMChildren(node.shadowRoot, clone.shadowRoot, copyStyles);
-            // Also clone light DOM (slot content sources)
-            this.cloneLightDOMChildren(node, clone, copyStyles);
-        } else if (node.shadowRoot && !clone.shadowRoot) {
-            // Original has shadow root but clone doesn't (creation failed)
-            // Fallback: clone shadow DOM content as light DOM to preserve content
-            this.cloneShadowDOMAsLightDOM(node.shadowRoot, clone, copyStyles);
-        } else {
-            // No shadow DOM - just clone light DOM children
-            this.cloneLightDOMChildren(node, clone, copyStyles);
-        }
-    }
-
-    /**
-     * Check if a child node should be cloned based on filtering rules.
-     * Filters out: scripts, ignored elements, and optionally styles.
-     */
-    private shouldCloneChild(child: Node): boolean {
-        return (
-            !isElementNode(child) ||
-            (!isScriptElement(child) &&
-                !child.hasAttribute(IGNORE_ATTRIBUTE) &&
-                (typeof this.options.ignoreElements !== 'function' || !this.options.ignoreElements(child)))
-        );
-    }
-
-    /**
-     * Check if a style element should be cloned based on copyStyles option.
-     */
-    private shouldCloneStyleElement(child: Node): boolean {
-        return !this.options.copyStyles || !isElementNode(child) || !isStyleElement(child);
-    }
-
-    /**
-     * Safely append a cloned child to a target, applying all filtering rules.
-     */
-    private safeAppendClonedChild(
-        target: ShadowRoot | HTMLElement | SVGElement,
-        child: Node,
-        copyStyles: boolean
-    ): void {
-        if (this.shouldCloneChild(child) && this.shouldCloneStyleElement(child)) {
-            target.appendChild(this.cloneNodeFn(child, copyStyles));
-        }
-    }
-
-    /**
-     * Clone assigned nodes from a slot element to the target.
-     */
-    private cloneAssignedNodes(assignedNodes: Node[], target: ShadowRoot, copyStyles: boolean): void {
-        assignedNodes.forEach((node) => {
-            this.safeAppendClonedChild(target, node, copyStyles);
-        });
-    }
-
-    /**
-     * Clone fallback content from a slot element when no nodes are assigned.
-     */
-    private cloneSlotFallbackContent(slot: Element, target: ShadowRoot, copyStyles: boolean): void {
-        for (let child = slot.firstChild; child; child = child.nextSibling) {
-            this.safeAppendClonedChild(target, child, copyStyles);
-        }
-    }
-
-    /**
-     * Handle cloning of a slot element, including assigned nodes or fallback content.
-     */
-    private cloneSlotElement(slot: Element, targetShadowRoot: ShadowRoot, copyStyles: boolean): void {
-        if (!isSlotElement(slot)) {
-            return;
-        }
-
-        const slotElement = slot as HTMLSlotElement;
-
-        // Defensive check: ensure assignedNodes method exists
-        if (typeof slotElement.assignedNodes !== 'function') {
-            this.context.logger.warn('HTMLSlotElement.assignedNodes is not available', slot);
-            this.cloneSlotFallbackContent(slot, targetShadowRoot, copyStyles);
-            return;
-        }
-
-        const assignedNodes = slotElement.assignedNodes();
-
-        // Defensive check: ensure assignedNodes returns an array
-        if (!assignedNodes || !Array.isArray(assignedNodes)) {
-            this.context.logger.warn('assignedNodes() did not return a valid array', slot);
-            this.cloneSlotFallbackContent(slot, targetShadowRoot, copyStyles);
-            return;
-        }
-
-        if (assignedNodes.length > 0) {
-            // Clone assigned nodes
-            this.cloneAssignedNodes(assignedNodes, targetShadowRoot, copyStyles);
-        } else {
-            // Clone fallback content
-            this.cloneSlotFallbackContent(slot, targetShadowRoot, copyStyles);
-        }
-    }
-
-    /**
-     * Clone shadow DOM children to the target shadow root.
-     */
-    private cloneShadowDOMChildren(shadowRoot: ShadowRoot, targetShadowRoot: ShadowRoot, copyStyles: boolean): void {
-        for (let child = shadowRoot.firstChild; child; child = child.nextSibling) {
-            if (isElementNode(child) && isSlotElement(child)) {
-                // Handle slot elements specially
-                this.cloneSlotElement(child, targetShadowRoot, copyStyles);
-            } else {
-                // Clone regular elements
-                this.safeAppendClonedChild(targetShadowRoot, child, copyStyles);
+        const shadow = node.shadowRoot;
+        if (!shadow) {
+            if (this.flattened && isSlotElement(node) && node.getRootNode() === this.flattened) {
+                const assigned = node.assignedNodes?.();
+                if (assigned?.length) {
+                    for (const child of assigned) this.appendChildNode(clone, child, true);
+                    return;
+                }
             }
-        }
-        this.appendAdoptedStyleSheets(shadowRoot, targetShadowRoot, copyStyles);
-    }
-
-    /**
-     * Clone light DOM children to the target element.
-     */
-    private cloneLightDOMChildren(node: Element, clone: HTMLElement | SVGElement, copyStyles: boolean): void {
-        for (let child = node.firstChild; child; child = child.nextSibling) {
-            this.appendChildNode(clone, child, copyStyles);
-        }
-    }
-
-    /**
-     * Clone slot element as light DOM when shadow root creation failed.
-     */
-    private cloneSlotElementAsLightDOM(slot: Element, clone: HTMLElement | SVGElement, copyStyles: boolean): void {
-        if (!isSlotElement(slot)) {
+            this.cloneChildren(node, clone, copyStyles);
             return;
         }
 
-        const slotElement = slot as HTMLSlotElement;
-
-        if (typeof slotElement.assignedNodes !== 'function') {
-            // Fallback: clone slot's children
-            for (let child = slot.firstChild; child; child = child.nextSibling) {
-                this.appendChildNode(clone, child, copyStyles);
+        const target = clone.shadowRoot;
+        if (!target) {
+            // If attachment failed, resolve even nested slots into light DOM.
+            const outer = this.flattened;
+            this.flattened = shadow;
+            try {
+                this.cloneChildren(shadow, clone, true);
+                this.appendAdoptedStyleSheets(shadow, clone, copyStyles);
+            } finally {
+                this.flattened = outer;
             }
             return;
         }
 
-        const assignedNodes = slotElement.assignedNodes();
-
-        if (assignedNodes && Array.isArray(assignedNodes) && assignedNodes.length > 0) {
-            // Clone assigned nodes as light DOM
-            assignedNodes.forEach((node) => this.appendChildNode(clone, node, copyStyles));
-        } else {
-            // Clone fallback content as light DOM
-            for (let child = slot.firstChild; child; child = child.nextSibling) {
-                this.appendChildNode(clone, child, copyStyles);
+        // The browser redistributes named slots, including fallback and
+        // ::slotted rules. Manual slots need their exact assignment order
+        // replayed after both trees are built, omitting ignored nodes.
+        const outer = this.manual;
+        const manual = shadow.slotAssignment === 'manual' ? new Map<Node, Node>() : undefined;
+        this.manual = manual ? { host: node, copies: manual } : undefined;
+        try {
+            this.cloneChildren(shadow, target, copyStyles);
+            this.appendAdoptedStyleSheets(shadow, target, copyStyles);
+            this.cloneChildren(node, clone, copyStyles);
+            if (manual) {
+                for (const slot of shadow.querySelectorAll('slot')) {
+                    const copy = manual.get(slot);
+                    if (!copy || !isElementNode(copy)) continue;
+                    const targetSlot = isSlotElement(copy) ? copy : copy.querySelector('slot');
+                    if (!targetSlot) continue;
+                    const assigned: (Element | Text)[] = [];
+                    for (const child of slot.assignedNodes()) {
+                        const mapped = manual.get(child);
+                        if (mapped && (isElementNode(mapped) || isTextNode(mapped))) assigned.push(mapped);
+                    }
+                    targetSlot.assign(...assigned);
+                }
             }
+        } finally {
+            this.manual = outer;
         }
-    }
-
-    /**
-     * Clone shadow DOM content as light DOM when shadow root creation failed.
-     * This is a fallback mechanism to ensure content is not lost.
-     */
-    private cloneShadowDOMAsLightDOM(
-        shadowRoot: ShadowRoot,
-        clone: HTMLElement | SVGElement,
-        copyStyles: boolean
-    ): void {
-        for (let child = shadowRoot.firstChild; child; child = child.nextSibling) {
-            if (isElementNode(child) && isSlotElement(child)) {
-                this.cloneSlotElementAsLightDOM(child, clone, copyStyles);
-            } else {
-                this.appendChildNode(clone, child, copyStyles);
-            }
-        }
-        this.appendAdoptedStyleSheets(shadowRoot, clone, copyStyles);
     }
 
     /**
@@ -216,11 +135,7 @@ export class SlotCloner {
      * Skipped when computed styles are inlined per element (copyStyles), mirroring
      * how <style> elements inside shadow roots are dropped in that mode.
      */
-    private appendAdoptedStyleSheets(
-        shadowRoot: ShadowRoot,
-        target: ShadowRoot | HTMLElement | SVGElement,
-        copyStyles: boolean
-    ): void {
+    private appendAdoptedStyleSheets(shadowRoot: ShadowRoot, target: Target, copyStyles: boolean): void {
         if (copyStyles) {
             return;
         }

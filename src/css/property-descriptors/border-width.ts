@@ -1,17 +1,17 @@
 import { IPropertyValueDescriptor, PropertyDescriptorParsingType } from '../property-descriptor';
 import { CSSValue, isDimensionToken } from '../syntax/parser';
 import { Context } from '../../core/context';
+
+export const parseBorderWidth = (_context: Context, token: CSSValue): number =>
+    isDimensionToken(token) ? token.number : 0;
+
+/* @__NO_SIDE_EFFECTS__ */
 const borderWidthForSide = (side: string): IPropertyValueDescriptor<number> => ({
     name: `border-${side}-width`,
     initialValue: '0',
     type: PropertyDescriptorParsingType.VALUE,
     prefix: false,
-    parse: (_context: Context, token: CSSValue): number => {
-        if (isDimensionToken(token)) {
-            return token.number;
-        }
-        return 0;
-    }
+    parse: parseBorderWidth
 });
 
 export const borderTopWidth: IPropertyValueDescriptor<number> = borderWidthForSide('top');

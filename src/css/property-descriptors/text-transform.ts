@@ -26,3 +26,22 @@ export const textTransform: IPropertyIdentValueDescriptor<TEXT_TRANSFORM> = {
         return TEXT_TRANSFORM.NONE;
     }
 };
+
+export const textSecurity: IPropertyIdentValueDescriptor<string> = {
+    name: '-webkit-text-security',
+    initialValue: 'none',
+    prefix: true,
+    type: PropertyDescriptorParsingType.IDENT_VALUE,
+    parse: (_context, value) => {
+        switch (value) {
+            case 'disc':
+                return '•';
+            case 'circle':
+                return '◦';
+            case 'square':
+                return '■';
+            default:
+                return '';
+        }
+    }
+};

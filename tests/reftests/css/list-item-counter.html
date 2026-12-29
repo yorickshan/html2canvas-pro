@@ -72,11 +72,29 @@
             <li data-number="II"> Second</li>
         </ul>
         <ol class="double">
-            <li data-number="12"> Twelve</li>
-            <li data-number="14"> Fourteen</li>
+            <li data-number="12" data-start-at-reset="11"> Twelve</li>
+            <li data-number="14" data-start-at-reset="13"> Fourteen</li>
         </ol>
     </body>
     <script>
+        // WebKit starts at reset + 1 for a step of 2. Determine the native
+        // sequence independently of the clone. From 8 the two advances are
+        // one and two digits (9, 11) or both two digits (10, 12).
+        var probe = document.createElement('ol');
+        probe.className = 'double';
+        probe.style.cssText =
+            'position:fixed;top:0;left:0;visibility:hidden;font:20px/1 monospace;counter-reset:list-item 8';
+        var first = probe.appendChild(document.createElement('li'));
+        var next = probe.appendChild(document.createElement('li'));
+        first.style.width = next.style.width = 'max-content';
+        document.body.appendChild(probe);
+        var firstWidth = first.offsetWidth;
+        var nextWidth = next.offsetWidth;
+        probe.remove();
+        if (!firstWidth || (firstWidth !== nextWidth && Math.abs(2 * firstWidth - nextWidth) > 1)) {
+            throw new Error('Cannot determine the native list-item increment');
+        }
+        var startsAtReset = firstWidth < nextWidth;
         h2cOptions = {
             onclone: function (document) {
                 var items = document.querySelectorAll('[data-number]');
@@ -85,9 +103,10 @@
                 }
                 items.forEach(function (item) {
                     var number = item.querySelector('html2canvaspseudoelement').textContent;
-                    if (number !== item.dataset.number) {
+                    var expected = (startsAtReset && item.dataset.startAtReset) || item.dataset.number;
+                    if (number !== expected) {
                         throw new Error(
-                            'list-item-counter: "' + number + item.lastChild.data + '" should be number ' + item.dataset.number
+                            'list-item-counter: "' + number + item.lastChild.data + '" should be number ' + expected
                         );
                     }
                 });

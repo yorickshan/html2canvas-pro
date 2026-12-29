@@ -1,42 +1,40 @@
-import { ElementPaint } from '../stacking-context';
 import { asString } from '../../css/types/color-utilities';
+import { paintInputWidget, paintWebKitMark } from './input-widget';
+import { releaseSurface, type SurfaceBudget } from './surface-budget';
 import { ImageElementContainer } from '../../dom/replaced-elements/image-element-container';
 import { CanvasElementContainer } from '../../dom/replaced-elements/canvas-element-container';
 import { SVGElementContainer } from '../../dom/replaced-elements/svg-element-container';
 import { IFrameElementContainer } from '../../dom/replaced-elements/iframe-element-container';
 import { ReplacedElementContainer } from '../../dom/replaced-elements';
-import {
-    InputElementContainer,
-    CHECKBOX,
-    RADIO,
-    RANGE,
-    COLOR,
-    INPUT_COLOR,
-    PLACEHOLDER_COLOR
-} from '../../dom/replaced-elements/input-element-container';
+import { InputElementContainer, CHECKBOX, RADIO } from '../../dom/replaced-elements/input-element-container';
+import { layoutBounds, type LayoutZoom } from '../../dom/layout-zoom';
+import { matchingLatinFont, preferOriginalSize, zoomTextStyle } from './text/zoom';
 import { TextareaElementContainer } from '../../dom/elements/textarea-element-container';
 import { SelectElementContainer } from '../../dom/elements/select-element-container';
 import { ElementContainer } from '../../dom/element-container';
 import { Bounds } from '../../css/layout/bounds';
 import { BoundCurves } from '../bound-curves';
-import { TextBounds } from '../../css/layout/text';
+import { getSegmenter, hasEmojiPresentation, TextBounds } from '../../css/layout/text';
 import { Vector } from '../vector';
-import { contentBox, paddingBox } from '../box-sizing';
+import { contentBox, paddingBox, snapBox } from '../box-sizing';
 import { Context } from '../../core/context';
-import { TextRenderer } from './text-renderer';
-import { measureFontMetrics } from './font-utils';
+import { FEATURES } from '../../core/features';
+import { isBlink, isWebKit, isGecko } from '../../core/paint-model';
+import { throwIfAborted } from '../../core/abort-helper';
+import { readCachedImage, type ImageSource } from './image-resource';
+import { geckoEditorMetrics, type CanvasFontMetrics } from './font-utils';
+import { positionControlLine, hasCJKCharacters, measureLine, TextRenderer } from './text-renderer';
 import { IMAGE_RENDERING } from '../../css/property-descriptors/image-rendering';
-import { TEXT_ALIGN } from '../../css/property-descriptors/text-align';
-import { DIRECTION } from '../../css/property-descriptors/direction';
-import { LIST_STYLE_POSITION } from '../../css/property-descriptors/list-style-position';
-import { LIST_STYLE_TYPE } from '../../css/property-descriptors/list-style-type';
-import { CSSImageType, CSSURLImage } from '../../css/types/image';
-import { getAbsoluteValue } from '../../css/types/length-percentage';
-import { isIdentToken } from '../../css/syntax/parser';
 import { computeLineHeight } from '../../css/property-descriptors/line-height';
 import { WHITE_SPACE } from '../../css/property-descriptors/white-space';
+import { DIRECTION } from '../../css/property-descriptors/direction';
+import { OVERFLOW_WRAP } from '../../css/property-descriptors/overflow-wrap';
+import { WORD_BREAK } from '../../css/property-descriptors/word-break';
+import { TEXT_ALIGN } from '../../css/property-descriptors/text-align';
+import { isVerticalWritingMode } from '../../css/property-descriptors/writing-mode';
 import type { RenderConfigurations } from './canvas-renderer';
-import { releaseSurface } from './filter-surface';
+import { paintListBox, paintMenu } from './select';
+import { drawMissingImage } from './replaced-image';
 import { CSSParsedDeclaration } from '../../css/index';
 
 /**
@@ -63,42 +61,57 @@ export async function renderReplacedElements(
         container: ReplacedElementContainer,
         curves: BoundCurves,
         image: HTMLImageElement | HTMLCanvasElement
-    ) => void
+    ) => void | Promise<void>
 ): Promise<void> {
-    if (container instanceof ImageElementContainer) {
+    if (container instanceof ImageElementContainer || container instanceof CanvasElementContainer) {
         const prevSmoothing = ctx.imageSmoothingEnabled;
+        let image: ImageSource | undefined;
         try {
-            const image = await context.cache.match(container.src);
-            if (!image) return;
-
-            if (
-                styles.imageRendering === IMAGE_RENDERING.PIXELATED ||
-                styles.imageRendering === IMAGE_RENDERING.CRISP_EDGES
-            ) {
-                ctx.imageSmoothingEnabled = false;
-            } else if (styles.imageRendering === IMAGE_RENDERING.SMOOTH) {
-                ctx.imageSmoothingEnabled = true;
+            image =
+                container instanceof CanvasElementContainer
+                    ? container.canvas
+                    : await readCachedImage(context, container.src, 'image', options.signal);
+            if (image) {
+                if (
+                    styles.imageRendering === IMAGE_RENDERING.PIXELATED ||
+                    styles.imageRendering === IMAGE_RENDERING.CRISP_EDGES
+                ) {
+                    ctx.imageSmoothingEnabled = false;
+                } else if (styles.imageRendering === IMAGE_RENDERING.SMOOTH) {
+                    ctx.imageSmoothingEnabled = true;
+                }
+                await renderReplacedElementFn(container, curves, image);
             }
-
-            renderReplacedElementFn(container, curves, image);
         } catch (e) {
-            // Load failures are reported to onError once, by the cache.
+            throwIfAborted(options.signal);
+            if (container instanceof CanvasElementContainer) throw e;
             context.logger.error(`Error rendering image ${container.src.slice(0, 255)}`);
         } finally {
             ctx.imageSmoothingEnabled = prevSmoothing;
         }
-    }
-
-    if (container instanceof CanvasElementContainer) {
-        renderReplacedElementFn(container, curves, container.canvas);
+        if (!image && container instanceof ImageElementContainer && container.missing)
+            drawMissingImage(
+                ctx,
+                container,
+                curves,
+                options.scale,
+                context.config.window.devicePixelRatio || 1,
+                context.windowBounds
+            );
+        return;
     }
 
     if (container instanceof SVGElementContainer) {
         try {
-            const image = await context.cache.match(container.svg);
-            if (image) renderReplacedElementFn(container, curves, image);
-        } catch (e) {
-            // Load failures are reported to onError once, by the cache.
+            const image = await readCachedImage(context, container.svg, 'svg', options.signal);
+            const ink = container.overflowBounds;
+            if (image && ink) {
+                // The outer viewport already bounds the exposed axes. The
+                // replaced-image path would clip the stroke a second time.
+                ctx.drawImage(image, ink.left, ink.top, ink.width, ink.height);
+            } else if (image) await renderReplacedElementFn(container, curves, image);
+        } catch {
+            throwIfAborted(options.signal);
             context.logger.error(`Error loading svg ${container.svg.substring(0, 255)}`);
         }
     }
@@ -132,76 +145,101 @@ export async function renderReplacedElements(
     }
 }
 
-/**
- * Native widgets that never display their value as text. Checkbox and radio
- * are drawn as controls; range and color must not be painted as their raw
- * value over the widget (issue #260).
- */
-const INPUT_TYPES_WITHOUT_VALUE_TEXT: ReadonlySet<string> = new Set([CHECKBOX, RADIO, RANGE, COLOR]);
-
-/**
- * Render form element content: checkbox, radio, text input.
- */
+/** Render form controls and their current values. */
 export function renderFormElements(
     ctx: CanvasRenderingContext2D,
     textRenderer: TextRenderer,
     pathFn: (paths: Vector[]) => void,
     container: ElementContainer,
-    styles: CSSParsedDeclaration
+    styles: CSSParsedDeclaration,
+    scale = 1,
+    budget?: SurfaceBudget
 ): void {
-    if (container instanceof InputElementContainer) {
-        const size = Math.min(container.bounds.width, container.bounds.height);
-
-        if (container.type === CHECKBOX && container.checked) {
-            ctx.save();
-            pathFn([
-                new Vector(container.bounds.left + size * 0.39363, container.bounds.top + size * 0.79),
-                new Vector(container.bounds.left + size * 0.16, container.bounds.top + size * 0.5549),
-                new Vector(container.bounds.left + size * 0.27347, container.bounds.top + size * 0.44071),
-                new Vector(container.bounds.left + size * 0.39694, container.bounds.top + size * 0.5649),
-                new Vector(container.bounds.left + size * 0.72983, container.bounds.top + size * 0.23),
-                new Vector(container.bounds.left + size * 0.84, container.bounds.top + size * 0.34085),
-                new Vector(container.bounds.left + size * 0.39363, container.bounds.top + size * 0.79)
-            ]);
-            ctx.fillStyle = asString(container.styles.accentColor ?? INPUT_COLOR);
-            ctx.fill();
-            ctx.restore();
-        } else if (container.type === RADIO && container.checked) {
-            ctx.save();
-            ctx.beginPath();
-            ctx.arc(container.bounds.left + size / 2, container.bounds.top + size / 2, size / 4, 0, Math.PI * 2, true);
-            ctx.fillStyle = asString(container.styles.accentColor ?? INPUT_COLOR);
-            ctx.fill();
+    if (
+        container instanceof InputElementContainer &&
+        (container.toggle || container.slider || container.swatch !== undefined)
+    ) {
+        return paintInputWidget(ctx, container, budget, scale);
+    }
+    if (container instanceof InputElementContainer && (container.type === CHECKBOX || container.type === RADIO)) {
+        const { mark, controlBounds: bounds = container.bounds } = container;
+        if (!mark || bounds.width <= 0) return;
+        const { left, top, width: size } = bounds;
+        const gecko = isGecko();
+        ctx.save();
+        try {
+            ctx.fillStyle = asString(mark.color);
+            if (container.controlFrame?.toggle) return paintWebKitMark(ctx, bounds, container.type === RADIO, mark);
+            if (container.type === RADIO) {
+                const radius = gecko ? Math.max(0, size / 2 - 4) : size * (isWebKit() ? 0.17 : 0.3);
+                ctx.beginPath();
+                ctx.arc(left + size / 2, top + size / 2, radius, 0, Math.PI * 2);
+                ctx.fill();
+            } else if (mark.mixed) {
+                const width = size * (gecko ? 0.83 : 0.64);
+                const height = size * (gecko ? 1 / 14 : 0.16);
+                ctx.fillRect(left + (size - width) / 2, top + (size - height) / 2, width, height);
+            } else {
+                ctx.lineWidth = size * (gecko ? 1 / 7 : 0.16);
+                ctx.lineJoin = gecko ? 'round' : 'miter';
+                ctx.lineCap = gecko ? 'round' : 'butt';
+                ctx.strokeStyle = ctx.fillStyle;
+                ctx.beginPath();
+                ctx.moveTo(left + size * (gecko ? 0.22 : 0.2), top + size / 2);
+                ctx.lineTo(left + size * 0.4, top + size * 0.7);
+                ctx.lineTo(left + size * (gecko ? 0.75 : 0.8), top + size * (gecko ? 0.28 : 0.2));
+                ctx.stroke();
+            }
+        } finally {
             ctx.restore();
         }
+        return;
     }
 
-    if (isTextInputElement(container) && container.value.length) {
-        const [font] = textRenderer.createFontStyle(styles);
-        // Use Canvas API to measure baseline from the actual rendered font
-        ctx.font = font ?? '';
-        const fontSizeValue = getAbsoluteValue(styles.fontSize, 0);
-        // Font metrics are relative to the current textBaseline (issue #264)
-        ctx.textBaseline = 'alphabetic';
-        const { baseline, height: fontHeight } = measureFontMetrics(ctx, fontSizeValue);
-        const isPlaceholder = container instanceof InputElementContainer && container.isPlaceholder;
-        ctx.fillStyle = isPlaceholder ? asString(PLACEHOLDER_COLOR) : asString(styles.color);
-        ctx.textAlign = 'left';
+    if (!isTextInputElement(container)) return;
+    const rtl = styles.direction === DIRECTION.RTL;
+    const select = container instanceof SelectElementContainer;
+    if (select && container.rows) return paintListBox(ctx, textRenderer, container, container.rows, scale);
+    const menu = select && container.nativeMenu && !isVerticalWritingMode(styles.writingMode);
+    if (!menu && !container.value.length) return;
+    let content = contentBox(container);
+    if (container instanceof InputElementContainer && (container.endInset || container.startInset)) {
+        const { startInset = 0, endInset = 0 } = container;
+        content = content.add(rtl ? endInset : startInset, 0, -startInset - endInset, 0);
+        if (content.width <= 0) return;
+    }
+    const bounds = menu ? paintMenu(ctx, container, content, rtl) : content;
+    if (select && (!container.value.length || bounds.width <= 0)) return;
+    ctx.save();
+    try {
+        const fontSizeValue = styles.fontSize.number;
+        const multiline = container instanceof TextareaElementContainer;
+        const horizontal = !isVerticalWritingMode(styles.writingMode);
+        const runs = multiline && horizontal ? container.textBounds : undefined;
+        const zoom = runs && container.layoutZoom;
+        const displayed = zoom ? zoomTextStyle(styles, zoom.scale) : styles;
+        const face = textRenderer.applyFont(displayed);
+        const ascent = zoom && container.lineMetrics?.ascent;
+        // Keep the cached Canvas metrics intact for other fields. On the
+        // unscaled client-rect path the inline probe has a more exact baseline.
+        const metrics =
+            zoom && ascent !== undefined ? { baseline: Math.fround(ascent * zoom.scale), height: face.height } : face;
+        const { baseline, height: fontHeight } = metrics;
+        ctx.fillStyle = asString(styles.webkitTextFillColor ?? styles.color);
 
-        const bounds = contentBox(container);
-        const clipBounds =
-            container instanceof InputElementContainer
-                ? inputTextClipBounds(bounds, paddingBox(container), fontHeight)
-                : bounds;
-
-        let verticalOffset = 0;
-        if (container instanceof InputElementContainer) {
-            verticalOffset = (bounds.height - fontHeight) / 2;
+        // A textarea scrolls the entire padding box. Its first and last
+        // partially visible rows may extend above or below the content box.
+        let clipBounds = bounds;
+        if (multiline) clipBounds = paddingBox(container);
+        else if (!select || isGecko()) clipBounds = inputTextClipBounds(bounds, paddingBox(container), fontHeight);
+        else if (menu && isWebKit() && !container.systemMenu) clipBounds = bounds.add(0, 0, 0, -2);
+        if (select && clipBounds.height <= 0) return;
+        if (container instanceof InputElementContainer && container.endInset && isBlink()) {
+            // Blink clips the editor next to the button on the CSS pixel grid,
+            // even at high DPR. The text advance still uses the full precision.
+            const { left, width } = snapBox(clipBounds, 1, container.layoutZoom);
+            clipBounds = new Bounds(left, clipBounds.top, width, clipBounds.height);
         }
-
-        const textBounds = bounds.add(0, verticalOffset, 0, 0);
-
-        ctx.save();
         pathFn([
             new Vector(clipBounds.left, clipBounds.top),
             new Vector(clipBounds.left + clipBounds.width, clipBounds.top),
@@ -210,42 +248,172 @@ export function renderFormElements(
         ]);
         ctx.clip();
 
-        // A <textarea> soft-wraps its value at the element width (unless
-        // white-space is `pre`/`nowrap`, e.g. wrap="off"); text inputs are
-        // single-line. Render textareas line-by-line so long values wrap
-        // instead of being clipped on one line (issue #228).
-        const lines = wrapTextToWidth(
-            ctx,
-            container.value,
-            bounds.width,
-            styles.whiteSpace === WHITE_SPACE.PRE || styles.whiteSpace === WHITE_SPACE.NOWRAP
-        );
-        const lineHeight = computeLineHeight(styles.lineHeight, fontSizeValue);
-
-        lines.forEach((line, index) => {
-            let lineX = textBounds.left;
-            const lineWidth = ctx.measureText(line).width;
-            switch (styles.textAlign) {
-                case TEXT_ALIGN.CENTER:
-                    lineX += (bounds.width - lineWidth) / 2;
-                    break;
-                case TEXT_ALIGN.RIGHT:
-                    lineX += bounds.width - lineWidth;
-                    break;
+        let spacing = styles.letterSpacing;
+        let indent = 0;
+        if (horizontal) {
+            if (
+                styles.wordSpacing &&
+                styles.wordSpacing !== '0px' &&
+                styles.wordSpacing !== 'normal' &&
+                typeof ctx.wordSpacing === 'string'
+            ) {
+                ctx.wordSpacing = styles.wordSpacing;
             }
-            const lineBounds = new Bounds(lineX, textBounds.top + index * lineHeight, 0, 0);
+            if (multiline && runs) {
+                paintMeasuredEditor(ctx, textRenderer, container, runs, styles, displayed, metrics);
+                return;
+            }
+            // Use the same shaped advances for wrapping, alignment and paint.
+            // Older contexts still get per-grapheme spacing from TextRenderer.
+            if (spacing && typeof ctx.letterSpacing === 'string') {
+                ctx.letterSpacing = spacing + 'px';
+                spacing = 0;
+            }
+            indent = parseFloat(container.textIndent) || 0;
+            if (indent && container.textIndent.endsWith('%')) indent *= bounds.width / 100;
+        }
+        const measured = container.lineMetrics;
+        const lineHeight =
+            multiline && measured ? measured.lineHeight : computeLineHeight(styles.lineHeight, fontSizeValue);
+        const height = multiline ? lineHeight : bounds.height;
+        let offset: number;
+        if (measured) {
+            offset = measured.baseline - baseline;
+            if (measured.centered) offset += (height - measured.lineHeight) / 2;
+        } else {
+            const leading = (height - fontHeight) / 2;
+            offset = !Number.isInteger(leading) && FEATURES.SNAPS_LINE_BOXES ? Math.floor(leading) : leading;
+        }
+        const top = bounds.top + offset - (multiline ? container.scrollTop : 0);
+        const snap = measured && (measured.centered || !FEATURES.SNAPS_LINE_BOXES) ? scale : 1;
+        const left = bounds.left - ('scrollLeft' in container ? container.scrollLeft : 0);
+        // Tall values are common in editors. Preserve overhanging glyphs and
+        // partially visible rows. A zero advance can stack every line.
+        const windowed = multiline && horizontal && lineHeight > 0;
+        const guard = 2 * Math.max(fontHeight, fontSizeValue) + 1;
+        const first = windowed ? Math.max(0, Math.floor((clipBounds.top - top - baseline - guard) / lineHeight)) : 0;
+        const end = windowed
+            ? Math.ceil((clipBounds.top + clipBounds.height - top - baseline + guard) / lineHeight) + 1
+            : Infinity;
+        const noWrap = styles.whiteSpace === WHITE_SPACE.PRE || styles.whiteSpace === WHITE_SPACE.NOWRAP;
+        const lastAlign = multiline ? (container.lastAlign ?? styles.textAlign) : styles.textAlign;
+        const paragraphEnds: boolean[] | undefined = lastAlign === styles.textAlign ? undefined : [];
+        const lines = multiline
+            ? wrapTextToWidth(ctx, container.value, bounds.width, noWrap, {
+                  letterSpacing: spacing,
+                  wordBreak: styles.wordBreak,
+                  overflowWrap: styles.overflowWrap,
+                  indent,
+                  first,
+                  end,
+                  paragraphEnds,
+                  hangSpaces: styles.whiteSpace === WHITE_SPACE.PRE_WRAP,
+                  breakSpaces: styles.whiteSpace === WHITE_SPACE.BREAK_SPACES
+              })
+            : [container.value];
+        lines.forEach((line, i) => {
+            const index = i + first;
+            const inset = index === 0 ? indent : 0;
+            const align = paragraphEnds?.[i] ? lastAlign : styles.textAlign;
+            const original = multiline && align === TEXT_ALIGN.JUSTIFY ? ctx.wordSpacing : undefined;
+            const offset = positionControlLine(
+                ctx,
+                line,
+                bounds.width - inset,
+                spacing,
+                align,
+                rtl,
+                !multiline || (horizontal && noWrap)
+            );
+            const lineX = left + (rtl ? 0 : inset) + offset;
+            const y = top + index * lineHeight;
+            const lineTop = measured ? Math.round((y + baseline) * snap) / snap - baseline : y;
+            const lineBounds = new Bounds(lineX, lineTop, 0, 0);
             textRenderer.renderTextWithLetterSpacing(
                 new TextBounds(line, lineBounds),
-                styles.letterSpacing,
+                spacing,
                 baseline,
                 styles.writingMode
             );
+            if (original !== undefined) ctx.wordSpacing = original || '0px';
         });
+    } finally {
         ctx.restore();
-        ctx.textBaseline = 'alphabetic';
-        ctx.textAlign = 'left';
     }
 }
+
+// Only a measured editor has page-space ranges. Keep its optical-size
+// selection separate from the streaming layout and single-line controls.
+const paintMeasuredEditor = (
+    ctx: CanvasRenderingContext2D,
+    renderer: TextRenderer,
+    field: TextareaElementContainer,
+    runs: TextBounds[],
+    styles: CSSParsedDeclaration,
+    displayed: CSSParsedDeclaration,
+    metrics: CanvasFontMetrics
+): void => {
+    const zoom = field.layoutZoom;
+    const bidi = !!field.layout?.bidi;
+    const compare = zoom && zoom.scale !== 1 && !styles.letterSpacing;
+    if (zoom && compare && isBlink() && runs.length) {
+        const { scale } = zoom;
+        // A short prefix before a tab can hide an optical-size change.
+        const widest = runs.reduce((a, b) => (a.bounds.width > b.bounds.width ? a : b));
+        const original = preferOriginalSize(ctx, widest, styles, scale);
+        const latin =
+            !original &&
+            scale > 1 &&
+            runs.length > 1 &&
+            FEATURES.UNSCALED_ZOOM_RECTS &&
+            hasEmojiPresentation(widest.text)
+                ? matchingLatinFont(ctx, runs, styles, scale)
+                : undefined;
+        if (original || latin) {
+            const local = { baseline: metrics.baseline / scale, height: metrics.height / scale };
+            if (!latin) {
+                renderer.renderControlRuns(
+                    runs.map((run) => localRun(run, zoom)),
+                    styles,
+                    local,
+                    bidi
+                );
+                return;
+            }
+            // Keep paint order and avoid round-tripping the display font
+            // through ctx.font. Its serialization can lose precision.
+            for (const run of runs) {
+                ctx.save();
+                try {
+                    if (hasEmojiPresentation(run.text)) {
+                        useDisplayedSize(ctx, zoom, styles.wordSpacing);
+                        renderer.renderControlRuns([run], displayed, metrics, bidi);
+                    } else {
+                        ctx.font = latin;
+                        renderer.renderControlRuns([localRun(run, zoom)], styles, local, bidi);
+                    }
+                } finally {
+                    ctx.restore();
+                }
+            }
+            return;
+        }
+    }
+    if (zoom) useDisplayedSize(ctx, zoom, styles.wordSpacing);
+    const fitted = compare && isGecko() ? geckoEditorMetrics(metrics, displayed.fontSize.number) : metrics;
+    renderer.renderControlRuns(runs, displayed, fitted, bidi);
+};
+
+const localRun = (run: TextBounds, zoom: LayoutZoom) => new TextBounds(run.text, layoutBounds(run.bounds, zoom));
+
+// Ranges are in page coordinates. Preserve the clip, output scale and
+// other transforms while undoing the layout zoom.
+const useDisplayedSize = (ctx: CanvasRenderingContext2D, { scale, x, y }: LayoutZoom, spacing: string): void => {
+    ctx.transform(1 / scale, 0, 0, 1 / scale, -x / scale, -y / scale);
+    if (spacing?.endsWith('px') && typeof ctx.wordSpacing === 'string') {
+        ctx.wordSpacing = parseFloat(spacing) * scale + 'px';
+    }
+};
 
 /**
  * Native single-line inputs may paint value text into their padding area when
@@ -269,196 +437,84 @@ export const wrapTextToWidth = (
     ctx: CanvasRenderingContext2D,
     text: string,
     maxWidth: number,
-    noWrap: boolean
+    noWrap: boolean,
+    styles?: Pick<CSSParsedDeclaration, 'wordBreak' | 'overflowWrap' | 'letterSpacing'> & {
+        indent?: number;
+        first?: number;
+        end?: number;
+        hangSpaces?: boolean;
+        breakSpaces?: boolean;
+        /** Optional output for the emitted lines, excluding skipped rows. */
+        paragraphEnds?: boolean[];
+    }
 ): string[] => {
     const lines: string[] = [];
-    const paragraphs = text.split('\n');
-    for (const paragraph of paragraphs) {
-        if (noWrap) {
-            lines.push(paragraph);
+    const first = styles?.first ?? 0;
+    const end = styles?.end ?? Infinity;
+    let index = 0;
+    let width = maxWidth - (styles?.indent ?? 0);
+    const fits = (run: string) => measureLine(ctx, run, styles?.letterSpacing ?? 0) <= width;
+    const emit = (run: string, soft: boolean) => {
+        if (index >= first) {
+            // Pre-wrap spaces hang at soft breaks. They contribute no ink
+            // or alignment width.
+            let length = run.length;
+            if (soft && styles?.hangSpaces) {
+                while (length && (run[length - 1] === ' ' || run[length - 1] === '\t')) length--;
+            }
+            styles?.paragraphEnds?.push(!soft);
+            lines.push(length === run.length ? run : run.slice(0, length));
+        }
+        width = maxWidth;
+        return ++index >= end;
+    };
+    // break-spaces preserves each space at a soft break. Test each
+    // one against the remaining width, including a run at line start.
+    const tokens = styles?.breakSpaces ? /[ \t]|[^ \t-]+-?|-+/g : /[ \t]+|[^ \t-]+-?|-+/g;
+    // Stop scanning when all subsequent lines fall below the clip. Avoid
+    // allocating the full list of paragraphs, words or graphemes up front.
+    for (let start = 0, next = 0; start <= text.length; start = next + 1) {
+        next = text.indexOf('\n', start);
+        if (next < 0) next = text.length;
+        const paragraph = text.slice(start, next);
+        if (noWrap || !paragraph || (paragraph.length <= 256 && fits(paragraph))) {
+            if (emit(paragraph, false)) break;
             continue;
         }
-        const words = paragraph.split(/(\s+)/);
         let line = '';
-        for (const word of words) {
+        for (const [word] of paragraph.matchAll(tokens)) {
             const candidate = line + word;
-            if (ctx.measureText(candidate).width <= maxWidth || line === '') {
+            if ((styles && !styles.breakSpaces && (word[0] === ' ' || word[0] === '\t')) || fits(candidate)) {
                 line = candidate;
+                continue;
+            }
+            const withinWord =
+                styles?.wordBreak === WORD_BREAK.BREAK_ALL ||
+                (styles?.wordBreak !== WORD_BREAK.KEEP_ALL && hasCJKCharacters(word));
+            // overflow-wrap is a last resort. Try the normal break before
+            // the word first, even when the word cannot fit on a fresh line.
+            if (line && !withinWord) {
+                if (emit(line, true)) return lines;
+                line = '';
+            }
+            if (withinWord || (styles?.overflowWrap === OVERFLOW_WRAP.BREAK_WORD && !fits(word))) {
+                // Range offsets and string indices are UTF-16. Only break at
+                // grapheme boundaries, even if a single cluster is too wide.
+                for (const { segment: glyph } of getSegmenter('grapheme').segment(word)) {
+                    if (line && !fits(line + glyph)) {
+                        if (emit(line, true)) return lines;
+                        line = '';
+                    }
+                    line += glyph;
+                }
             } else {
-                lines.push(line);
                 line = word;
             }
         }
-        lines.push(line);
+        if (emit(line, false)) break;
     }
     return lines;
 };
-
-/**
- * Draw the triangle of `disclosure-open` and `disclosure-closed`, the default
- * markers of `<summary>`. The size and the 8px gap of an outside marker follow
- * Chromium.
- */
-const renderDisclosureMarker = (
-    ctx: CanvasRenderingContext2D,
-    textRenderer: TextRenderer,
-    container: ElementContainer,
-    styles: CSSParsedDeclaration,
-    open: boolean
-): void => {
-    const fontSize = styles.fontSize.number;
-    const size = fontSize * 0.66;
-    const inside = styles.listStylePosition === LIST_STYLE_POSITION.INSIDE;
-    const rtl = styles.direction === DIRECTION.RTL;
-    const content = contentBox(container);
-
-    ctx.save();
-    ctx.font = textRenderer.createFontStyle(styles)[0] ?? '';
-    ctx.textBaseline = 'alphabetic';
-    const { baseline, height } = measureFontMetrics(ctx, fontSize);
-    const lineHeight =
-        isIdentToken(styles.lineHeight) && styles.lineHeight.value === 'normal'
-            ? height
-            : computeLineHeight(styles.lineHeight, fontSize);
-
-    // The triangle stands on the baseline of the first line.
-    const bottom = content.top + (lineHeight - height) / 2 + baseline;
-    const y = bottom - size;
-    const start = inside ? 0 : -(size + 8);
-    // An outside marker is placed from the border box, an inside one from the content box.
-    const { left, width } = inside ? content : container.bounds;
-    const x = rtl ? left + width - start - size : left + start;
-
-    ctx.fillStyle = asString(styles.color);
-    if (container.markerText !== undefined) {
-        ctx.direction = rtl ? 'rtl' : 'ltr';
-        ctx.textAlign = inside === rtl ? 'right' : 'left';
-        ctx.fillText(container.markerText, rtl ? left + width : left, bottom);
-        ctx.restore();
-        return;
-    }
-    ctx.beginPath();
-    if (open) {
-        ctx.moveTo(x, y + size * 0.07);
-        ctx.lineTo(x + size, y + size * 0.07);
-        ctx.lineTo(x + size / 2, y + size * 0.93);
-    } else {
-        ctx.moveTo(rtl ? x + size : x, y);
-        ctx.lineTo(rtl ? x + size * 0.14 : x + size * 0.86, y + size / 2);
-        ctx.lineTo(rtl ? x + size : x, y + size);
-    }
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
-};
-
-/**
- * Render list-item marker (image or text).
- */
-export async function renderListMarker(
-    ctx: CanvasRenderingContext2D,
-    context: Context,
-    textRenderer: TextRenderer,
-    paint: ElementPaint,
-    container: ElementContainer,
-    styles: CSSParsedDeclaration
-): Promise<void> {
-    if (container.styles.listStyleImage !== null) {
-        const img = container.styles.listStyleImage;
-        if (img.type === CSSImageType.URL) {
-            const url = (img as CSSURLImage).url;
-            try {
-                const image = await context.cache.match(url);
-                if (!image) return;
-                // Browsers contain the image inside a 1em marker box and
-                // centre it on the first line's midline — matching the
-                // geometric markers below.
-                const fontSize = getAbsoluteValue(styles.fontSize, 0);
-                const naturalWidth = (image as HTMLImageElement).naturalWidth || image.width;
-                const naturalHeight = (image as HTMLImageElement).naturalHeight || image.height;
-                if (naturalWidth <= 0 || naturalHeight <= 0) {
-                    return;
-                }
-                const markerScale = Math.min(fontSize / naturalWidth, fontSize / naturalHeight);
-                const markerWidth = naturalWidth * markerScale;
-                const markerHeight = naturalHeight * markerScale;
-                const markerCenterY =
-                    container.bounds.top +
-                    getAbsoluteValue(container.styles.paddingTop, container.bounds.width) +
-                    computeLineHeight(styles.lineHeight, styles.fontSize.number) / 2;
-                ctx.drawImage(
-                    image,
-                    container.bounds.left - (markerWidth + 10),
-                    markerCenterY - markerHeight / 2,
-                    markerWidth,
-                    markerHeight
-                );
-            } catch (e) {
-                // Load failures are reported to onError once, by the cache.
-                context.logger.error(`Error loading list-style-image ${url}`);
-            }
-        }
-    } else if (paint.listValue && container.styles.listStyleType !== LIST_STYLE_TYPE.NONE) {
-        // Geometric markers (disc / circle / square) are drawn as shapes:
-        // rendering them as text glyphs relies on the font's bullet glyph,
-        // which is far smaller than the browser's marker (~0.36em circle).
-        const type = container.styles.listStyleType;
-        if (type === LIST_STYLE_TYPE.DISCLOSURE_OPEN || type === LIST_STYLE_TYPE.DISCLOSURE_CLOSED) {
-            renderDisclosureMarker(ctx, textRenderer, container, styles, type === LIST_STYLE_TYPE.DISCLOSURE_OPEN);
-        } else if (
-            type === LIST_STYLE_TYPE.DISC ||
-            type === LIST_STYLE_TYPE.CIRCLE ||
-            type === LIST_STYLE_TYPE.SQUARE
-        ) {
-            const size = styles.fontSize.number * 0.45;
-            const cx = container.bounds.left - size * 0.9;
-            const cy =
-                container.bounds.top +
-                getAbsoluteValue(container.styles.paddingTop, container.bounds.width) +
-                computeLineHeight(styles.lineHeight, styles.fontSize.number) / 2;
-            ctx.save();
-            ctx.fillStyle = asString(styles.color);
-            ctx.beginPath();
-            if (type === LIST_STYLE_TYPE.SQUARE) {
-                ctx.rect(cx - size / 2, cy - size / 2, size, size);
-            } else {
-                ctx.arc(cx, cy, size / 2, 0, Math.PI * 2);
-                if (type === LIST_STYLE_TYPE.CIRCLE) {
-                    ctx.strokeStyle = asString(styles.color);
-                    ctx.lineWidth = size * 0.18;
-                }
-            }
-            if (type === LIST_STYLE_TYPE.CIRCLE) {
-                ctx.stroke();
-            } else {
-                ctx.fill();
-            }
-            ctx.restore();
-        } else {
-            const [font] = textRenderer.createFontStyle(styles);
-            ctx.font = font ?? '';
-            ctx.fillStyle = asString(styles.color);
-            ctx.textBaseline = 'middle';
-            ctx.textAlign = 'right';
-
-            const bounds = new Bounds(
-                container.bounds.left,
-                container.bounds.top + getAbsoluteValue(container.styles.paddingTop, container.bounds.width),
-                container.bounds.width,
-                computeLineHeight(styles.lineHeight, styles.fontSize.number) / 2 + 1
-            );
-
-            textRenderer.renderTextWithLetterSpacing(
-                new TextBounds(paint.listValue, bounds),
-                styles.letterSpacing,
-                computeLineHeight(styles.lineHeight, styles.fontSize.number) / 2 + 2,
-                styles.writingMode
-            );
-            ctx.textBaseline = 'bottom';
-            ctx.textAlign = 'left';
-        }
-    }
-}
 
 /**
  * Type guard for text input containers.
@@ -470,7 +526,7 @@ const isTextInputElement = (
         return true;
     } else if (container instanceof SelectElementContainer) {
         return true;
-    } else if (container instanceof InputElementContainer && !INPUT_TYPES_WITHOUT_VALUE_TEXT.has(container.type)) {
+    } else if (container instanceof InputElementContainer && container.paintsText) {
         return true;
     }
     return false;

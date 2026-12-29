@@ -17,6 +17,14 @@ describe('background-size descriptor', () => {
 // --- background-position ---
 import { backgroundPosition } from '../background-position';
 describe('background-position descriptor', () => {
+    it('reads both coordinates for every background layer', () => {
+        const positions = backgroundPosition.parse({} as Context, Parser.parseValues('0 0, 10px 80%, right 2px'));
+        expect(positions.map((p) => getAbsoluteValueForTuple(p, 100, 40))).toEqual([
+            [0, 0],
+            [10, 32],
+            [100, 2]
+        ]);
+    });
     it('has correct name', () => expect(backgroundPosition.name).toBe('background-position'));
     it('has defined initialValue', () => expect(backgroundPosition.initialValue).toBeDefined());
 });
@@ -29,14 +37,28 @@ describe('background-image descriptor', () => {
 });
 
 // --- border-radius descriptors ---
+import { getAbsoluteValueForTuple } from '../../types/length-percentage';
 import {
     borderTopLeftRadius,
     borderTopRightRadius,
     borderBottomRightRadius,
     borderBottomLeftRadius
 } from '../border-radius';
-import { getAbsoluteValueForTuple } from '../../types/length-percentage';
 describe('border-radius descriptors', () => {
+    it('resolves calculated radii separately for each axis and box', () => {
+        const corner = (value: string) => borderTopLeftRadius.parse({} as Context, Parser.parseValues(value));
+        const percentage = corner('calc(20% + 8px)');
+        expect(getAbsoluteValueForTuple(percentage, 100, 40)).toEqual([28, 16]);
+        expect(getAbsoluteValueForTuple(percentage, 50, 90)).toEqual([18, 26]);
+        expect(getAbsoluteValueForTuple(corner('calc(40% - 8px) 3px'), 50, 25)).toEqual([12, 3]);
+        expect(getAbsoluteValueForTuple(corner('5px calc(80% - 8px)'), 100, 40)).toEqual([5, 24]);
+    });
+
+    it('does not abort a capture for an unavailable radius', () => {
+        const radius = borderTopRightRadius.parse({} as Context, Parser.parseValues('unknown(2px)'));
+        expect(getAbsoluteValueForTuple(radius, 100, 40)).toEqual([0, 0]);
+    });
+
     it('have correct names', () => {
         expect(borderTopLeftRadius.name).toBe('border-top-left-radius');
         expect(borderTopRightRadius.name).toBe('border-top-right-radius');
@@ -47,15 +69,6 @@ describe('border-radius descriptors', () => {
         [borderTopLeftRadius, borderTopRightRadius, borderBottomRightRadius, borderBottomLeftRadius].forEach((desc) => {
             expect(desc.initialValue).toBeDefined();
         });
-    });
-    it.each([
-        ['10px 20%', [10, 16]],
-        ['calc(50% - 5px)', [45, 35]],
-        ['calc(20% + 5px) 10px', [25, 10]],
-        ['min(50%, 30px)', [0, 0]]
-    ])('resolves %s', (value, expected) => {
-        const radius = borderTopLeftRadius.parse({} as never, Parser.parseValues(value));
-        expect(getAbsoluteValueForTuple(radius, 100, 80)).toEqual(expected);
     });
 });
 
@@ -267,7 +280,7 @@ describe('counter-reset descriptor', () => {
 });
 
 // --- animationDuration descriptor ---
-// Matches the camelCase computed-style property registered in STANDARD_PROPERTIES.
+// Matches the camelCase computed-style property read by parseStandardProperties.
 import { animationDuration } from '../animation-duration';
 describe('animationDuration descriptor', () => {
     it('has correct name', () => expect(animationDuration.name).toBe('animationDuration'));

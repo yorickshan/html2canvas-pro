@@ -1,5 +1,5 @@
-import { Context } from '../../core/context';
-import { IPropertyIdentValueDescriptor, PropertyDescriptorParsingType } from '../property-descriptor';
+import { keyword } from '../property-descriptor';
+
 export const enum LIST_STYLE_TYPE {
     NONE = -1,
     DISC = 0,
@@ -58,122 +58,60 @@ export const enum LIST_STYLE_TYPE {
     HEBREW = 52
 }
 
-export const listStyleType: IPropertyIdentValueDescriptor<LIST_STYLE_TYPE> = {
-    name: 'list-style-type',
-    initialValue: 'none',
-    prefix: false,
-    type: PropertyDescriptorParsingType.IDENT_VALUE,
-    parse: (_context: Context, type: string) => {
-        switch (type) {
-            case 'disc':
-                return LIST_STYLE_TYPE.DISC;
-            case 'circle':
-                return LIST_STYLE_TYPE.CIRCLE;
-            case 'square':
-                return LIST_STYLE_TYPE.SQUARE;
-            case 'decimal':
-                return LIST_STYLE_TYPE.DECIMAL;
-            case 'cjk-decimal':
-                return LIST_STYLE_TYPE.CJK_DECIMAL;
-            case 'decimal-leading-zero':
-                return LIST_STYLE_TYPE.DECIMAL_LEADING_ZERO;
-            case 'lower-roman':
-                return LIST_STYLE_TYPE.LOWER_ROMAN;
-            case 'upper-roman':
-                return LIST_STYLE_TYPE.UPPER_ROMAN;
-            case 'lower-greek':
-                return LIST_STYLE_TYPE.LOWER_GREEK;
-            case 'lower-alpha':
-                return LIST_STYLE_TYPE.LOWER_ALPHA;
-            case 'upper-alpha':
-                return LIST_STYLE_TYPE.UPPER_ALPHA;
-            case 'arabic-indic':
-                return LIST_STYLE_TYPE.ARABIC_INDIC;
-            case 'armenian':
-                return LIST_STYLE_TYPE.ARMENIAN;
-            case 'bengali':
-                return LIST_STYLE_TYPE.BENGALI;
-            case 'cambodian':
-                return LIST_STYLE_TYPE.CAMBODIAN;
-            case 'cjk-earthly-branch':
-                return LIST_STYLE_TYPE.CJK_EARTHLY_BRANCH;
-            case 'cjk-heavenly-stem':
-                return LIST_STYLE_TYPE.CJK_HEAVENLY_STEM;
-            case 'cjk-ideographic':
-                return LIST_STYLE_TYPE.CJK_IDEOGRAPHIC;
-            case 'devanagari':
-                return LIST_STYLE_TYPE.DEVANAGARI;
-            case 'ethiopic-numeric':
-                return LIST_STYLE_TYPE.ETHIOPIC_NUMERIC;
-            case 'georgian':
-                return LIST_STYLE_TYPE.GEORGIAN;
-            case 'gujarati':
-                return LIST_STYLE_TYPE.GUJARATI;
-            case 'gurmukhi':
-                return LIST_STYLE_TYPE.GURMUKHI;
-            case 'hebrew':
-                return LIST_STYLE_TYPE.HEBREW;
-            case 'hiragana':
-                return LIST_STYLE_TYPE.HIRAGANA;
-            case 'hiragana-iroha':
-                return LIST_STYLE_TYPE.HIRAGANA_IROHA;
-            case 'japanese-formal':
-                return LIST_STYLE_TYPE.JAPANESE_FORMAL;
-            case 'japanese-informal':
-                return LIST_STYLE_TYPE.JAPANESE_INFORMAL;
-            case 'kannada':
-                return LIST_STYLE_TYPE.KANNADA;
-            case 'katakana':
-                return LIST_STYLE_TYPE.KATAKANA;
-            case 'katakana-iroha':
-                return LIST_STYLE_TYPE.KATAKANA_IROHA;
-            case 'khmer':
-                return LIST_STYLE_TYPE.KHMER;
-            case 'korean-hangul-formal':
-                return LIST_STYLE_TYPE.KOREAN_HANGUL_FORMAL;
-            case 'korean-hanja-formal':
-                return LIST_STYLE_TYPE.KOREAN_HANJA_FORMAL;
-            case 'korean-hanja-informal':
-                return LIST_STYLE_TYPE.KOREAN_HANJA_INFORMAL;
-            case 'lao':
-                return LIST_STYLE_TYPE.LAO;
-            case 'lower-armenian':
-                return LIST_STYLE_TYPE.LOWER_ARMENIAN;
-            case 'malayalam':
-                return LIST_STYLE_TYPE.MALAYALAM;
-            case 'mongolian':
-                return LIST_STYLE_TYPE.MONGOLIAN;
-            case 'myanmar':
-                return LIST_STYLE_TYPE.MYANMAR;
-            case 'oriya':
-                return LIST_STYLE_TYPE.ORIYA;
-            case 'persian':
-                return LIST_STYLE_TYPE.PERSIAN;
-            case 'simp-chinese-formal':
-                return LIST_STYLE_TYPE.SIMP_CHINESE_FORMAL;
-            case 'simp-chinese-informal':
-                return LIST_STYLE_TYPE.SIMP_CHINESE_INFORMAL;
-            case 'tamil':
-                return LIST_STYLE_TYPE.TAMIL;
-            case 'telugu':
-                return LIST_STYLE_TYPE.TELUGU;
-            case 'thai':
-                return LIST_STYLE_TYPE.THAI;
-            case 'tibetan':
-                return LIST_STYLE_TYPE.TIBETAN;
-            case 'trad-chinese-formal':
-                return LIST_STYLE_TYPE.TRAD_CHINESE_FORMAL;
-            case 'trad-chinese-informal':
-                return LIST_STYLE_TYPE.TRAD_CHINESE_INFORMAL;
-            case 'upper-armenian':
-                return LIST_STYLE_TYPE.UPPER_ARMENIAN;
-            case 'disclosure-open':
-                return LIST_STYLE_TYPE.DISCLOSURE_OPEN;
-            case 'disclosure-closed':
-                return LIST_STYLE_TYPE.DISCLOSURE_CLOSED;
-            case 'none':
-            default:
-                return LIST_STYLE_TYPE.NONE;
-        }
-    }
-};
+export const listStyleType = keyword<LIST_STYLE_TYPE>('list-style-type', 'none', LIST_STYLE_TYPE.NONE, {
+    disc: LIST_STYLE_TYPE.DISC,
+    circle: LIST_STYLE_TYPE.CIRCLE,
+    square: LIST_STYLE_TYPE.SQUARE,
+    decimal: LIST_STYLE_TYPE.DECIMAL,
+    'cjk-decimal': LIST_STYLE_TYPE.CJK_DECIMAL,
+    'decimal-leading-zero': LIST_STYLE_TYPE.DECIMAL_LEADING_ZERO,
+    'lower-roman': LIST_STYLE_TYPE.LOWER_ROMAN,
+    'upper-roman': LIST_STYLE_TYPE.UPPER_ROMAN,
+    'lower-greek': LIST_STYLE_TYPE.LOWER_GREEK,
+    'lower-latin': LIST_STYLE_TYPE.LOWER_ALPHA,
+    'lower-alpha': LIST_STYLE_TYPE.LOWER_ALPHA,
+    'upper-latin': LIST_STYLE_TYPE.UPPER_ALPHA,
+    'upper-alpha': LIST_STYLE_TYPE.UPPER_ALPHA,
+    'arabic-indic': LIST_STYLE_TYPE.ARABIC_INDIC,
+    armenian: LIST_STYLE_TYPE.ARMENIAN,
+    bengali: LIST_STYLE_TYPE.BENGALI,
+    cambodian: LIST_STYLE_TYPE.CAMBODIAN,
+    'cjk-earthly-branch': LIST_STYLE_TYPE.CJK_EARTHLY_BRANCH,
+    'cjk-heavenly-stem': LIST_STYLE_TYPE.CJK_HEAVENLY_STEM,
+    'cjk-ideographic': LIST_STYLE_TYPE.CJK_IDEOGRAPHIC,
+    devanagari: LIST_STYLE_TYPE.DEVANAGARI,
+    'ethiopic-numeric': LIST_STYLE_TYPE.ETHIOPIC_NUMERIC,
+    georgian: LIST_STYLE_TYPE.GEORGIAN,
+    gujarati: LIST_STYLE_TYPE.GUJARATI,
+    gurmukhi: LIST_STYLE_TYPE.GURMUKHI,
+    hebrew: LIST_STYLE_TYPE.HEBREW,
+    hiragana: LIST_STYLE_TYPE.HIRAGANA,
+    'hiragana-iroha': LIST_STYLE_TYPE.HIRAGANA_IROHA,
+    'japanese-formal': LIST_STYLE_TYPE.JAPANESE_FORMAL,
+    'japanese-informal': LIST_STYLE_TYPE.JAPANESE_INFORMAL,
+    kannada: LIST_STYLE_TYPE.KANNADA,
+    katakana: LIST_STYLE_TYPE.KATAKANA,
+    'katakana-iroha': LIST_STYLE_TYPE.KATAKANA_IROHA,
+    khmer: LIST_STYLE_TYPE.KHMER,
+    'korean-hangul-formal': LIST_STYLE_TYPE.KOREAN_HANGUL_FORMAL,
+    'korean-hanja-formal': LIST_STYLE_TYPE.KOREAN_HANJA_FORMAL,
+    'korean-hanja-informal': LIST_STYLE_TYPE.KOREAN_HANJA_INFORMAL,
+    lao: LIST_STYLE_TYPE.LAO,
+    'lower-armenian': LIST_STYLE_TYPE.LOWER_ARMENIAN,
+    malayalam: LIST_STYLE_TYPE.MALAYALAM,
+    mongolian: LIST_STYLE_TYPE.MONGOLIAN,
+    myanmar: LIST_STYLE_TYPE.MYANMAR,
+    oriya: LIST_STYLE_TYPE.ORIYA,
+    persian: LIST_STYLE_TYPE.PERSIAN,
+    'simp-chinese-formal': LIST_STYLE_TYPE.SIMP_CHINESE_FORMAL,
+    'simp-chinese-informal': LIST_STYLE_TYPE.SIMP_CHINESE_INFORMAL,
+    tamil: LIST_STYLE_TYPE.TAMIL,
+    telugu: LIST_STYLE_TYPE.TELUGU,
+    thai: LIST_STYLE_TYPE.THAI,
+    tibetan: LIST_STYLE_TYPE.TIBETAN,
+    'trad-chinese-formal': LIST_STYLE_TYPE.TRAD_CHINESE_FORMAL,
+    'trad-chinese-informal': LIST_STYLE_TYPE.TRAD_CHINESE_INFORMAL,
+    'upper-armenian': LIST_STYLE_TYPE.UPPER_ARMENIAN,
+    'disclosure-open': LIST_STYLE_TYPE.DISCLOSURE_OPEN,
+    'disclosure-closed': LIST_STYLE_TYPE.DISCLOSURE_CLOSED
+});

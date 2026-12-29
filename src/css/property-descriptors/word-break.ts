@@ -1,25 +1,12 @@
-import { IPropertyIdentValueDescriptor, PropertyDescriptorParsingType } from '../property-descriptor';
-import { Context } from '../../core/context';
+import { keyword } from '../property-descriptor';
+
 export enum WORD_BREAK {
     NORMAL = 'normal',
     BREAK_ALL = 'break-all',
     KEEP_ALL = 'keep-all'
 }
 
-export const wordBreak: IPropertyIdentValueDescriptor<WORD_BREAK> = {
-    name: 'word-break',
-    initialValue: 'normal',
-    prefix: false,
-    type: PropertyDescriptorParsingType.IDENT_VALUE,
-    parse: (_context: Context, wordBreak: string): WORD_BREAK => {
-        switch (wordBreak) {
-            case 'break-all':
-                return WORD_BREAK.BREAK_ALL;
-            case 'keep-all':
-                return WORD_BREAK.KEEP_ALL;
-            case 'normal':
-            default:
-                return WORD_BREAK.NORMAL;
-        }
-    }
-};
+export const wordBreak = keyword<WORD_BREAK>('word-break', 'normal', WORD_BREAK.NORMAL, {
+    'break-all': WORD_BREAK.BREAK_ALL,
+    'keep-all': WORD_BREAK.KEEP_ALL
+});

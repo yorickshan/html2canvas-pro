@@ -1,6 +1,8 @@
-import { deepStrictEqual } from 'assert';
+import { deepStrictEqual, strictEqual, throws } from 'assert';
+// Gradients also consume the image types. Load a gradient before the dispatcher.
+import { linearGradient } from '../functions/linear-gradient';
 import { Parser } from '../../syntax/parser';
-import { CSSImageType, image } from '../image';
+import { CSSImageType, image, isSupportedImage } from '../image';
 import { color } from '../color';
 import { pack } from '../color-utilities';
 import { FLAG_INTEGER, TokenType } from '../../syntax/tokenizer';
@@ -28,6 +30,19 @@ describe('types', () => {
     });
 
     describe('<image>', () => {
+        it('dispatches gradients after an independent parser import', () => {
+            const token = Parser.parseValue('linear-gradient(red, blue)');
+            if (token.type !== TokenType.FUNCTION) throw new Error('Expected a gradient');
+            strictEqual(isSupportedImage(token), true);
+            deepStrictEqual(image.parse(context, token), linearGradient(context, token.values));
+        });
+
+        it.each(['constructor', '__proto__', 'toString', 'future-gradient'])('rejects unsupported %s()', (name) => {
+            const token = Parser.parseValue(name + '(red, blue)');
+            strictEqual(isSupportedImage(token), false);
+            throws(() => image.parse(context, token), /unsupported image function/);
+        });
+
         describe('parsing', () => {
             describe('url', () => {
                 it('url(test.jpg)', () =>

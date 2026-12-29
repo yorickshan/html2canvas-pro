@@ -1,22 +1,15 @@
-import { IPropertyIdentValueDescriptor, PropertyDescriptorParsingType } from '../property-descriptor';
-import { Context } from '../../core/context';
+import { keyword } from '../property-descriptor';
+
 export const enum LIST_STYLE_POSITION {
     INSIDE = 0,
     OUTSIDE = 1
 }
 
-export const listStylePosition: IPropertyIdentValueDescriptor<LIST_STYLE_POSITION> = {
-    name: 'list-style-position',
-    initialValue: 'outside',
-    prefix: false,
-    type: PropertyDescriptorParsingType.IDENT_VALUE,
-    parse: (_context: Context, position: string) => {
-        switch (position) {
-            case 'inside':
-                return LIST_STYLE_POSITION.INSIDE;
-            case 'outside':
-            default:
-                return LIST_STYLE_POSITION.OUTSIDE;
-        }
+export const listStylePosition = keyword<LIST_STYLE_POSITION>(
+    'list-style-position',
+    'outside',
+    LIST_STYLE_POSITION.OUTSIDE,
+    {
+        inside: LIST_STYLE_POSITION.INSIDE
     }
-};
+);

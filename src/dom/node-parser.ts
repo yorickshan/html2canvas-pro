@@ -1,17 +1,25 @@
+import type { CanvasLanguage } from '../css/grouped/font-styles';
 import { CSSParsedDeclaration } from '../css';
-import { ElementContainer, ElementContainerOptions } from './element-container';
-import { TextContainer } from './text-container';
+import { ElementContainer, type ElementContainerOptions, hasListMarker } from './element-container';
+import { effectiveZoom, layoutBounds, textRectScale, type LayoutZoom } from './layout-zoom';
+import { elementLanguage, TextContainer } from './text-container';
 import { ImageElementContainer } from './replaced-elements/image-element-container';
 import { CanvasElementContainer } from './replaced-elements/canvas-element-container';
 import { SVGElementContainer } from './replaced-elements/svg-element-container';
 import { LIElementContainer } from './elements/li-element-container';
 import { OLElementContainer } from './elements/ol-element-container';
-import { InputElementContainer } from './replaced-elements/input-element-container';
+import {
+    InputElementContainer,
+    type InputProbe,
+    measureInputInsets
+} from './replaced-elements/input-element-container';
 import { SelectElementContainer } from './elements/select-element-container';
 import { TextareaElementContainer } from './elements/textarea-element-container';
 import { IFrameElementContainer } from './replaced-elements/iframe-element-container';
 import { Context } from '../core/context';
+import { TRANSPARENT_COLOR } from '../css/types/color';
 import {
+    composedParent,
     isBodyElement,
     isCanvasElement,
     isDetailsElement,
@@ -28,138 +36,224 @@ import {
     isTextNode
 } from './node-type-guards';
 
-import { contains } from '../core/bitwise';
 import { ISOLATION } from '../css/property-descriptors/isolation';
-import { WILL_CHANGE } from '../css/property-descriptors/will-change';
 import { CLIP_PATH_TYPE } from '../css/property-descriptors/clip-path';
+import { bodyOverflowPropagates, rootPaintClip } from '../css/property-descriptors/overflow';
 import { CONTAIN } from '../css/property-descriptors/contain';
 import { DISPLAY } from '../css/property-descriptors/display';
 import { MIX_BLEND_MODE } from '../css/property-descriptors/mix-blend-mode';
+import { POSITION } from '../css/property-descriptors/position';
 import { Bounds } from '../css/layout/bounds';
-import { TextBounds } from '../css/layout/text';
+import { hasTextDecoration, type TextMeasurement } from '../css/layout/text';
+import { LRUMap } from '../core/lru-map';
+import { isGecko } from '../core/paint-model';
+import { skipsContents } from './content-visibility';
+import { skipsDetailsContent } from './details';
+import { isVerticalWritingMode } from '../css/property-descriptors/writing-mode';
+import { LineTarget, measureLineBoxes } from './line-measurement';
+import { isListOwner, listItem, numberMarkers, type ListItem } from './list-item-counter';
+import { resolveControlBorders } from './control-border';
+import { isLoadedRasterEmbed } from './clone-resources';
+import { resolveBackgroundAttachment, type AttachmentState } from './background-attachment';
 
-const LIST_OWNERS = ['OL', 'UL', 'MENU'];
+interface TreeOptions extends ElementContainerOptions, TextMeasurement, AttachmentState {
+    cspNonce?: string;
+    backgroundSource?: HTMLElement;
+    frameStyle?: CSSStyleDeclaration;
+    svgUrls?: LRUMap<string, string>;
+    lineBoxes?: LineTarget[];
+    inputProbes?: InputProbe[];
+    listItems?: ListItem[];
+}
+
+// These containers paint their value or bitmap. Their DOM may contain
+// fallback text, an old default value, options, or SVG that was serialized.
+const paintsOwnContents = (element: Element, container: ElementContainer): boolean =>
+    isTextareaElement(element) ||
+    isSelectElement(element) ||
+    isCanvasElement(element) ||
+    isSVGElement(element) ||
+    container instanceof ImageElementContainer;
 
 // A client rect includes every ancestor's CSS zoom. The renderer applies
 // those transforms again, each around its own layout-space top-left corner.
 // Keep the inverse mapping for the whole branch, including text and slots.
-type Zoom = { scale: number; x: number; y: number };
-
-const layoutBounds = (rect: Bounds, zoom: Zoom): Bounds =>
-    new Bounds(
-        (rect.left - zoom.x) / zoom.scale,
-        (rect.top - zoom.y) / zoom.scale,
-        rect.width / zoom.scale,
-        rect.height / zoom.scale
-    );
-
-const applyZoom = (container: ElementContainer, parent?: Zoom): Zoom | undefined => {
+const applyZoom = (container: ElementContainer, parent?: LayoutZoom): LayoutZoom | undefined => {
     const own = container.styles.zoom || 1;
     const rect = container.bounds;
+    if (!parent && own === 1) return;
     if (parent) container.bounds = layoutBounds(rect, parent);
-    if (own === 1) return parent;
-    const { left, top, width, height } = container.bounds;
-    container.bounds = new Bounds(left, top, width / own, height / own);
-    const scale = (parent?.scale ?? 1) * own;
-    return { scale, x: rect.left - left * scale, y: rect.top - top * scale };
+    let zoom = parent;
+    if (own !== 1) {
+        const { left, top, width, height } = container.bounds;
+        container.bounds = new Bounds(left, top, width / own, height / own);
+        const scale = (parent?.scale ?? 1) * own;
+        zoom = { scale, x: rect.left - left * scale, y: rect.top - top * scale };
+    }
+    if (zoom && container.controlBounds) container.controlBounds = layoutBounds(container.controlBounds, zoom);
+    if (zoom && container instanceof TextareaElementContainer) container.adjustZoomedBorder(zoom.scale);
+    return (container.layoutZoom = zoom);
 };
 
-/**
- * Browsers skip the contents of a closed `<details>` through
- * `::details-content { content-visibility: hidden }`. The computed styles of
- * the children do not show it, and they still report layout boxes. Authors can
- * override that rule to keep the contents visible.
- */
-const isCollapsedDetails = (node: Node): boolean => {
-    if (!isElementNode(node) || !isDetailsElement(node) || node.open) return false;
-    // Engines without the pseudo-element can return the styles of <details> instead.
-    if (!globalThis.CSS?.supports?.('selector(::details-content)')) return true;
-    const view = node.ownerDocument.defaultView;
-    return view?.getComputedStyle(node, '::details-content').contentVisibility !== 'visible';
+// Capture these live values once, before any constructor can register
+// an image, serialize markup or descend into a frame. Inherited visibility
+// may still be overridden below this element.
+const inspectStyle = (context: Context, element: Element) => {
+    const computed = context.config.window.getComputedStyle(element, null);
+    const display = computed.display;
+    const opacity = display === 'contents' || display === 'none' ? '1' : computed.opacity;
+    return { computed, display, opacity, skipContents: opacity !== '0' && skipsContents(element, computed, display) };
 };
 
-/** The first `<summary>` and the pseudo-elements of `<details>` are outside its collapsible contents. */
-const isShownWhenCollapsed = (child: Node): boolean =>
-    isElementNode(child) &&
-    (child.tagName === 'HTML2CANVASPSEUDOELEMENT' || child === child.parentElement?.querySelector(':scope > summary'));
+const pruned = (style: ReturnType<typeof inspectStyle>): boolean => style.display === 'none' || style.opacity === '0';
 
 const parseNodeTree = (
     context: Context,
     node: Node,
     parent: ElementContainer,
     root: ElementContainer,
-    zoom: Zoom | undefined,
-    options: ElementContainerOptions = {}
+    options: TreeOptions,
+    layoutParent: ElementContainer = parent
 ) => {
-    const collapsed = isCollapsedDetails(node);
+    // Keep the slot's own style and box. Only substitute its children,
+    // including bare text (issue #226). Nested slots keep their own styles.
+    if (isElementNode(node)) {
+        if (isSlotElement(node)) {
+            const assigned = node.assignedNodes?.();
+            if (assigned?.length) {
+                for (const child of assigned) parseChildNode(context, child, parent, root, layoutParent, options);
+                return;
+            }
+        } else if (isDetailsElement(node) && skipsDetailsContent(node)) {
+            // Only the first direct summary and the host's generated boxes
+            // live outside ::details-content. Do not load hidden resources.
+            let heading = false;
+            for (let child = node.firstElementChild; child; child = child.nextElementSibling) {
+                if (!heading && child.tagName === 'SUMMARY') heading = true;
+                else if (child.tagName !== 'HTML2CANVASPSEUDOELEMENT') continue;
+                parseChildNode(context, child, parent, root, layoutParent, options);
+            }
+            return;
+        }
+    }
+    if (hasListMarker(parent)) (options.lineBoxes ??= []).push(parent);
     for (let childNode = node.firstChild, nextNode; childNode; childNode = nextNode) {
         nextNode = childNode.nextSibling;
-        if (collapsed && !isShownWhenCollapsed(childNode)) continue;
-        parseChildNode(context, childNode, parent, root, zoom, options);
+        parseChildNode(context, childNode, parent, root, layoutParent, options);
     }
 };
 
-/**
- * Parse a single node as a child of `parent`.
- *
- * Separated from the tree walk so that nodes assigned to a `<slot>` (including
- * bare text nodes, which have no child nodes) can be parsed directly. Without
- * this, slotted shadow-DOM content such as web component labels was silently
- * dropped because `parseNodeTree` only iterates `node.firstChild` (issue #226).
- */
 const parseChildNode = (
     context: Context,
     childNode: Node,
     parent: ElementContainer,
     root: ElementContainer,
-    zoom: Zoom | undefined,
-    options: ElementContainerOptions = {}
+    layoutParent: ElementContainer,
+    options: TreeOptions
 ) => {
+    const zoom = parent.layoutZoom;
     // Fixes #2238 #1624 - Fix the issue of TextNode content being overlooked in rendering due to being perceived as blank by trim().
     if (isTextNode(childNode) && childNode.data.length > 0) {
-        const textContainer = new TextContainer(context, childNode, parent.styles);
-        if (zoom) {
-            textContainer.textBounds = textContainer.textBounds.map(
-                (tb) => new TextBounds(tb.text, layoutBounds(tb.bounds, zoom))
-            );
+        // Zoom changes the selected face and the unit of the DOM advance.
+        const scale = textRectScale(zoom);
+        const textContainer = new TextContainer(context, childNode, parent.styles, zoom ? undefined : options, scale);
+        // Gecko expands horizontal text ranges to include fallback faces,
+        // even though the primary font still sets the alphabetic baseline.
+        if (
+            isGecko() &&
+            textContainer.textBounds.length &&
+            (/[\u0100-\uffff]/.test(textContainer.text) ||
+                (parent.styles.textEmphasisStyle && parent.styles.textEmphasisPosition.auto)) &&
+            !isVerticalWritingMode(parent.styles.writingMode)
+        ) {
+            (options.lineBoxes ??= []).push({
+                styles: parent.styles,
+                runs: textContainer.textBounds,
+                zoom: zoom?.scale
+            });
         }
         parent.textNodes.push(textContainer);
     } else if (isElementNode(childNode)) {
-        if (isSlotElement(childNode) && childNode.assignedNodes) {
-            // Slotted content is laid out at the slot's position: parse each
-            // assigned node (text or element) as a direct child of the slot's
-            // parent container.
-            const assigned = childNode.assignedNodes({ flatten: true });
-            if (assigned.length) {
-                assigned.forEach((node) => parseChildNode(context, node, parent, root, zoom, options));
-            } else {
-                parseNodeTree(context, childNode, parent, root, zoom, options);
+        const style = inspectStyle(context, childNode);
+        const item = style.display?.includes('list-item');
+        if (pruned(style)) {
+            if (item) (options.listItems ??= []).push(listItem(context, childNode, style.computed));
+            return;
+        }
+        const container = createContainer(context, childNode, options, zoom, {
+            normalizeDom: options.normalizeDom,
+            parentZoom: zoom?.scale ?? 1,
+            controlBorders: options.controlBorders,
+            // Share only primitive border measurements within this parse.
+            tableBorders: style.display === 'table-cell' ? (options.tableBorders ??= new WeakMap()) : undefined,
+            style
+        });
+        if (container.styles.isSubtreeVisible()) {
+            // Only the element that supplied the viewport colour loses its
+            // local fill. Its images, borders and descendants are unaffected.
+            if (childNode === options.backgroundSource) container.styles.backgroundColor = TRANSPARENT_COLOR;
+            if (
+                options.frameStyle &&
+                parent === root &&
+                isBodyElement(childNode) &&
+                bodyOverflowPropagates(options.frameStyle, style.computed)
+            )
+                container.viewportOverflow = true;
+            if (parent.fieldset?.legend === childNode) container.isLegend = true;
+            // Empty lang explicitly resets the inherited language.
+            const language = childNode.getAttribute('lang') ?? parent.styles.language;
+            if (language !== undefined) container.styles.language = language;
+            const childZoom = applyZoom(container, zoom);
+            if (container.styles.backgroundAttachment)
+                resolveBackgroundAttachment(context, childNode, style.computed, container, options);
+            if (
+                hasTextDecoration(parent.styles) &&
+                !isAtomicInline(container.styles) &&
+                container.styles.position !== POSITION.ABSOLUTE &&
+                container.styles.position !== POSITION.FIXED &&
+                (!container.styles.isFloating() || layoutParent.styles.isFlexOrGrid()) &&
+                !paintsOwnContents(childNode, container)
+            ) {
+                container.styles.decorationParent = parent.styles;
+            }
+            const indexedItem = !container.styles.zIndex.auto && layoutParent.styles.isFlexOrGrid();
+            if (
+                indexedItem ||
+                createsRealStackingContext(container) ||
+                (isBodyElement(childNode) && root.styles.isTransparent())
+            ) {
+                container.createsRealStackingContext = true;
+            } else if (createsStackingContext(container.styles)) {
+                container.createsStackingContext = true;
+            }
+
+            if (item) (options.listItems ??= []).push(listItem(context, childNode, style.computed, container));
+            const outer = options.listItems;
+            if (isListOwner(childNode)) {
+                container.isListOwner = true;
+                options.listItems = undefined;
+            }
+
+            layoutParent.elements.push(container);
+            if (!style.skipContents && (childNode.shadowRoot || !paintsOwnContents(childNode, container))) {
+                // A boxless wrapper can own styled text. Its element children
+                // participate directly in the surrounding flex/grid order.
+                // Retain local zoom boundaries for the layout transform.
+                const items =
+                    container.styles.display === DISPLAY.CONTENTS &&
+                    childZoom === zoom &&
+                    layoutParent.styles.isFlexOrGrid()
+                        ? layoutParent
+                        : container;
+                parseNodeTree(context, childNode.shadowRoot ?? childNode, container, root, options, items);
+            }
+            if (container.isListOwner) {
+                numberMarkers(context, childNode, style.computed, options.listItems);
+                options.listItems = outer;
             }
         } else {
-            const container = createContainer(context, childNode, options);
-            if (container.styles.isSubtreeVisible()) {
-                const childZoom = applyZoom(container, zoom);
-                const indexedItem = !container.styles.zIndex.auto && parent.styles.isFlexOrGrid();
-                if (indexedItem || createsRealStackingContext(childNode, container, root)) {
-                    container.createsRealStackingContext = true;
-                } else if (createsStackingContext(container.styles)) {
-                    container.createsStackingContext = true;
-                }
-
-                if (LIST_OWNERS.indexOf(childNode.tagName) !== -1) {
-                    container.isListOwner = true;
-                }
-
-                parent.elements.push(container);
-                if (childNode.shadowRoot) {
-                    parseNodeTree(context, childNode.shadowRoot, container, root, childZoom, options);
-                } else if (!isTextareaElement(childNode) && !isSVGElement(childNode) && !isSelectElement(childNode)) {
-                    parseNodeTree(context, childNode, container, root, childZoom, options);
-                }
-            } else {
-                // Pruned nodes are never reached by the root cleanup.
-                container.restoreTree();
-            }
+            // Pruned nodes are never reached by the root cleanup.
+            container.restoreTree();
         }
     }
 };
@@ -167,9 +261,13 @@ const parseChildNode = (
 const createContainer = (
     context: Context,
     element: Element,
-    options: ElementContainerOptions = {}
+    tree: TreeOptions,
+    zoom?: LayoutZoom,
+    options: ElementContainerOptions = tree
 ): ElementContainer => {
-    if (isImageElement(element)) {
+    // A skipped control, frame or bitmap still contributes its own box.
+    if (options.style?.skipContents) return new ElementContainer(context, element, options);
+    if (isImageElement(element) || isLoadedRasterEmbed(element)) {
         return new ImageElementContainer(context, element, options);
     }
 
@@ -178,7 +276,7 @@ const createContainer = (
     }
 
     if (isSVGElement(element)) {
-        return new SVGElementContainer(context, element, options);
+        return new SVGElementContainer(context, element, options, (tree.svgUrls ??= new LRUMap(32)), zoom?.scale);
     }
 
     if (isLIElement(element)) {
@@ -189,20 +287,47 @@ const createContainer = (
         return new OLElementContainer(context, element, options);
     }
 
-    if (isInputElement(element)) {
-        return new InputElementContainer(context, element, options);
-    }
-
-    if (isSelectElement(element)) {
-        return new SelectElementContainer(context, element, options);
-    }
-
-    if (isTextareaElement(element)) {
-        return new TextareaElementContainer(context, element, options);
+    if (isInputElement(element) || isTextareaElement(element) || isSelectElement(element)) {
+        const field = isInputElement(element)
+            ? new InputElementContainer(context, element, options)
+            : isSelectElement(element)
+              ? new SelectElementContainer(context, element, options)
+              : new TextareaElementContainer(context, element, options);
+        if (
+            field.value &&
+            field.styles.isVisible() &&
+            (!(field instanceof InputElementContainer) || field.paintsText)
+        ) {
+            (tree.lineBoxes ??= []).push(field);
+            if (
+                tree.normalizeDom !== false &&
+                field instanceof InputElementContainer &&
+                isInputElement(element) &&
+                (field.type === 'number' || field.type === 'search') &&
+                !isVerticalWritingMode(field.styles.writingMode) &&
+                (isGecko() ? field.type === 'number' : !field.isPlaceholder)
+            ) {
+                (tree.inputProbes ??= []).push({ element, field });
+            }
+        }
+        return field;
     }
 
     if (isIFrameElement(element)) {
-        return new IFrameElementContainer(context, element, (ctx, node) => parseTree(ctx, node, options), options);
+        return new IFrameElementContainer(
+            context,
+            element,
+            (ctx, node, backgroundSource) =>
+                parseTree(ctx, node, {
+                    embedded: true,
+                    normalizeDom: tree.normalizeDom,
+                    cspNonce: tree.cspNonce,
+                    languages: tree.languages,
+                    fontDocument: tree.fontDocument,
+                    backgroundSource
+                }),
+            options
+        );
     }
 
     return new ElementContainer(context, element, options);
@@ -211,13 +336,67 @@ const createContainer = (
 export const parseTree = (
     context: Context,
     element: HTMLElement,
-    options: ElementContainerOptions = {}
+    {
+        normalizeDom,
+        cspNonce,
+        languages,
+        fontDocument,
+        backgroundSource,
+        embedded
+    }: ElementContainerOptions & {
+        cspNonce?: string;
+        languages?: CanvasLanguage;
+        fontDocument?: Document;
+        backgroundSource?: HTMLElement;
+        embedded?: boolean;
+    } = {}
 ): ElementContainer => {
-    const container = createContainer(context, element, options);
-    container.createsRealStackingContext = true;
+    // Drop memoized markup as soon as parsing finishes, even when a caller
+    // keeps the cloned document or reuses the same options and image cache.
+    const style = inspectStyle(context, element);
+    const options: TreeOptions = {
+        backgroundSource,
+        normalizeDom,
+        cspNonce,
+        languages,
+        fontDocument: element.ownerDocument === fontDocument ? fontDocument : undefined,
+        style,
+        controlBorders: normalizeDom === false ? undefined : []
+    };
+    // A hidden root still provides bounds and styles to the renderer.
+    const container = pruned(style)
+        ? new ElementContainer(context, element, options)
+        : createContainer(context, element, options);
     try {
         if (container.styles.isSubtreeVisible()) {
-            parseNodeTree(context, element.shadowRoot ?? element, container, container, applyZoom(container), options);
+            if (embedded) {
+                options.frameStyle = style.computed;
+                if (!rootPaintClip(style.computed)) container.viewportOverflow = true;
+            }
+            // parseStackingContexts always starts a paint tree here. Only
+            // a CSS stacking context isolates descendants from the backdrop.
+            container.createsRealStackingContext =
+                createsRealStackingContext(container) ||
+                (!container.styles.zIndex.auto && isFlexOrGridItem(context, element));
+            // The capture can start below the document's language declaration.
+            const language = elementLanguage(element);
+            if (language !== undefined) container.styles.language = language;
+            container.styles.zoom = effectiveZoom(element, container.styles.zoom);
+            applyZoom(container);
+            if (container.styles.backgroundAttachment)
+                resolveBackgroundAttachment(context, element, style.computed, container, options);
+            if (!style.skipContents && !paintsOwnContents(element, container)) {
+                parseNodeTree(context, element.shadowRoot ?? element, container, container, options);
+            }
+            if (style.display?.includes('list-item'))
+                numberMarkers(context, element, style.computed, [
+                    listItem(context, element, style.computed, container)
+                ]);
+            numberMarkers(context, element, style.computed, options.listItems);
+            if (options.lineBoxes) measureLineBoxes(element.ownerDocument, options.lineBoxes);
+            if (options.inputProbes) measureInputInsets(element.ownerDocument, options.inputProbes, cspNonce);
+            if (options.controlBorders?.length)
+                resolveControlBorders(element.ownerDocument, options.controlBorders, cspNonce);
         }
         return container;
     } catch (error) {
@@ -226,9 +405,23 @@ export const parseTree = (
     }
 };
 
-const createsRealStackingContext = (node: Element, container: ElementContainer, root: ElementContainer): boolean => {
+// The capture root has no parsed layout parent. An explicit z-index
+// also applies to flex and grid items, even when position is static.
+const isFlexOrGridItem = (context: Context, element: Element): boolean => {
+    for (let parent = composedParent(element); parent; parent = composedParent(parent)) {
+        const display = context.config.window.getComputedStyle(parent).display;
+        if (display !== 'contents')
+            return display === 'flex' || display === 'inline-flex' || display === 'grid' || display === 'inline-grid';
+    }
+    return false;
+};
+
+const createsRealStackingContext = (container: ElementContainer): boolean => {
     return (
         container.styles.isPositionedWithZIndex() ||
+        container.styles.position === POSITION.FIXED ||
+        container.styles.position === POSITION.STICKY ||
+        container.styles.mixBlendMode !== MIX_BLEND_MODE.NORMAL ||
         container.styles.opacity < 1 ||
         Boolean(container.styles.filter) ||
         Boolean(container.styles.backdropFilter) ||
@@ -236,32 +429,17 @@ const createsRealStackingContext = (node: Element, container: ElementContainer, 
         container.styles.maskImage.length > 0 ||
         Boolean(container.styles.webkitBoxReflect) ||
         container.styles.isolation === ISOLATION.ISOLATE ||
-        container.styles.willChange === WILL_CHANGE.STACKING ||
+        Boolean(container.styles.willChange) ||
+        container.styles.willChangeBackdrop ||
+        container.styles.transformContext ||
         container.styles.contain === CONTAIN.PAINT_ISOLATION ||
-        container.styles.isTransformed() ||
-        (isBodyElement(node) && root.styles.isTransparent())
+        container.styles.isTransformed()
     );
 };
 
-const createsStackingContext = (styles: CSSParsedDeclaration): boolean => {
-    // Positioned and floating elements create stacking contexts
-    if (styles.isPositioned() || styles.isFloating()) {
-        return true;
-    }
+const isAtomicInline = (styles: CSSParsedDeclaration): boolean =>
+    (styles.display & (DISPLAY.INLINE_FLEX | DISPLAY.INLINE_BLOCK | DISPLAY.INLINE_GRID | DISPLAY.INLINE_TABLE)) !== 0;
 
-    // mix-blend-mode blends the element as one isolated group with the
-    // backdrop, which requires its own stacking context (same as opacity<1).
-    if (styles.mixBlendMode !== MIX_BLEND_MODE.NORMAL) {
-        return true;
-    }
-
-    // Fix for Issue #137: Inline-level containers (inline-flex, inline-block, etc.)
-    // should create stacking contexts to prevent their children from being added
-    // to the parent's stacking context, which causes rendering order issues
-    return (
-        contains(styles.display, DISPLAY.INLINE_FLEX) ||
-        contains(styles.display, DISPLAY.INLINE_BLOCK) ||
-        contains(styles.display, DISPLAY.INLINE_GRID) ||
-        contains(styles.display, DISPLAY.INLINE_TABLE)
-    );
-};
+// Atomic inlines keep their children in their own paint group (#137).
+const createsStackingContext = (styles: CSSParsedDeclaration): boolean =>
+    styles.isPositioned() || styles.isFloating() || isAtomicInline(styles);

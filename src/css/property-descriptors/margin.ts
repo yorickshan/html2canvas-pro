@@ -1,5 +1,6 @@
 import { IPropertyTokenValueDescriptor, PropertyDescriptorParsingType } from '../property-descriptor';
 
+/* @__NO_SIDE_EFFECTS__ */
 const marginForSide = (side: string): IPropertyTokenValueDescriptor => ({
     name: `margin-${side}`,
     initialValue: '0',

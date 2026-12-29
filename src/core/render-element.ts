@@ -1,12 +1,22 @@
+import { CanvasLanguage } from '../css/grouped/font-styles';
 import { Bounds, parseBounds, parseDocumentSize } from '../css/layout/bounds';
 import { TRANSPARENT_COLOR } from '../css/types/color';
+import { resolveImageSets } from '../css/types/functions/image-set';
+import { releaseResponsiveImages, resolveAutoSizes } from '../dom/responsive-images';
 import { CloneConfigurations, DocumentCloner } from '../dom/document-cloner';
 import { isBodyElement, isHTMLElement } from '../dom/node-type-guards';
+import { clientRectScale } from '../dom/layout-zoom';
 import { parseTree } from '../dom/node-parser';
+import { prepareAutoLayout } from '../dom/content-visibility';
+import { prepareDetailsLayout } from '../dom/details';
 import { ElementContainer } from '../dom/element-container';
 import { CanvasRenderer, RenderConfigurations } from '../render/canvas/canvas-renderer';
+import { blendsBackgrounds } from '../render/background';
+import { releaseSurface } from '../render/canvas/filter-surface';
 import { ForeignObjectRenderer } from '../render/canvas/foreignobject-renderer';
 import { Context } from './context';
+import { isBlink, isWebKit } from './paint-model';
+import { guardCallback } from './callback';
 import { Html2CanvasConfig } from '../config';
 import { canvasSizeError, createDefaultValidator } from './validator';
 import { PerformanceMonitor } from './performance-monitor';
@@ -20,7 +30,7 @@ import {
     assembleCloneOptions,
     assembleRenderOptions
 } from './config-assembler';
-import { parseBackgroundColor } from './background-parser';
+import { documentBackground, parseBackgroundColor } from './background-parser';
 
 /**
  * Progress milestones emitted via `Options.onProgress`.
@@ -33,23 +43,6 @@ export const enum ProgressPhase {
     LAYOUT = 'layout',
     RENDER = 'render'
 }
-
-const emitProgress = (
-    onProgress: ((phase: string, progress: number) => void) | undefined,
-    context: Context,
-    phase: string,
-    progress: number
-): void => {
-    if (!onProgress) {
-        return;
-    }
-    const failed = (error: unknown): void => context.logger.error(`onProgress callback failed: ${String(error)}`);
-    try {
-        Promise.resolve(onProgress(phase, progress)).catch(failed);
-    } catch (error) {
-        failed(error);
-    }
-};
 
 export const renderElement = async (
     element: HTMLElement,
@@ -123,15 +116,10 @@ export const renderElement = async (
         } scrolled to ${-windowBounds.left},${-windowBounds.top}`
     );
 
-    emitProgress(opts.onProgress, context, ProgressPhase.CLONE, 10);
+    const progress =
+        opts.onProgress && guardCallback(context.logger, contextOptions.logging, 'onProgress', opts.onProgress, signal);
+    progress?.(ProgressPhase.CLONE, 10);
     throwIfAborted(signal);
-
-    perfMonitor.start('clone');
-    const documentCloner = new DocumentCloner(context, element, cloneOptions);
-    const clonedElement = documentCloner.clonedReferenceElement;
-    if (!clonedElement) {
-        throw new Error('Unable to find element in cloned iframe');
-    }
 
     // Declared outside the try so the cleanup below can reach the iframe when
     // a render step after the successful mount throws. A mount REJECTION is
@@ -140,22 +128,61 @@ export const renderElement = async (
     let container: HTMLIFrameElement | undefined;
     let canvas: HTMLCanvasElement;
     let root: ElementContainer | undefined;
+    let restoreAuto: (() => void) | undefined;
+    let restoreDetails: (() => void) | undefined;
     let releaseCache: (() => void) | undefined;
 
     try {
+        // Bitmap snapshots may already exist if a user-supplied element
+        // filter throws partway through synchronous cloning.
+        perfMonitor.start('clone');
+        const documentCloner = new DocumentCloner(context, element, cloneOptions);
+        const clonedElement = documentCloner.clonedReferenceElement;
+        if (!clonedElement) {
+            throw new Error('Unable to find element in cloned iframe');
+        }
         container = await documentCloner.toIFrame(ownerDocument, windowBounds);
         perfMonitor.end('clone');
 
-        emitProgress(opts.onProgress, context, ProgressPhase.CLONE, 30);
+        progress?.(ProgressPhase.CLONE, 30);
 
         throwIfAborted(signal);
+
+        if (documentCloner.generatedDetails) {
+            // The foreignObject clone already carries the computed styles.
+            // A hook may have replaced the heading or changed its cascade.
+            restoreDetails = prepareDetailsLayout(
+                documentCloner.generatedDetails,
+                cloneOptions.copyStyles && !cloneOptions.onclone
+            );
+        }
+        if (!foreignObjectRendering && opts.normalizeDom !== false) {
+            restoreAuto = prepareAutoLayout(clonedElement, documentCloner.autoContents, !!cloneOptions.onclone);
+        }
+
+        const images = resolveAutoSizes(
+            context,
+            clonedElement,
+            signal,
+            cloneOptions.imageTimeout,
+            // A replacement candidate may start a request. Restrict that
+            // to hooks without an application-provided resource policy.
+            !!cloneOptions.onclone && !contextOptions.cache && !resourceOptions.customIsSameOrigin
+        );
+        if (images) {
+            await images;
+            throwIfAborted(signal);
+        }
 
         const { width, height, left, top } =
             isBodyElement(clonedElement) || isHTMLElement(clonedElement)
                 ? parseDocumentSize(clonedElement.ownerDocument)
-                : parseBounds(context, clonedElement);
+                : parseBounds(context, clonedElement, clientRectScale(clonedElement));
 
-        const backgroundColor = parseBackgroundColor(context, clonedElement, opts.backgroundColor);
+        // The temporary mount is always a frame. The source window
+        // determines whether the original document was embedded.
+        const background = documentBackground(context, clonedElement, undefined, defaultView.top === defaultView);
+        const backgroundColor = parseBackgroundColor(context, clonedElement, opts.backgroundColor, background);
 
         const renderOptions: RenderConfigurations = assembleRenderOptions(
             opts,
@@ -175,8 +202,20 @@ export const renderElement = async (
         if (foreignObjectRendering) {
             context.logger.debug(`Document cloned, using foreign object rendering`);
             perfMonitor.start('render-foreignobject');
-            const renderer = new ForeignObjectRenderer(context, { ...renderOptions, x: opts.x ?? 0, y: opts.y ?? 0 });
-            canvas = await renderer.render(clonedElement);
+            const renderer = new ForeignObjectRenderer(context, {
+                ...renderOptions,
+                x: opts.x ?? 0,
+                y: opts.y ?? 0,
+                cloneOptions,
+                frameStyles: documentCloner.frameStyles,
+                hasFrames: documentCloner.hasFrames || (cloneOptions.onclone ? undefined : false)
+            });
+            canvas = await renderer.render(
+                clonedElement,
+                !!cloneOptions.onclone || documentCloner.hasScrolledElements,
+                background?.element,
+                background?.layer
+            );
             perfMonitor.end('render-foreignobject');
         } else {
             context.logger.debug(
@@ -191,33 +230,56 @@ export const renderElement = async (
             // DOM-traversal order.
             releaseCache = context.cache.retainForRender?.();
             context.cache.startDefer();
-            root = parseTree(context, clonedElement, { normalizeDom: opts.normalizeDom });
+            // A hook can introduce a face that must stay private to the
+            // clone. Measure and draw it against the same font set.
+            if (cloneOptions.onclone && !renderOptions.canvas && clonedElement.ownerDocument.fonts?.size) {
+                renderOptions.fontDocument = clonedElement.ownerDocument;
+            }
+            if (
+                !renderOptions.canvas &&
+                (isBlink() || isWebKit()) &&
+                typeof CanvasRenderingContext2D !== 'undefined' &&
+                !('lang' in CanvasRenderingContext2D.prototype)
+            ) {
+                renderOptions.languages = new CanvasLanguage(clonedElement.ownerDocument);
+            }
+            root = parseTree(context, clonedElement, {
+                backgroundSource: background?.element,
+                normalizeDom: opts.normalizeDom,
+                cspNonce: cloneOptions.cspNonce,
+                languages: renderOptions.languages,
+                fontDocument: renderOptions.fontDocument
+            });
+            if (background?.layer) root.documentLayer = background.layer;
+            resolveImageSets(context, clonedElement.ownerDocument);
             perfMonitor.end('parse');
 
-            emitProgress(opts.onProgress, context, ProgressPhase.PARSE, 50);
+            progress?.(ProgressPhase.PARSE, 50);
 
             // Preload up to ten images at a time and report progress across
             // the 50→60 range. Cancellation stops scheduling and waiting.
             perfMonitor.start('preload');
             await context.cache.preloadAll(
                 10,
-                (loaded, total) => {
-                    emitProgress(
-                        opts.onProgress,
-                        context,
-                        ProgressPhase.PRELOAD,
-                        50 + Math.round((loaded / total) * 10)
-                    );
-                },
+                progress &&
+                    ((loaded, total) => progress(ProgressPhase.PRELOAD, 50 + Math.round((loaded / total) * 10))),
                 signal
             );
             perfMonitor.end('preload');
 
             // Element bounds and text layout were measured during parse; with
             // image resources resolved the layout information is final.
-            emitProgress(opts.onProgress, context, ProgressPhase.LAYOUT, 60);
+            progress?.(ProgressPhase.LAYOUT, 60);
 
-            if (backgroundColor === root.styles.backgroundColor) {
+            // An opaque canvas fill cannot supply pixels inside an
+            // isolated layer, a filter or a background blend. Keep that
+            // source colour, but never apply a translucent fill twice.
+            if (
+                backgroundColor === root.styles.backgroundColor &&
+                (root.documentLayer ||
+                    (backgroundColor & 255) !== 255 ||
+                    (!root.createsRealStackingContext && !blendsBackgrounds(root.styles)))
+            ) {
                 root.styles.backgroundColor = TRANSPARENT_COLOR;
             }
 
@@ -227,25 +289,52 @@ export const renderElement = async (
 
             perfMonitor.start('render');
             throwIfAborted(signal);
+            // Blink and WebKit fold a zoomed embedding frame into the child DPR.
+            // Only the relative scale affects CSS pixel alignment. Stop
+            // at a cross-origin boundary, where frameElement is null.
+            if (defaultView.frameElement && (isBlink() || isWebKit())) {
+                let outer: Window = defaultView;
+                while (outer.frameElement && outer !== outer.parent) outer = outer.parent;
+                const frameScale = defaultView.devicePixelRatio / outer.devicePixelRatio;
+                if (frameScale > 0 && Number.isFinite(frameScale)) renderOptions.frameScale = frameScale;
+            }
             const renderer = new CanvasRenderer(context, renderOptions);
             canvas = await renderer.render(root);
             perfMonitor.end('render');
         }
 
-        emitProgress(opts.onProgress, context, ProgressPhase.RENDER, 90);
+        progress?.(ProgressPhase.RENDER, 90);
     } finally {
         perfMonitor.start('cleanup');
         try {
-            if (root) root.restoreTree();
+            try {
+                if (root) root.restoreTree();
+            } finally {
+                try {
+                    restoreAuto?.();
+                } finally {
+                    restoreDetails?.();
+                }
+            }
         } finally {
+            releaseResponsiveImages(context);
             releaseCache?.();
             if (container && (opts.removeContainer ?? true)) DocumentCloner.destroy(container);
+            if (cloneOptions.temporaryCanvases) {
+                for (const bitmap of cloneOptions.temporaryCanvases) bitmap.width = 0;
+            }
             perfMonitor.end('cleanup');
         }
+    }
+    // An abort may race the renderer's return or come from the 90%
+    // notification. A discarded result still owns its backing store.
+    if (signal?.aborted) {
+        if (!opts.canvas) releaseSurface(canvas);
+        throwIfAborted(signal);
     }
     perfMonitor.end('total');
     context.logger.debug(`Finished rendering`);
     if (performanceMonitoring) perfMonitor.logSummary();
-    emitProgress(opts.onProgress, context, ProgressPhase.RENDER, 100);
+    progress?.(ProgressPhase.RENDER, 100);
     return canvas;
 };

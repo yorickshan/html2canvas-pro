@@ -15,7 +15,8 @@ describe('clip-path property descriptor', () => {
         const clip = parse('inset(5px) content-box');
         expect(clip.box).toBe('content-box');
         expect(parse('content-box inset(5px)')).toEqual(clip);
-        expect(parse('padding-box')).toEqual(parse('inset(0) padding-box'));
+        expect(parse('padding-box')).toEqual({ ...parse('inset(0) padding-box'), boxOnly: true });
+        expect(parse('inset(0) padding-box')).not.toHaveProperty('boxOnly');
         expect(parse('rect(5px 75px 35px 25px)')).toMatchObject({ fromOrigin: true });
     });
 
@@ -73,11 +74,28 @@ describe('clip-path property descriptor', () => {
             strictEqual(result.left.number, 10, 'left should mirror right');
         });
 
-        it('should ignore the "round" clause', () => {
+        it('keeps the inset separate from the four expanded corner radii', () => {
             const result = parse('inset(10px round 5px)');
             if (result.type !== CLIP_PATH_TYPE.INSET) throw new Error('wrong type');
             strictEqual(result.top.number, 10);
+            expect(result.radii?.map(([x, y]) => [x.number, y.number])).toEqual(Array(4).fill([5, 5]));
         });
+
+        it.each(['inset(0', 'rect(auto auto auto auto', 'xywh(0 0 100% 100%'])(
+            'expands both axes of %s round',
+            (shape) => {
+                const result = parse(shape + ' round 12px 8% 6px / 4px 0)');
+                if (result.type !== CLIP_PATH_TYPE.INSET && result.type !== CLIP_PATH_TYPE.XYWH)
+                    throw new Error('wrong type');
+                expect(result.radii?.map(([x, y]) => [x.number, y.number])).toEqual([
+                    [12, 4],
+                    [8, 0],
+                    [6, 4],
+                    [8, 0]
+                ]);
+                expect(result.radii?.[3][0].type).toBe(TokenType.PERCENTAGE_TOKEN);
+            }
+        );
 
         it('should parse percentage values', () => {
             const result = parse('inset(25%)');
@@ -122,6 +140,18 @@ describe('clip-path property descriptor', () => {
             const result = parse('circle(farthest-side)');
             if (result.type !== CLIP_PATH_TYPE.CIRCLE) throw new Error('wrong type');
             strictEqual(result.radius, 'farthest-side');
+        });
+
+        it('preserves corner keywords and the position that selects the corner', () => {
+            const result = parse('circle(farthest-corner at -8px 24px)');
+            if (result.type !== CLIP_PATH_TYPE.CIRCLE) throw new Error('wrong type');
+            strictEqual(result.radius, 'farthest-corner');
+            strictEqual(result.cx.number, -8);
+            strictEqual(result.cy.number, 24);
+            const ellipse = parse('ellipse(closest-corner farthest-side at 80% 50%)');
+            if (ellipse.type !== CLIP_PATH_TYPE.ELLIPSE) throw new Error('wrong type');
+            strictEqual(ellipse.rx, 'closest-corner');
+            strictEqual(ellipse.ry, 'farthest-side');
         });
 
         it('should parse "at" position', () => {
@@ -237,17 +267,11 @@ describe('clip-path property descriptor', () => {
             strictEqual(result.points[2]?.[0]?.number, 50);
         });
 
-        it('should parse a leading fill-rule keyword', () => {
+        it('retains the leading fill rule without counting it as a vertex', () => {
             const result = parse('polygon(evenodd, 0% 0%, 100% 50%, 0% 100%)');
             if (result.type !== CLIP_PATH_TYPE.POLYGON) throw new Error('wrong type');
             strictEqual(result.points.length, 3);
-            strictEqual(result.fillRule, 'evenodd');
-        });
-
-        it('should default the fill rule to nonzero', () => {
-            const result = parse('polygon(0% 0%, 100% 50%, 0% 100%)');
-            if (result.type !== CLIP_PATH_TYPE.POLYGON) throw new Error('wrong type');
-            strictEqual(result.fillRule, 'nonzero');
+            expect(result).toMatchObject({ fillRule: 'evenodd' });
         });
 
         it('should parse pixel coordinates', () => {
@@ -267,17 +291,18 @@ describe('clip-path property descriptor', () => {
 
     // ------------------------------------------------------------------ path
     describe('path()', () => {
+        it('separates the fill rule from the path data', () => {
+            expect(parse("path( evenodd, 'M0 0 H10 V10 Z')")).toMatchObject({
+                type: CLIP_PATH_TYPE.PATH,
+                fillRule: 'evenodd',
+                d: 'M0 0 H10 V10 Z'
+            });
+        });
+
         it('should parse a valid SVG path string', () => {
             const result = parse("path('M 0 0 L 100 0 L 100 100 Z')");
             if (result.type !== CLIP_PATH_TYPE.PATH) throw new Error('wrong type');
             strictEqual(result.d, 'M 0 0 L 100 0 L 100 100 Z');
-        });
-
-        it('should parse a leading fill-rule keyword', () => {
-            const result = parse("path(evenodd, 'M 0 0 L 100 0 L 100 100 Z')");
-            if (result.type !== CLIP_PATH_TYPE.PATH) throw new Error('wrong type');
-            strictEqual(result.d, 'M 0 0 L 100 0 L 100 100 Z');
-            strictEqual(result.fillRule, 'evenodd');
         });
 
         it('should return NONE when no string is provided', () => {

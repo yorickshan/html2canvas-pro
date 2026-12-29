@@ -7,11 +7,30 @@ The project uses [pnpm](https://pnpm.io); the exact version is pinned in the
 automatically. Use **Node.js 24.15 or later in the 24.x line** for the jsdom 31 test suite.
 
 ```bash
-corepack pnpm install
+corepack pnpm install --frozen-lockfile
 corepack pnpm build       # TypeScript compile + Rolldown bundle
 corepack pnpm unittest    # Vitest unit tests
 corepack pnpm lint        # ESLint (src/, zero warnings allowed)
 ```
+
+The `typescript7` alias supplies the native `tsc` used for builds and checks.
+The `typescript` alias supplies the TypeScript 6 JavaScript API used by ESLint
+and TypeDoc. Keep both paths working when changing the toolchain. After
+building, verify the published entry points from the archive in a temporary
+directory.
+
+```bash
+mkdir -p tmp
+corepack pnpm pack --out tmp/html2canvas-pro.tgz
+node scripts/check-package.mjs tmp/html2canvas-pro.tgz
+```
+
+The check loads ESM, CommonJS and both UMD bundles. It compiles consumers
+with both compilers against the packaged declarations. It also bundles a
+browser client that imports only the configuration, validators and
+performance monitor. That client should not pull in the CSS tokenizer,
+image loader, canvas renderer, function argument parser or border
+colour reader.
 
 ## Adding a New CSS Property
 
@@ -50,12 +69,18 @@ For examples, see `opacity.ts` (single values), `background-image.ts` (lists),
 
 ### Step 2: Register the property
 
-1. Import the descriptor in `src/css/parse.ts` and add a row to
-   `STANDARD_PROPERTIES`. Its entries are the declaration field, descriptor
-   and property name exposed by `CSSStyleDeclaration`.
+1. Import the descriptor in `src/css/parse.ts` and bind a reader at module
+   scope. Pass the capture context when reading the computed style in
+   `parseStandardProperties`. The source can be null for hidden elements.
+   Only gate a dependent property on an effect when it cannot influence
+   any other paint step. For example, a background colour still needs
+   `background-clip` when there is no background image.
 
    ```typescript
-   ['myProperty', myProperty, 'myProperty'],
+   const readMyProperty = reader(myProperty);
+
+   // Inside parseStandardProperties
+   target.myProperty = readMyProperty(context, source?.myProperty);
    ```
 
 2. Import the descriptor in `src/css/index.ts` and declare the matching field
@@ -125,12 +150,83 @@ on the same fixtures with the current benchmark script.
 ```bash
 corepack pnpm build
 BENCH_BASELINE=/path/to/previous/html2canvas-pro.js corepack pnpm bench:render
+BENCH_LAYERS=1 BENCH_FORMS=1 BENCH_DOM=1 BENCH_BITMAP=1 BENCH_PIXELS=1 BENCH_BASELINE=/path/to/previous/html2canvas-pro.js corepack pnpm bench:render
+BENCH_BROWSER=firefox BENCH_BITMAP=1 BENCH_BASELINE=/path/to/previous/html2canvas-pro.js corepack pnpm bench:render
+BENCH_GRADIENTS=1 BENCH_PIXELS=1 BENCH_BASELINE=/path/to/previous/html2canvas-pro.js corepack pnpm bench:render
+BENCH_BASELINE=/path/to/previous/html2canvas-pro.js node scripts/benchmarks/cancellation.bench.mjs
 ```
 
-The benchmark interleaves runs and checks canvas dimensions. Use
-`corepack pnpm test:render` for pixel comparisons. Flat colours are exact,
-while gradient cases set a per-channel tolerance for interpolation and
-dithering. Alpha must match in every case.
+The benchmark interleaves runs and checks canvas dimensions. Each timed
+run measures the call through promise resolution and releases its output
+bitmap after recording the time and size. This keeps a large preceding
+capture from depending on the timing of browser garbage collection.
+Use the same benchmark script for both builds. `BENCH_LAYERS`
+adds deeply nested opacity, filter, transform, mask and overflow cases.
+`BENCH_DOM` adds 96 web components with distributed light DOM children,
+a grid of 2,400 panels with 960 visible boxes and 300 generated labels.
+`BENCH_FORMS` adds 200 controls with repeated line metrics, a long editor,
+100 repeated and 100 distinct multilingual textareas, and 18 scrolled editors.
+`BENCH_BITMAP` captures 120 repeated data-URL backgrounds, a 3840 × 2160
+canvas, a panel next to it, 64 thumbnails and 400 small icons.
+`BENCH_GRADIENTS` adds three 720 × 440 grids with 792 backgrounds each.
+They exercise a shared 32-stop linear gradient, a repeating OKLCH radial
+gradient with a transition hint and 792 individually colored gradients.
+Use `BENCH_BROWSER` to select `chromium`
+(the default), `firefox` or `webkit`. Compare timings within one engine
+on the same machine. The output must say `local baseline` when comparing
+two local builds.
+
+`BENCH_PIXELS`
+requires a local baseline. It compares a separate pair of captures in
+strips outside the timed runs and rejects blank output. Changed pixels
+can reflect a rendering fix. Check them against a native screenshot.
+
+The cancellation benchmark runs in Chromium with three warmups and 50
+measured renders per case. A pending origin check exercises cancellation
+and image timeout separately. Two other cases leave progress and error
+callbacks pending. A fifth case cancels a capture while a simulated
+`image.decode()` is pending. Each render's error callback holds a 256 KiB
+buffer.
+The script checks notification counts and iframe cleanup, then reports
+the change in buffer storage after forced garbage collection. Process
+memory and GPU usage are outside this measurement. A 60-second deadline
+in Node also catches batches that never settle.
+
+Keep the minimum versions in `package.json` (`browserslist`), the README and [browser compatibility](./about.md#browser-compatibility) in sync. Each query must specify a single lower bound such as `chrome >= 120`. The build uses these bounds for syntax lowering. Test browser APIs in the target version as well. For a local Chrome or Edge executable, rebuild first and run
+
+```sh
+CHROMIUM_EXECUTABLE_PATH=/path/to/browser corepack pnpm test:render chromium
+```
+
+`corepack pnpm test:render` compares native screenshots at 1× and 2×,
+checks text layout, and exercises cancellation and failed draws on
+caller-owned canvases. Search fields and double borders also run at 3×.
+Selected search and transformed control cases run at 7×. Flat colours
+are exact. Gradient cases
+set a per-channel tolerance for interpolation and dithering. Alpha must
+match in every case. Legacy gradient tests also sample a native 7×
+reference at the corresponding pixel centres to separate geometry from
+low-resolution colour banding. The runner reports direct 1× differences.
+On WebKit, viewport tests also capture a transparent scrollbar track.
+If the native captures differ, a coloured track must independently
+identify every affected pixel and the original shade must match.
+The one-pixel groove check uses the complete solid contour and records
+the native join separately. Both comparisons cover the full bitmap.
+The pending font cases serve Inter from the installed VitePress package
+through a Playwright route so no external font server is required.
+Add engine-specific pixel cases to `engineSamples` in
+`scripts/render-regressions.mjs`. The shared runner includes the scale
+and fixture name in its failure report and timeout message. A failed
+pixel comparison saves both images under `tmp/snapshot-diffs/`, for
+example `firefox-2x-gecko-shifted-cover-native.png` and
+`firefox-2x-gecko-shifted-cover-actual.png`. A case can use the same
+name at different scales. Use a unique name within each scale.
+
+Keep text and language fixtures in `scripts/render-text-regressions.mjs`,
+native widget tests in `scripts/render-control-regressions.mjs` and
+custom checks on canvas, image and video elements in `scripts/render-bitmap-regressions.mjs`.
+For a widget state shared by both rendering paths, use `captureControls`
+to check output dimensions and sample colours from the same live fields.
 
 ### Reftest baselines
 
@@ -189,6 +285,11 @@ Rolldown → CJS bundle (dist/html2canvas-pro.cjs)
 ```
 
 - `corepack pnpm build` — full build (tsc + rolldown + reftest list)
+- All bundles retain licences. ESM and CommonJS also retain the annotations
+  that let downstream bundlers remove unused initializers. Only mark an
+  initializer as pure if dropping its result cannot change other code.
+  Find API documentation in the declarations and original TypeScript in the
+  source maps.
 - Git hooks (Husky + lint-staged) run prettier + eslint on staged files
 
 ## Release Process

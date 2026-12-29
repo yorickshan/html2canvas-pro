@@ -1,53 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
 import { SlotCloner, IGNORE_ATTRIBUTE } from '../slot-cloner';
-import { Context } from '../../core/context';
-import { Html2CanvasConfig } from '../../config';
-import { Bounds } from '../../css/layout/bounds';
+import { createRealContext } from '../../core/__mocks__/render-context';
 
-function createMockContext(): Context {
-    const mockWindow = {
-        document: {
-            createElement: (_name: string) => {
-                let _href = '';
-                return {
-                    set href(value: string) {
-                        _href = value;
-                    },
-                    get href() {
-                        return _href;
-                    },
-                    get protocol() {
-                        return 'http:';
-                    },
-                    get hostname() {
-                        return 'localhost';
-                    },
-                    get port() {
-                        return '';
-                    }
-                };
-            }
-        },
-        location: { href: 'http://localhost/' },
-        getComputedStyle: () => ({})
-    } as unknown as Window;
-    const config = new Html2CanvasConfig({ window: mockWindow });
-    return new Context(
-        { logging: false, imageTimeout: 15000, useCORS: false, allowTaint: false },
-        new Bounds(0, 0, 800, 600),
-        config
-    );
-}
-
-/**
- * Smoke tests for SlotCloner ensure the exported public API is functional.
- * Deep Shadow DOM / Slot behavior is covered by integration tests.
- */
 describe('SlotCloner', () => {
     const makeCloner = () => {
         const mockCloneNode = vi.fn((node: Node, _copyStyles: boolean) => node.cloneNode(false));
-        const mockLogger = { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() };
-        return new SlotCloner(mockCloneNode, { copyStyles: true }, { logger: mockLogger } as any);
+        return new SlotCloner(mockCloneNode, { copyStyles: true }, createRealContext());
     };
 
     describe('constructor', () => {
@@ -88,11 +46,92 @@ describe('SlotCloner', () => {
         });
     });
 
+    describe('composed children', () => {
+        function recursiveCloner() {
+            const clone = (node: Node, inline: boolean): Node => {
+                const copy = node.cloneNode(false);
+                if (node instanceof HTMLElement && copy instanceof HTMLElement) {
+                    if (node.shadowRoot) copy.attachShadow({ mode: 'open' });
+                    cloner.cloneChildNodes(node, copy, inline);
+                    if (copy instanceof HTMLSlotElement) {
+                        copy.assign = vi.fn();
+                        if (copy.hasAttribute('data-wrapper')) {
+                            const wrapper = document.createElement('span');
+                            wrapper.append(copy);
+                            return wrapper;
+                        }
+                    }
+                }
+                return copy;
+            };
+            const cloner = new SlotCloner(clone, { copyStyles: false }, createRealContext());
+            return cloner;
+        }
+
+        function manual(host: HTMLElement, markup: string) {
+            const shadow = host.attachShadow({ mode: 'open' });
+            Object.defineProperty(shadow, 'slotAssignment', { value: 'manual' });
+            shadow.innerHTML = markup;
+            return shadow;
+        }
+
+        it('replays only the assigned copies in manual order, skipping ignored nodes and slot subtrees', () => {
+            const host = document.createElement('div');
+            host.innerHTML = '<em>first</em><span data-html2canvas-ignore>skip</span>last';
+            const shadow = manual(
+                host,
+                '<p><slot data-wrapper>fallback</slot></p><slot data-html2canvas-ignore></slot>'
+            );
+            vi.spyOn(shadow.querySelector('slot')!, 'assignedNodes').mockReturnValue([...host.childNodes].reverse());
+            const copy = document.createElement('div');
+            const target = copy.attachShadow({ mode: 'open' });
+            recursiveCloner().cloneChildNodes(host, copy, false);
+            expect(copy.textContent).toBe('firstlast');
+            expect(target.querySelectorAll('slot')).toHaveLength(1);
+            expect(target.querySelector<HTMLSlotElement>('span>slot')!.assign).toHaveBeenCalledWith(
+                copy.lastChild,
+                copy.firstChild
+            );
+            expect(copy.firstChild).not.toBe(host.firstChild);
+        });
+
+        it('restores the outer assignment map across nested hosts', () => {
+            const host = document.createElement('div');
+            host.innerHTML = '<section><b>one</b><i>two</i></section><em>three</em>';
+            const outer = manual(host, '<slot></slot>');
+            const child = host.querySelector('section')!;
+            const inner = manual(child, '<div><slot></slot></div>');
+            vi.spyOn(outer.querySelector('slot')!, 'assignedNodes').mockReturnValue([...host.children]);
+            vi.spyOn(inner.querySelector('slot')!, 'assignedNodes').mockReturnValue([...child.children].reverse());
+            const copy = document.createElement('div');
+            const target = copy.attachShadow({ mode: 'open' });
+            recursiveCloner().cloneChildNodes(host, copy, false);
+            expect(target.querySelector('slot')!.assign).toHaveBeenCalledWith(...copy.children);
+            const nested = copy.firstElementChild!;
+            expect(nested.shadowRoot!.querySelector('slot')!.assign).toHaveBeenCalledWith(
+                nested.lastChild,
+                nested.firstChild
+            );
+        });
+
+        it('flattens nested slots and fallback content when the clone cannot host a shadow root', () => {
+            const host = document.createElement('div');
+            host.innerHTML = '<span slot="title">assigned</span>body';
+            const shadow = host.attachShadow({ mode: 'open' });
+            shadow.innerHTML =
+                '<article><slot name="title">unused</slot><slot></slot><slot name="empty">fallback</slot></article>';
+            const copy = document.createElement('div');
+            recursiveCloner().cloneChildNodes(host, copy, false);
+            expect(copy.textContent).toBe('assignedbodyfallback');
+            expect(copy.querySelectorAll('span')).toHaveLength(1);
+        });
+    });
+
     describe('additional smoke tests', () => {
         const cloneNodeFn = (node: Node, _copyStyles: boolean): Node => node.cloneNode(true);
 
         it('cloneChildNodes does not throw for simple element', () => {
-            const cloner = new SlotCloner(cloneNodeFn, { copyStyles: true }, createMockContext());
+            const cloner = new SlotCloner(cloneNodeFn, { copyStyles: true }, createRealContext());
             const original = document.createElement('div');
             const text = document.createTextNode('hello');
             original.appendChild(text);
@@ -106,7 +145,7 @@ describe('SlotCloner', () => {
         });
 
         it('appendChildNode handles element nodes', () => {
-            const cloner = new SlotCloner(cloneNodeFn, { copyStyles: true }, createMockContext());
+            const cloner = new SlotCloner(cloneNodeFn, { copyStyles: true }, createRealContext());
             const clone = document.createElement('div');
             const child = document.createElement('span');
 
@@ -118,7 +157,7 @@ describe('SlotCloner', () => {
         });
 
         it('appendChildNode handles text nodes', () => {
-            const cloner = new SlotCloner(cloneNodeFn, { copyStyles: true }, createMockContext());
+            const cloner = new SlotCloner(cloneNodeFn, { copyStyles: true }, createRealContext());
             const clone = document.createElement('div');
             const child = document.createTextNode('text');
 
@@ -130,7 +169,7 @@ describe('SlotCloner', () => {
         });
 
         it('skips elements with ignore attribute', () => {
-            const cloner = new SlotCloner(cloneNodeFn, { copyStyles: true }, createMockContext());
+            const cloner = new SlotCloner(cloneNodeFn, { copyStyles: true }, createRealContext());
             const original = document.createElement('div');
             const ignored = document.createElement('span');
             ignored.setAttribute(IGNORE_ATTRIBUTE, 'true');

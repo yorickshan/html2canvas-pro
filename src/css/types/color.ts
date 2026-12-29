@@ -1,11 +1,11 @@
-import { CSSValue, isIdentToken, isNumberToken, nonFunctionArgSeparator, Parser } from '../syntax/parser';
+import { CSSValue, isIdentToken, nonFunctionArgSeparator, Parser } from '../syntax/parser';
 import { HashToken, TokenType } from '../syntax/tokenizer';
-import safeEvalArithmetic from './safe-eval';
+import { evaluateCalc } from './safe-eval';
 import { ITypeDescriptor } from '../type-descriptor';
 import { Context } from '../../core/context';
 import { at } from '../../core/util';
-import { RGBA4 } from './color-math';
-import { srgbFromXYZ, srgbLinearFromXYZ } from './color-spaces/srgb';
+import { RGB3, RGBA4 } from './color-math';
+import { rgb2rgbLinear, rgbLinear2xyz, srgbFromXYZ, srgbLinearFromXYZ } from './color-spaces/srgb';
 import {
     packSrgbLinear,
     packSrgb,
@@ -16,9 +16,12 @@ import {
     packLab,
     isRelativeTransform,
     pack,
-    getTokenColorValue,
-    convertXyz,
-    convertXyz50,
+    colorChannel,
+    colorAlpha,
+    rgbChannels,
+    rgbaToXyz,
+    packViaXyz,
+    xyz50ToXYZ,
     rgbToXyz,
     hslToXyz,
     labToXyz,
@@ -28,10 +31,10 @@ import {
     xyzFromXYZ,
     xyz50FromXYZ
 } from './color-utilities';
-import { convertP3, p3FromXYZ } from './color-spaces/p3';
-import { a98FromXYZ, convertA98rgb } from './color-spaces/a98';
-import { convertProPhoto, proPhotoFromXYZ } from './color-spaces/pro-photo';
-import { convertRec2020, rec2020FromXYZ } from './color-spaces/rec2020';
+import { p3ToXYZ, p3FromXYZ } from './color-spaces/p3';
+import { a98FromXYZ, a98ToXYZ } from './color-spaces/a98';
+import { proPhotoToXYZ, proPhotoFromXYZ } from './color-spaces/pro-photo';
+import { rec2020ToXYZ, rec2020FromXYZ } from './color-spaces/rec2020';
 import { colorMix } from './functions/color-mix';
 
 export type Color = number;
@@ -40,8 +43,8 @@ export const color: ITypeDescriptor<Color> = {
     name: 'color',
     parse: (context: Context, value: CSSValue): Color => {
         if (value.type === TokenType.FUNCTION) {
-            const colorFunction = SUPPORTED_COLOR_FUNCTIONS[value.name];
-            if (typeof colorFunction === 'undefined') {
+            const colorFunction = COLOR_FUNCTIONS.get(value.name)?.parse;
+            if (!colorFunction) {
                 throw new Error(`Attempting to parse an unsupported color function "${value.name}"`);
             }
             return colorFunction(context, value.values);
@@ -63,292 +66,168 @@ export const color: ITypeDescriptor<Color> = {
     }
 };
 
-const hash2rgb = (token: HashToken): [number, number, number, number] => {
-    if (token.value.length === 3) {
-        const r = token.value.substring(0, 1);
-        const g = token.value.substring(1, 2);
-        const b = token.value.substring(2, 3);
-        return [parseInt(r + r, 16), parseInt(g + g, 16), parseInt(b + b, 16), 1];
+const hash2rgb = ({ value }: HashToken): RGBA4 => {
+    const n = value.length;
+    if (n === 3 || n === 4) {
+        // Replicate the nibble, e.g. #abc becomes #aabbcc.
+        return [
+            parseInt(value.charAt(0), 16) * 17,
+            parseInt(value.charAt(1), 16) * 17,
+            parseInt(value.charAt(2), 16) * 17,
+            n === 4 ? parseInt(value.charAt(3), 16) / 15 : 1
+        ];
     }
-
-    if (token.value.length === 4) {
-        const r = token.value.substring(0, 1);
-        const g = token.value.substring(1, 2);
-        const b = token.value.substring(2, 3);
-        const a = token.value.substring(3, 4);
-        return [parseInt(r + r, 16), parseInt(g + g, 16), parseInt(b + b, 16), parseInt(a + a, 16) / 255];
+    if (n === 6 || n === 8) {
+        return [
+            parseInt(value.slice(0, 2), 16),
+            parseInt(value.slice(2, 4), 16),
+            parseInt(value.slice(4, 6), 16),
+            n === 8 ? parseInt(value.slice(6), 16) / 255 : 1
+        ];
     }
-
-    if (token.value.length === 6) {
-        const r = token.value.substring(0, 2);
-        const g = token.value.substring(2, 4);
-        const b = token.value.substring(4, 6);
-        return [parseInt(r, 16), parseInt(g, 16), parseInt(b, 16), 1];
-    }
-
-    if (token.value.length === 8) {
-        const r = token.value.substring(0, 2);
-        const g = token.value.substring(2, 4);
-        const b = token.value.substring(4, 6);
-        const a = token.value.substring(6, 8);
-        return [parseInt(r, 16), parseInt(g, 16), parseInt(b, 16), parseInt(a, 16) / 255];
-    }
-
     return [0, 0, 0, 1];
 };
 
 const rgb = (_context: Context, args: CSSValue[]): number => {
+    const channels = rgbChannels(args);
+    return channels ? pack(...channels) : TRANSPARENT_COLOR;
+};
+
+const unsupportedSpace = (name: string) =>
+    new Error(`Attempting to parse an unsupported color space "${name}" for color() function`);
+
+// Keep the origin's alpha and full-precision channels through conversion.
+// In particular, converting named colors to synthetic CSS tokens would
+// otherwise require parsing the same color a second time.
+const originToXyz = (context: Context, token: CSSValue): RGBA4 => {
+    if (token.type === TokenType.HASH_TOKEN) return rgbaToXyz(hash2rgb(token));
+    if (isIdentToken(token)) {
+        const value = COLORS[token.value.toUpperCase()];
+        if (value !== undefined)
+            return rgbaToXyz([value >>> 24, (value >>> 16) & 255, (value >>> 8) & 255, (value & 255) / 255]);
+    }
+    if (token.type === TokenType.FUNCTION && token.values.length) {
+        const convert = COLOR_FUNCTIONS.get(token.name)?.toXyz;
+        if (!convert) throw unsupportedSpace(token.name);
+        return convert(context, token.values);
+    }
+    throw new Error("Attempting to use unknown color in relative color 'from'");
+};
+
+const relativeChannel = (origin: RGBA4, token: CSSValue): number => {
+    if (token.type === TokenType.NUMBER_TOKEN || token.type === TokenType.PERCENTAGE_TOKEN) return colorChannel(token);
+    if (isIdentToken(token)) {
+        switch (token.value) {
+            case 'r':
+            case 'x':
+                return origin[0];
+            case 'g':
+            case 'y':
+                return origin[1];
+            case 'b':
+            case 'z':
+                return origin[2];
+            case 'alpha':
+                return origin[3];
+            case 'none':
+                return 0;
+        }
+    }
+    if (
+        (token.type === TokenType.FUNCTION && token.name === 'calc') ||
+        (token.type === TokenType.LEFT_PARENTHESIS_TOKEN && 'values' in token)
+    ) {
+        return evaluateCalc(token.values, origin, relativeChannel);
+    }
+    throw new Error('Invalid relative color in color() function');
+};
+
+// Resolve absolute and relative channels once. Most colors can be packed
+// immediately. Interpolation also needs their unclipped XYZ coordinates.
+export const parseColorFunction = (
+    context: Context,
+    args: CSSValue[],
+    onXyz?: (xyz: RGB3, alpha: number) => void
+): Color => {
     const tokens = args.filter(nonFunctionArgSeparator);
+    const relative = isRelativeTransform(tokens);
+    const start = relative ? 2 : 0;
+    const space = tokens[start];
+    const name = space && isIdentToken(space) ? space.value : 'unknown';
+    const target = COLOR_SPACES.get(name);
+    const slash = tokens[start + 4];
+    const alpha = slash?.type === TokenType.DELIM_TOKEN && slash.value === '/' ? tokens[start + 5] : undefined;
 
-    if (isRelativeTransform(tokens)) {
-        throw new Error('Relative color not supported for rgb()');
+    if (!relative) {
+        if (!target) throw unsupportedSpace(name);
+        return packProfile(
+            target,
+            [colorChannel(at(tokens, 1)), colorChannel(at(tokens, 2)), colorChannel(at(tokens, 3)), colorAlpha(alpha)],
+            onXyz
+        );
     }
-
-    if (tokens.length === 3 || tokens.length === 4) {
-        const r = getTokenColorValue(at(tokens, 0), 0);
-        const g = getTokenColorValue(at(tokens, 1), 1);
-        const b = getTokenColorValue(at(tokens, 2), 2);
-        const a = tokens.length === 4 ? getTokenColorValue(at(tokens, 3), 3) : 1;
-        return pack(r, g, b, a);
-    }
-
-    // Handle modern CSS syntax with / separator: rgb(r g b / alpha)
-    // tokens[0] = r, tokens[1] = g, tokens[2] = b, tokens[3] = '/', tokens[4] = alpha
-    if (tokens.length === 5) {
-        const delim = at(tokens, 3);
-        if (delim.type === TokenType.DELIM_TOKEN && delim.value === '/') {
-            const r = getTokenColorValue(at(tokens, 0), 0);
-            const g = getTokenColorValue(at(tokens, 1), 1);
-            const b = getTokenColorValue(at(tokens, 2), 2);
-            const a = getTokenColorValue(at(tokens, 4), 3);
-            return pack(r, g, b, a);
-        }
-    }
-
-    return 0;
+    const xyz = originToXyz(context, at(tokens, 1));
+    if (name === 'unknown') throw new Error("Attempting to use unknown colorspace in relative color 'to'");
+    if (!target) throw unsupportedSpace(name);
+    const origin = target.fromXyz(xyz);
+    return packProfile(
+        target,
+        [
+            relativeChannel(origin, at(tokens, 3)),
+            relativeChannel(origin, at(tokens, 4)),
+            relativeChannel(origin, at(tokens, 5)),
+            alpha ? relativeChannel(origin, alpha) : origin[3]
+        ],
+        onXyz
+    );
 };
 
-/**
- * Handle the CSS color() function
- *
- * @param context
- * @param args
- */
-const _color = (context: Context, args: CSSValue[]) => {
-    const tokens = args.filter(nonFunctionArgSeparator),
-        token_1 = tokens[0],
-        token_1_value = token_1 && token_1.type === TokenType.IDENT_TOKEN ? token_1.value : 'unknown',
-        is_absolute = !isRelativeTransform(tokens);
+interface ColorSpace {
+    toXyz: (value: RGB3) => RGB3;
+    pack?: (value: RGBA4) => Color;
+    fromXyz: (value: RGBA4) => RGBA4;
+}
 
-    if (is_absolute) {
-        const color_space = token_1_value,
-            colorSpaceFunction = SUPPORTED_COLOR_SPACES_ABSOLUTE[color_space];
-        if (typeof colorSpaceFunction === 'undefined') {
-            throw new Error(`Attempting to parse an unsupported color space "${color_space}" for color() function`);
-        }
-        const t1 = at(tokens, 1),
-            t2 = at(tokens, 2),
-            t3 = at(tokens, 3),
-            t4 = tokens[4],
-            t5 = tokens[5],
-            c1 = isNumberToken(t1) ? t1.number : 0,
-            c2 = isNumberToken(t2) ? t2.number : 0,
-            c3 = isNumberToken(t3) ? t3.number : 0,
-            a =
-                t4 !== undefined &&
-                t4.type === TokenType.DELIM_TOKEN &&
-                t4.value === '/' &&
-                t5 !== undefined &&
-                isNumberToken(t5)
-                    ? t5.number
-                    : 1;
+interface ColorFunction {
+    parse: (context: Context, args: CSSValue[]) => Color;
+    toXyz?: (context: Context, args: CSSValue[]) => RGBA4;
+}
 
-        return colorSpaceFunction([c1, c2, c3, a]);
-    } else {
-        const extractComponent = (color: [number, number, number, number], token: CSSValue) => {
-            if (isNumberToken(token)) {
-                return token.number;
-            }
-
-            const posFromVal = (value: string): number => {
-                return value === 'r' || value === 'x' ? 0 : value === 'g' || value === 'y' ? 1 : 2;
-            };
-
-            if (isIdentToken(token)) {
-                const position = posFromVal(token.value);
-                return at(color, position);
-            }
-
-            const parseCalc = (args: CSSValue[]): string => {
-                const parts = args.filter(nonFunctionArgSeparator);
-                let expression = '(';
-                for (const part of parts) {
-                    expression +=
-                        part.type === TokenType.FUNCTION && part.name === 'calc'
-                            ? parseCalc(part.values)
-                            : isNumberToken(part)
-                              ? part.number
-                              : part.type === TokenType.DELIM_TOKEN || isIdentToken(part)
-                                ? part.value
-                                : '';
-                }
-                expression += ')';
-                return expression;
-            };
-
-            if (token.type === TokenType.FUNCTION) {
-                const args = token.values.filter(nonFunctionArgSeparator);
-                if (token.name === 'calc') {
-                    const expression = parseCalc(args)
-                        .replace(/r|x/, color[0].toString())
-                        .replace(/g|y/, color[1].toString())
-                        .replace(/b|z/, color[2].toString());
-
-                    return safeEvalArithmetic(expression);
-                }
-            }
-
-            return null;
-        };
-
-        const from_token = at(tokens, 1),
-            from_colorspace =
-                from_token.type === TokenType.FUNCTION
-                    ? from_token.name
-                    : isIdentToken(from_token) || from_token.type === TokenType.HASH_TOKEN
-                      ? 'rgb'
-                      : 'unknown',
-            to_token = at(tokens, 2),
-            to_colorspace = isIdentToken(to_token) ? to_token.value : 'unknown';
-
-        let from =
-            from_token.type === TokenType.FUNCTION ? from_token.values : isIdentToken(from_token) ? [from_token] : [];
-
-        if (isIdentToken(from_token)) {
-            const named_color = COLORS[from_token.value.toUpperCase()];
-            if (typeof named_color === 'undefined') {
-                throw new Error(`Attempting to use unknown color in relative color 'from'`);
-            } else {
-                const _c = parseColor(context, from_token.value),
-                    alpha = 0xff & _c,
-                    blue = 0xff & (_c >> 8),
-                    green = 0xff & (_c >> 16),
-                    red = 0xff & (_c >> 24);
-                from = [
-                    { type: TokenType.NUMBER_TOKEN, number: red, flags: 1 },
-                    { type: TokenType.NUMBER_TOKEN, number: green, flags: 1 },
-                    { type: TokenType.NUMBER_TOKEN, number: blue, flags: 1 },
-                    { type: TokenType.NUMBER_TOKEN, number: alpha > 1 ? alpha / 255 : alpha, flags: 1 }
-                ];
-            }
-        } else if (from_token.type === TokenType.HASH_TOKEN) {
-            const [red, green, blue, alpha] = hash2rgb(from_token);
-            from = [
-                { type: TokenType.NUMBER_TOKEN, number: red, flags: 1 },
-                { type: TokenType.NUMBER_TOKEN, number: green, flags: 1 },
-                { type: TokenType.NUMBER_TOKEN, number: blue, flags: 1 },
-                { type: TokenType.NUMBER_TOKEN, number: alpha > 1 ? alpha / 255 : alpha, flags: 1 }
-            ];
-        }
-
-        if (from.length === 0) {
-            throw new Error(`Attempting to use unknown color in relative color 'from'`);
-        }
-
-        if (to_colorspace === 'unknown') {
-            throw new Error(`Attempting to use unknown colorspace in relative color 'to'`);
-        }
-
-        const fromColorToXyz = SUPPORTED_COLOR_SPACES_TO_XYZ[from_colorspace],
-            toColorFromXyz = SUPPORTED_COLOR_SPACES_FROM_XYZ[to_colorspace],
-            toColorPack = SUPPORTED_COLOR_SPACES_ABSOLUTE[to_colorspace];
-
-        if (typeof fromColorToXyz === 'undefined') {
-            throw new Error(`Attempting to parse an unsupported color space "${from_colorspace}" for color() function`);
-        }
-        if (typeof toColorFromXyz === 'undefined') {
-            throw new Error(`Attempting to parse an unsupported color space "${to_colorspace}" for color() function`);
-        }
-
-        const from_color: [number, number, number, number] = fromColorToXyz(context, from),
-            from_final_colorspace: [number, number, number, number] = toColorFromXyz(from_color),
-            c1 = extractComponent(from_final_colorspace, at(tokens, 3)),
-            c2 = extractComponent(from_final_colorspace, at(tokens, 4)),
-            c3 = extractComponent(from_final_colorspace, at(tokens, 5)),
-            t6 = tokens[6],
-            t7 = tokens[7],
-            a =
-                t6 !== undefined &&
-                t6.type === TokenType.DELIM_TOKEN &&
-                t6.value === '/' &&
-                t7 !== undefined &&
-                isNumberToken(t7)
-                    ? t7.number
-                    : 1;
-        if (c1 === null || c2 === null || c3 === null) {
-            throw new Error(`Invalid relative color in color() function`);
-        }
-        if (typeof toColorPack === 'undefined') {
-            throw new Error(`Attempting to parse an unsupported color space "${to_colorspace}" for color() function`);
-        }
-
-        return toColorPack([c1, c2, c3, a]);
-    }
+const packProfile = (space: ColorSpace, value: RGBA4, onXyz?: (xyz: RGB3, alpha: number) => void): Color => {
+    // Avoid rounding a half-integer through two inverse matrices for sRGB.
+    if (space.pack && !onXyz) return space.pack(value);
+    const xyz = space.toXyz([value[0], value[1], value[2]]);
+    onXyz?.(xyz, value[3]);
+    return space.pack ? space.pack(value) : packViaXyz(xyz, value[3]);
 };
 
-const SUPPORTED_COLOR_SPACES_ABSOLUTE: {
-    [key: string]: (args: RGBA4) => number;
-} = {
-    srgb: packSrgb,
-    'srgb-linear': packSrgbLinear,
-    'display-p3': convertP3,
-    'a98-rgb': convertA98rgb,
-    'prophoto-rgb': convertProPhoto,
-    xyz: convertXyz,
-    'xyz-d50': convertXyz50,
-    'xyz-d65': convertXyz,
-    rec2020: convertRec2020
-};
+const xyzSpace: ColorSpace = { toXyz: (xyz) => xyz, fromXyz: xyzFromXYZ };
+const COLOR_SPACES = new Map<string, ColorSpace>([
+    ['srgb', { pack: packSrgb, toXyz: (rgb) => rgbLinear2xyz(rgb2rgbLinear(rgb)), fromXyz: srgbFromXYZ }],
+    ['srgb-linear', { pack: packSrgbLinear, toXyz: rgbLinear2xyz, fromXyz: srgbLinearFromXYZ }],
+    ['display-p3', { toXyz: p3ToXYZ, fromXyz: p3FromXYZ }],
+    ['a98-rgb', { toXyz: a98ToXYZ, fromXyz: a98FromXYZ }],
+    ['prophoto-rgb', { toXyz: proPhotoToXYZ, fromXyz: proPhotoFromXYZ }],
+    ['xyz', xyzSpace],
+    ['xyz-d50', { toXyz: xyz50ToXYZ, fromXyz: xyz50FromXYZ }],
+    ['xyz-d65', xyzSpace],
+    ['rec2020', { toXyz: rec2020ToXYZ, fromXyz: rec2020FromXYZ }]
+]);
 
-const SUPPORTED_COLOR_SPACES_TO_XYZ: {
-    [key: string]: (context: Context, args: CSSValue[]) => [number, number, number, number];
-} = {
-    rgb: rgbToXyz,
-    hsl: hslToXyz,
-    lab: labToXyz,
-    lch: lchToXyz,
-    oklab: oklabToXyz,
-    oklch: oklchToXyz
-};
-
-const SUPPORTED_COLOR_SPACES_FROM_XYZ: {
-    [key: string]: (args: [number, number, number, number]) => [number, number, number, number];
-} = {
-    srgb: srgbFromXYZ,
-    'srgb-linear': srgbLinearFromXYZ,
-    'display-p3': p3FromXYZ,
-    'a98-rgb': a98FromXYZ,
-    'prophoto-rgb': proPhotoFromXYZ,
-    xyz: xyzFromXYZ,
-    'xyz-d50': xyz50FromXYZ,
-    'xyz-d65': xyzFromXYZ,
-    rec2020: rec2020FromXYZ
-};
-
-const SUPPORTED_COLOR_FUNCTIONS: {
-    [key: string]: (context: Context, args: CSSValue[]) => number;
-} = {
-    hsl: packHSL,
-    hsla: packHSL,
-    rgb: rgb,
-    rgba: rgb,
-    lch: packLch,
-    oklch: packOkLch,
-    oklab: packOkLab,
-    lab: packLab,
-    color: _color,
-    'color-mix': colorMix
-};
+const hslFunction: ColorFunction = { parse: packHSL, toXyz: hslToXyz };
+const rgbFunction: ColorFunction = { parse: rgb, toXyz: rgbToXyz };
+const COLOR_FUNCTIONS = new Map<string, ColorFunction>([
+    ['hsl', hslFunction],
+    ['hsla', hslFunction],
+    ['rgb', rgbFunction],
+    ['rgba', rgbFunction],
+    ['lch', { parse: packLch, toXyz: lchToXyz }],
+    ['oklch', { parse: packOkLch, toXyz: oklchToXyz }],
+    ['oklab', { parse: packOkLab, toXyz: oklabToXyz }],
+    ['lab', { parse: packLab, toXyz: labToXyz }],
+    ['color', { parse: parseColorFunction }],
+    ['color-mix', { parse: colorMix }]
+]);
 
 export const parseColor = (context: Context, value: string): Color =>
     color.parse(context, Parser.create(value).parseComponentValue());

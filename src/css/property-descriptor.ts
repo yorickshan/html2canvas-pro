@@ -34,6 +34,25 @@ export interface IPropertyIdentValueDescriptor<T> extends IPropertyDescriptor {
     parse: (context: Context, token: string) => T;
 }
 
+// Build each exact-match table once. CSS identifiers such as "constructor"
+// must take the same fallback as any other unknown name.
+/* @__NO_SIDE_EFFECTS__ */
+export const keyword = <T extends string | number>(
+    name: string,
+    initialValue: string,
+    fallback: T,
+    keywords: Readonly<Record<string, T>>
+): IPropertyIdentValueDescriptor<T> => {
+    const values = new Map(Object.entries(keywords));
+    return {
+        name,
+        initialValue,
+        prefix: false,
+        type: PropertyDescriptorParsingType.IDENT_VALUE,
+        parse: (_context, token) => values.get(token) ?? fallback
+    };
+};
+
 export interface IPropertyTypeValueDescriptor extends IPropertyDescriptor {
     type: PropertyDescriptorParsingType.TYPE_VALUE;
     format: CSSTypes;

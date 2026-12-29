@@ -1,5 +1,5 @@
-import { IPropertyIdentValueDescriptor, PropertyDescriptorParsingType } from '../property-descriptor';
-import { Context } from '../../core/context';
+import { keyword } from '../property-descriptor';
+
 export const enum FLOAT {
     NONE = 0,
     LEFT = 1,
@@ -8,22 +8,9 @@ export const enum FLOAT {
     INLINE_END = 4
 }
 
-export const float: IPropertyIdentValueDescriptor<FLOAT> = {
-    name: 'float',
-    initialValue: 'none',
-    prefix: false,
-    type: PropertyDescriptorParsingType.IDENT_VALUE,
-    parse: (_context: Context, float: string) => {
-        switch (float) {
-            case 'left':
-                return FLOAT.LEFT;
-            case 'right':
-                return FLOAT.RIGHT;
-            case 'inline-start':
-                return FLOAT.INLINE_START;
-            case 'inline-end':
-                return FLOAT.INLINE_END;
-        }
-        return FLOAT.NONE;
-    }
-};
+export const float = keyword<FLOAT>('float', 'none', FLOAT.NONE, {
+    left: FLOAT.LEFT,
+    right: FLOAT.RIGHT,
+    'inline-start': FLOAT.INLINE_START,
+    'inline-end': FLOAT.INLINE_END
+});

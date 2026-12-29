@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FilterSurfaceError, renderFilterSurface } from '../filter-surface';
+import { FilterSurfaceError, parseFilterChain, renderFilterSurface, renderSvgFilterSurface } from '../filter-surface';
 import { createMockContext } from '../../__mocks__/canvas';
 
 describe('optional filter surface lifecycle', () => {
@@ -32,6 +32,60 @@ describe('optional filter surface lifecycle', () => {
         expect(result.width).toBe(10);
         expect(source.toDataURL).not.toHaveBeenCalled();
         expect(decode).not.toHaveBeenCalled();
+    });
+
+    it('keeps the layer alpha but never needs pixel access for an identity filter chain', async () => {
+        const chain = parseFilterChain(
+            'blur(0px) brightness(100%) contrast(1) grayscale(0) hue-rotate(0deg) invert(0) opacity(1) saturate(1) sepia(0)'
+        )!;
+        expect(chain.functions).toHaveLength(9);
+        const ctx = createMockContext();
+        vi.mocked(source.getContext).mockReturnValueOnce(ctx);
+        vi.mocked(source.toDataURL).mockImplementation(() => {
+            throw new DOMException('', 'SecurityError');
+        });
+        const output = await renderSvgFilterSurface(source, chain, 0.6, 2);
+        expect(output).not.toBe(source);
+        expect(ctx.drawImage).toHaveBeenCalledExactlyOnceWith(source, 0, 0);
+        expect(ctx.globalAlpha).toBe(0.6);
+        expect(source.toDataURL).not.toHaveBeenCalled();
+        expect(decode).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        'brightness(0.9999)',
+        'contrast(0)',
+        'saturate(0)',
+        'invert(1)',
+        'sepia(1)',
+        'grayscale(1)',
+        'opacity(0.99)',
+        'hue-rotate(1deg)',
+        'blur(0.1px)',
+        'drop-shadow(0px 0px 0px red)'
+    ])('retains the SVG pass for %s between two identity functions', async (effect) => {
+        const chain = parseFilterChain(`contrast(1) ${effect} brightness(1)`)!;
+        await renderSvgFilterSurface(source, chain, 1, 1);
+        expect(source.toDataURL).toHaveBeenCalledOnce();
+        expect(decode).toHaveBeenCalledOnce();
+    });
+
+    it.each(['context', 'abort'])('releases an interrupted opacity pass (%s)', async (mode) => {
+        const controller = new AbortController();
+        let output: HTMLCanvasElement | undefined;
+        vi.mocked(HTMLCanvasElement.prototype.getContext).mockImplementationOnce(function (this: HTMLCanvasElement) {
+            output = this;
+            if (mode === 'context') throw new Error('canvas context lost');
+            const ctx = createMockContext();
+            vi.mocked(ctx.drawImage).mockImplementation(() => controller.abort());
+            return ctx;
+        });
+        const result = renderFilterSurface(source, { functions: [] }, 0.5, 1, controller.signal);
+        if (mode === 'abort') await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+        else await expect(result).rejects.toBeInstanceOf(FilterSurfaceError);
+        expect(output?.width).toBe(0);
+        expect(output?.height).toBe(0);
+        expect(source.width).toBe(10);
     });
 
     it('signals a recoverable fallback when a filtered source is tainted', async () => {

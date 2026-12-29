@@ -1,69 +1,85 @@
+import type { CanvasLanguage } from '../../css/grouped/font-styles';
 import { IFrameElementContainer } from '../../dom/replaced-elements/iframe-element-container';
-import { ElementPaint, parseStackingContexts, StackingContext } from '../stacking-context';
+import { ElementPaint, PaintResources, parseStackingContexts, StackingContext } from '../stacking-context';
+import { FEATURES } from '../../core/features';
+import { isBlink, paintModel } from '../../core/paint-model';
 import { Color } from '../../css/types/color';
 import { asString, isTransparent } from '../../css/types/color-utilities';
 import { ElementContainer } from '../../dom/element-container';
-import { BoxShadow } from '../../css/property-descriptors/box-shadow';
-import { BORDER_STYLE } from '../../css/property-descriptors/border-style';
-import { expandPath, Path, transformPath } from '../path';
-import { BACKGROUND_CLIP } from '../../css/property-descriptors/background-clip';
-import { BoundCurves, calculateBorderBoxPath, calculatePaddingBoxPath } from '../bound-curves';
-import { CSSImageType, CSSURLImage, isGradient } from '../../css/types/image';
+import { Path } from '../path';
+import { hasTextBackgroundClip } from '../../css/property-descriptors/background-clip';
+import { BoundCurves, calculateContentBoxPath } from '../bound-curves';
+import { CSSImageType, CSSURLImage, isGradient } from '../../css/types/image-types';
 import { paintGradient } from './gradient-rasterizer';
 import { rasterizeTile } from './tile-pattern';
 import { at } from '../../core/util';
-import { contentBox } from '../box-sizing';
 import { ReplacedElementContainer } from '../../dom/replaced-elements';
-import {
-    EffectTarget,
-    TransformEffect,
-    isBlendEffect,
-    isClipEffect,
-    isFilterEffect,
-    isOpacityEffect,
-    isTransformEffect
-} from '../effects';
-import { CLIP_PATH_TYPE } from '../../css/property-descriptors/clip-path';
+import { blendOperation, EffectTarget, isClipEffect } from '../effects';
 import { MIX_BLEND_MODE } from '../../css/property-descriptors/mix-blend-mode';
 import {
     FilterSurfaceError,
     filterOutset,
+    isIdentityFilter,
     parseFilterChain,
     releaseSurface,
     renderFilterSurface,
     ParsedFilter
 } from './filter-surface';
-import { cropSurface, reserveSurface, surfaceBounds, SurfaceBudget } from './surface-bounds';
 import {
-    IDENTITY_MATRIX,
-    inverseTransformBoundsToAabb,
-    isIdentityMatrix,
-    multiplyMatrix,
-    transformBoundsToAabb
-} from '../matrix';
+    canComposite,
+    releaseImageSample,
+    reserveGroupSurface,
+    reserveSurface,
+    surfaceBounds,
+    union,
+    SurfaceBoundsCache,
+    SurfaceBudget
+} from './surface-bounds';
+import { IDENTITY_MATRIX, isIdentityMatrix } from '../matrix';
 import type { Matrix } from '../../css/property-descriptors/transform';
+import { transformMatrix } from '../element-transform';
 import { Bounds } from '../../css/layout/bounds';
-import { DISPLAY } from '../../css/property-descriptors/display';
-import { contains } from '../../core/bitwise';
 import { TextRenderer } from './text-renderer';
 import { Context } from '../../core/context';
+import { throwIfAborted, waitWithAbort } from '../../core/abort-helper';
+import { readCachedImage, type ImageSource } from './image-resource';
+import { OBJECT_FIT } from '../../css/property-descriptors/object-fit';
+import { readSvgImage, svgViewport, type SvgImageCache } from './svg-image';
 import { BackgroundRenderer } from './background-renderer';
-import { BorderRenderer } from './border-renderer';
+import { BorderRenderer, visibleBorders } from './border-renderer';
 import { BorderImageRenderer, resolveBorderImageOutset } from './border-image-renderer';
 import { EffectsRenderer } from './effects-renderer';
 import { createCanvasPath, formatCanvasPath } from './canvas-path';
-import { OUTLINE_STYLE } from '../../css/property-descriptors/outline';
-import { paintMaskLayers } from './mask-renderer';
+import { paintControlFrame } from './control-frame';
+import { coversMaskSurface, paintMaskLayers } from './mask-renderer';
 import { BoxReflect } from '../../css/property-descriptors/webkit-box-reflect';
-import { calculateObjectFitRendering } from '../object-fit';
-import { renderReplacedElements, renderFormElements, renderListMarker } from './content-renderer';
+import { isBezierCurve } from '../bezier-curve';
+import {
+    drawAnchoredImage,
+    drawResampledImage,
+    needsWebKitImageSizing,
+    placeReplacedImage,
+    resizeGeckoImage,
+    traceFractionalClip
+} from './replaced-image';
+import { renderReplacedElements, renderFormElements } from './content-renderer';
+import { ListMarker, measureListMarkers, renderListMarker } from './list-marker';
+import { paintBackdrop } from './backdrop-filter';
+import { createRenderTarget, sizeCanvas } from './render-target';
 import { paintBoxShadow } from './box-shadow-painter';
 import { TextClipRenderer } from './text-clip-renderer';
-import { CSSParsedDeclaration } from '../../css/index';
+import { WRITING_MODE } from '../../css/property-descriptors/writing-mode';
 
 export type RenderConfigurations = RenderOptions & {
     backgroundColor: Color | null;
     signal?: AbortSignal;
+    imageTimeout?: number;
+    /** Zoom inherited from accessible embedding frames, independent of the output scale. */
+    frameScale?: number;
+    /** Document whose fonts are visible only inside the clone. */
+    fontDocument?: Document;
+    /** Isolated font resolution for internally owned canvases only. */
+    languages?: CanvasLanguage;
     /**
      * Enable/disable image smoothing (anti-aliasing).
      * When disabled, images are rendered with pixel-perfect sharpness (no interpolation).
@@ -74,8 +90,8 @@ export type RenderConfigurations = RenderOptions & {
     /**
      * Image smoothing quality level when imageSmoothing is enabled.
      * Higher quality may be slower for large images.
-     * Only supported in modern browsers (Chrome 54+, Firefox 94+, Safari 17+).
-     * Falls back gracefully in older browsers.
+     * A native quality hint when supported. Without it, 'high' keeps
+     * the renderer's high-quality bitmap resizer available.
      * @default browser default
      */
     imageSmoothingQuality?: 'low' | 'medium' | 'high';
@@ -96,11 +112,29 @@ export interface RenderOptions {
     height: number;
 }
 
+interface CaptureSurfaces extends SurfaceBudget {
+    bounds?: SurfaceBoundsCache;
+    markers?: WeakMap<ElementContainer, ListMarker>;
+}
+
+// Group isolation is independent of whether the filter changes pixels.
+// Zero blur and full opacity do not run a colour conversion.
+const canSkipFilterPass = (filter: ParsedFilter): boolean =>
+    isIdentityFilter(filter) &&
+    (!filter.functions.some((fn) => fn.kind === 'unitless' && fn.name !== 'opacity') ||
+        !FEATURES.GECKO_FILTER_ROUNDING);
+
+// A native Canvas attribute lives on the prototype. An own property
+// (e.g. a previous write on Firefox) survives save/restore.
+const supportsQuality = (ctx: CanvasRenderingContext2D): boolean =>
+    'imageSmoothingQuality' in ctx && !Object.prototype.hasOwnProperty.call(ctx, 'imageSmoothingQuality');
+
 export class CanvasRenderer {
     canvas: HTMLCanvasElement;
     ctx: CanvasRenderingContext2D;
     private readonly context: Context;
     private readonly options: RenderConfigurations;
+    private readonly svgImages: SvgImageCache = {};
     private readonly backgroundRenderer: BackgroundRenderer;
     private readonly borderRenderer: BorderRenderer;
     private readonly borderImageRenderer: BorderImageRenderer;
@@ -108,46 +142,41 @@ export class CanvasRenderer {
     private readonly textRenderer: TextRenderer;
     private readonly textClipRenderer: TextClipRenderer;
     private legacySubtree = false;
+    private grayscaleScaledText = false;
 
     constructor(
         context: Context,
         options: RenderConfigurations,
         private readonly surfaceRoot?: ElementPaint,
-        private readonly surfaceBudget: SurfaceBudget = { pixels: 0 }
+        private readonly surfaceBudget: CaptureSurfaces = { pixels: 0 },
+        private readonly raster: Matrix = IDENTITY_MATRIX
     ) {
         this.context = context;
+        const owner = surfaceRoot && options.fontDocument ? options.fontDocument : context.resourceDocument;
+        const target = createRenderTarget(owner, options, surfaceRoot ? 'surface' : 'canvas');
+        this.canvas = target.canvas;
+        this.ctx = target.ctx;
+        // An unsupported 'high' hint must not disable the bounded image
+        // and background resizer. Keep low and medium on the direct path.
+        if (options.imageSmoothingQuality === 'high' && !supportsQuality(this.ctx)) {
+            options = { ...options, imageSmoothingQuality: undefined };
+        }
         this.options = options;
-        this.canvas = options.canvas ? options.canvas : context.resourceDocument.createElement('canvas');
-        const ctx = this.canvas.getContext('2d');
-        if (!ctx) {
-            if (!options.canvas) releaseSurface(this.canvas);
-            if (surfaceRoot) throw new FilterSurfaceError('Filter surface canvas is unavailable');
-            throw new Error('Failed to get 2D rendering context from canvas');
-        }
-        this.ctx = ctx;
-        if (!options.canvas) {
-            this.canvas.width = Math.floor(options.width * options.scale);
-            this.canvas.height = Math.floor(options.height * options.scale);
-            this.canvas.style.width = `${options.width}px`;
-            this.canvas.style.height = `${options.height}px`;
-        }
-        // Internal filter surfaces paint a stack directly, bypassing render().
-        if (!options.canvas || surfaceRoot) this.initializeContext();
+        if (surfaceRoot) this.initializeContext();
 
         // Initialize specialized renderers
         this.backgroundRenderer = new BackgroundRenderer({
+            svgImages: this.svgImages,
             ctx: this.ctx,
             context: this.context,
             canvas: this.canvas,
-            options: {
-                width: options.width,
-                height: options.height,
-                scale: options.scale
-            }
+            options,
+            unclipped: (box) => !this.surfaceRoot && this.effectsRenderer.unclipped(box),
+            budget: this.surfaceBudget
         });
 
         this.borderRenderer = new BorderRenderer(
-            { ctx: this.ctx },
+            { ctx: this.ctx, budget: this.surfaceBudget },
             {
                 path: (paths) => this.path(paths),
                 formatPath: (paths) => this.formatPath(paths)
@@ -163,14 +192,17 @@ export class CanvasRenderer {
 
         this.textRenderer = new TextRenderer({
             ctx: this.ctx,
-            options: { scale: options.scale, textOverflow: options.textOverflow }
+            options: { scale: options.scale, textOverflow: options.textOverflow, languages: options.languages }
         });
 
         this.textClipRenderer = new TextClipRenderer({
             ctx: this.ctx,
             context: this.context,
+            signal: options.signal,
+            imageSmoothingQuality: options.imageSmoothingQuality,
             scale: options.scale,
-            createFontStyle: (styles) => this.textRenderer.createFontStyle(styles)
+            textOverflow: options.textOverflow,
+            languages: options.languages
         });
 
         this.context.logger.debug(
@@ -178,22 +210,29 @@ export class CanvasRenderer {
         );
     }
 
+    private positionContext(ctx: CanvasRenderingContext2D): void {
+        const { scale, x, y } = this.options;
+        ctx.scale(scale, scale);
+        ctx.translate(-x, -y);
+        if (!isIdentityMatrix(this.raster)) ctx.transform(...this.raster);
+    }
+
     private initializeContext(): void {
         const { options } = this;
-        this.ctx.scale(this.options.scale, this.options.scale);
-        this.ctx.translate(-options.x, -options.y);
+        this.positionContext(this.ctx);
         this.ctx.textBaseline = 'bottom';
 
         // Set image smoothing options
         if (options.imageSmoothing !== undefined) {
             this.ctx.imageSmoothingEnabled = options.imageSmoothing;
         }
-        if (options.imageSmoothingQuality) {
+        if (options.imageSmoothingQuality && supportsQuality(this.ctx)) {
             this.ctx.imageSmoothingQuality = options.imageSmoothingQuality;
         }
     }
 
     async renderStack(stack: StackingContext): Promise<void> {
+        throwIfAborted(this.options.signal);
         const styles = stack.element.container.styles;
         if (styles.isSubtreeVisible()) {
             const filter = parseFilterChain(styles.filter);
@@ -210,7 +249,11 @@ export class CanvasRenderer {
             // coordinates; a non-identity ancestor transform would need a
             // transformed reflection path, which is not implemented — keep
             // that rare combination on the legacy path (and say so).
-            const reflectTransformed = reflect && !isIdentityMatrix(this.ancestorTransform(stack.element));
+            const reflectTransformed =
+                reflect &&
+                !isIdentityMatrix(
+                    transformMatrix(stack.element.getEffects(EffectTarget.CONTENT, this.surfaceRoot), this.raster)
+                );
             if (reflectTransformed) {
                 this.context.logger.warn(
                     '-webkit-box-reflect under an ancestor transform is not supported; ' +
@@ -221,11 +264,17 @@ export class CanvasRenderer {
                 stack.element !== this.surfaceRoot &&
                 !this.legacySubtree &&
                 !reflectTransformed &&
-                (hasMask || reflect || hasBlend || (filter !== null && (hasFilter || styles.opacity < 1))) &&
-                this.canComposite(stack.element)
+                (hasMask ||
+                    reflect ||
+                    hasBlend ||
+                    (stack.hasBackdropReader && stack.element.container.createsRealStackingContext) ||
+                    (filter !== null && (hasFilter || styles.opacity < 1)))
             ) {
-                if (!(await this.renderCompositedStack(stack, filter, hasMask, reflect, hasBlend))) {
-                    // A rejected optional surface must preserve the previous subtree path.
+                const ink = this.compositeBounds(stack.element);
+                if (!ink) return this.renderStackContent(stack);
+                if (!(await this.renderCompositedStack(stack, ink, filter, hasMask, reflect, hasBlend))) {
+                    // The failed pass may already have painted the subtree.
+                    // Retry directly, without recursively retrying its filters.
                     this.legacySubtree = true;
                     try {
                         await this.renderStackContent(stack);
@@ -239,127 +288,57 @@ export class CanvasRenderer {
         }
     }
 
-    // Draft scope: clip-path and list-item subtrees keep the old path.
-    // Transforms and zoom compose through the accumulated ancestor matrix;
-    // the surface root owns its filter/opacity; ancestors are applied at composition.
-    private canComposite(paint: ElementPaint): boolean {
-        const supported = (container: ElementContainer): boolean => {
-            const styles = container.styles;
-            return (
-                styles.clipPath.type === CLIP_PATH_TYPE.NONE &&
-                !contains(styles.display, DISPLAY.LIST_ITEM) &&
-                parseFilterChain(styles.filter) !== null
-            );
-        };
-        const subtree = (container: ElementContainer): boolean =>
-            supported(container) && container.elements.every(subtree);
+    // A successful surface validates all its descendants. Reuse both valid
+    // bounds and rejected subtrees during this capture, never cropped windows.
+    private compositeBounds(paint: ElementPaint): Bounds | null {
+        const cache = (this.surfaceBudget.bounds ??= new WeakMap());
+        const cached = cache.get(paint.container);
+        if (cached !== undefined) return cached;
         let ancestor = paint.parent;
         while (ancestor && ancestor !== this.surfaceRoot) {
-            if (!supported(ancestor.container)) return false;
+            if (!canComposite(ancestor.container, this.surfaceBudget.markers)) return null;
             ancestor = ancestor.parent;
         }
-        return subtree(paint.container);
-    }
-
-    /**
-     * Root-to-element transform accumulated from the ancestor chain's
-     * TransformEffects (including zoom), stopping at the surface root. The
-     * element's own TransformEffect is intentionally excluded: inside the
-     * offscreen surface it is still applied by the normal effects pass, and
-     * at composition time it is filtered from the recomposed effect list.
-     */
-    private ancestorTransform(paint: ElementPaint): Matrix {
-        const chain: TransformEffect[] = [];
-        let node: ElementPaint | null = paint;
-        while (node && node !== this.surfaceRoot) {
-            for (const effect of node.effects) {
-                if (isTransformEffect(effect)) chain.push(effect);
-            }
-            node = node.parent;
-        }
-        if (chain.length === 0) return IDENTITY_MATRIX;
-        // computeEffects unshifts ancestors, so the collected chain is
-        // element-first; reverse it and post-multiply root → element. Each
-        // effect composes as translate(origin) · matrix · translate(-origin) —
-        // the same sequence EffectsRenderer.applyEffects performs on the ctx.
-        let matrix = IDENTITY_MATRIX;
-        for (let i = chain.length - 1; i >= 0; i--) {
-            const effect = at(chain, i);
-            const anchored = multiplyMatrix(
-                multiplyMatrix([1, 0, 0, 1, effect.offsetX, effect.offsetY], effect.matrix),
-                [1, 0, 0, 1, -effect.offsetX, -effect.offsetY]
-            );
-            matrix = multiplyMatrix(matrix, anchored);
-        }
-        return matrix;
+        const ink = surfaceBounds(paint.container, cache, this.surfaceBudget.markers, paint.layerGrid);
+        if (!ink || !paint.container.documentLayer?.grouped) return ink;
+        const { x, y, width, height } = this.options;
+        return union(ink, { left: x, top: y, width, height });
     }
 
     private async renderCompositedStack(
         stack: StackingContext,
+        ink: Bounds,
         filter: ParsedFilter | null,
         hasMask: boolean,
         reflect: BoxReflect | null,
         hasBlend = false
     ): Promise<boolean> {
         const signal = this.options.signal;
-        if (signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
         const container = stack.element.container;
-        // surfaceBounds measures the layout-space subtree (normalizeDom strips
-        // transforms before measuring, so bounds are pre-transform). The
-        // surface itself paints in LAYOUT space — the ancestor TransformEffects
-        // are still active on this.ctx and transform the draw-back — so the
-        // crop window must cover the subtree's VISUAL footprint: map the
-        // layout bounds through the full chain matrix (ancestors + own, the
-        // own part is what the surface paints internally) and intersect with
-        // the viewport in visual space.
-        const ancestorMatrix = this.ancestorTransform(stack.element);
-        const ownTransforms = stack.element.effects.filter(isTransformEffect);
-        let chainMatrix = ancestorMatrix;
-        for (const effect of ownTransforms) {
-            chainMatrix = multiplyMatrix(
-                chainMatrix,
-                multiplyMatrix(multiplyMatrix([1, 0, 0, 1, effect.offsetX, effect.offsetY], effect.matrix), [
-                    1,
-                    0,
-                    0,
-                    1,
-                    -effect.offsetX,
-                    -effect.offsetY
-                ])
-            );
-        }
-        const layoutBounds = surfaceBounds(container);
-        const visualBounds = isIdentityMatrix(chainMatrix)
-            ? layoutBounds
-            : transformBoundsToAabb(chainMatrix, layoutBounds);
-        const bounds = cropSurface(
-            visualBounds,
-            new Bounds(this.options.x, this.options.y, this.options.width, this.options.height),
-            filter ? filterOutset(filter, container.filterReferences) : 0,
-            this.options.scale
-        );
-        if (!bounds.width || !bounds.height) return true;
-        const reserved = reserveSurface(
+        const effects = stack.element.getCompositeEffects(this.surfaceRoot);
+        const grid = stack.element.filterOffset;
+        const group = reserveGroupSurface(
             this.surfaceBudget,
-            Math.ceil(bounds.width * this.options.scale),
-            Math.ceil(bounds.height * this.options.scale)
+            ink,
+            new Bounds(this.options.x, this.options.y, this.options.width, this.options.height),
+            transformMatrix(effects, this.raster),
+            this.options.scale,
+            filter ? filterOutset(filter, container.filterReferences) : 0,
+            !!filter?.functions.some((fn) => fn.kind !== 'unitless'),
+            grid && grid !== stack.element.parent?.filterOffset ? { x: grid.x, y: grid.y, box: container.bounds } : grid
         );
+        if (!group) return true;
+        const { bounds: surfaceWindow, scale, reserved, raster, undo } = group;
         if (!reserved) {
-            this.context.logger.warn(
-                'Filter surface budget exceeded; mask/filter/blend effects are dropped for this subtree'
-            );
-            return false;
+            this.context.logger.warn('Filter surface budget exceeded; painting this group directly');
+            // Nothing has been painted yet. Smaller child surfaces can still
+            // fit the shared budget, even if this isolation group cannot.
+            await this.renderStackContent(stack);
+            return true;
         }
-        // The surface crop is a VISUAL-space rectangle, but the surface paints
-        // LAYOUT-space content under the active ancestor matrix. Invert the
-        // visual crop through the ancestor matrix to get the layout-space
-        // source window the surface must cover (conservative AABB).
-        const surfaceWindow =
-            isIdentityMatrix(ancestorMatrix) || !hasMask
-                ? bounds
-                : (inverseTransformBoundsToAabb(ancestorMatrix, bounds) ?? bounds);
         const options = {
             ...this.options,
+            scale,
             canvas: undefined,
             backgroundColor: null,
             x: surfaceWindow.left,
@@ -367,19 +346,69 @@ export class CanvasRenderer {
             width: surfaceWindow.width,
             height: surfaceWindow.height
         };
-        let source: CanvasRenderer | undefined;
+        let bitmap: HTMLCanvasElement | undefined;
         let filtered: HTMLCanvasElement | undefined;
+        let blend = hasBlend ? blendOperation(container.styles.mixBlendMode) : undefined;
         try {
-            // The surface paints the subtree in layout space (no preTransform):
-            // the ancestor effects active on this.ctx transform the composited
-            // result at draw-back, exactly as they transform legacy painting.
-            source = new CanvasRenderer(this.context, options, stack.element, this.surfaceBudget);
+            const source = new CanvasRenderer(this.context, options, stack.element, this.surfaceBudget, raster);
+            bitmap = source.canvas;
+            const backdrop = container.styles.backdropFilter && container.styles.isVisible();
+            // Skia can blend document and single-axis overflow groups
+            // directly. Applying alpha to a second bitmap first rounds
+            // translucent channels twice. Masks, reflections and filters
+            // can still need the intermediate bitmap.
+            const { documentLayer } = container;
+            const mix = documentLayer?.mix && documentLayer.bodyBackdrop;
+            const directOpacity =
+                !mix &&
+                container.styles.opacity < 1 &&
+                filter?.functions.length === 0 &&
+                !hasMask &&
+                !reflect &&
+                !blend &&
+                !backdrop &&
+                !stack.hasBackdropReader &&
+                (paintModel() !== 'webkit' || FEATURES.WEBKIT_SKIA) &&
+                (documentLayer !== undefined ||
+                    stack.element.effects.some((effect) => isClipEffect(effect) && effect.strip));
+            const groupFilter =
+                !directOpacity && filter && (container.styles.opacity < 1 || !canSkipFilterPass(filter))
+                    ? filter
+                    : undefined;
+            // In Blink, a colour filter acts on the two layers separately.
+            // Blending descendants and nested filters need the foreground
+            // in isolation, even if this element uses normal blending.
+            const separateBackdrop =
+                backdrop &&
+                !hasMask &&
+                !reflect &&
+                (groupFilter
+                    ? container.styles.opacity === 1 &&
+                      isBlink() &&
+                      groupFilter.functions.every((fn) => fn.kind === 'unitless' && fn.name !== 'opacity')
+                    : blend || (stack.hasBackdropReader && isBlink()));
+            if (backdrop && !blend && !separateBackdrop) {
+                this.effectsRenderer.applyEffects(effects);
+                await this.drawBackdrop(stack.element, source.ctx);
+            }
+            // The propagated fill covers the viewport even if the laid
+            // out root is shorter. Composite it once with the descendants.
+            if (documentLayer?.grouped && !mix) this.paintBackground(source.ctx);
             await source.renderStackContent(stack);
             source.effectsRenderer.applyEffects([]);
-            if (filter) {
+            if (backdrop && blend && !separateBackdrop) {
+                this.effectsRenderer.applyEffects(effects);
+                const mixed = await this.blendBackdrop(source, stack.element, blend);
+                if (mixed) {
+                    releaseSurface(bitmap);
+                    bitmap = mixed;
+                    blend = undefined;
+                }
+            }
+            if (groupFilter) {
                 filtered = await renderFilterSurface(
-                    source.canvas,
-                    filter,
+                    bitmap,
+                    groupFilter,
                     container.styles.opacity,
                     options.scale,
                     signal,
@@ -392,42 +421,41 @@ export class CanvasRenderer {
                     }
                 );
             }
-            const composited = filtered ?? source.canvas;
-            if (hasMask) {
-                await this.applyMask(
-                    composited,
-                    stack.element.container.styles,
-                    surfaceWindow,
-                    container.bounds,
-                    ownTransforms
-                );
+            const composited = filtered ?? bitmap;
+            if (hasMask && !(await source.applyMask(composited, stack.element, ink))) return true;
+            if (mix) {
+                // Add the uncovered share of the body before placing the
+                // whole result over a translucent root. A second source-over
+                // fill would count the root colour twice.
+                const ctx = composited.getContext('2d');
+                if (ctx) {
+                    ctx.save();
+                    try {
+                        ctx.setTransform(1, 0, 0, 1, 0, 0);
+                        ctx.globalAlpha = 1 - container.styles.opacity;
+                        ctx.globalCompositeOperation = 'lighter';
+                        ctx.fillStyle = asString(mix);
+                        ctx.fillRect(0, 0, composited.width, composited.height);
+                    } finally {
+                        ctx.restore();
+                    }
+                }
             }
-            if (signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
-            const own = stack.element.effects;
-            const effects = stack.element.getEffects(EffectTarget.CONTENT, this.surfaceRoot).filter(
-                (effect) =>
-                    !own.includes(effect) ||
-                    (!isFilterEffect(effect) &&
-                        !isOpacityEffect(effect) &&
-                        !isBlendEffect(effect) &&
-                        !isClipEffect(effect) &&
-                        // The surface already contains the element's own
-                        // transform (painted live inside the surface);
-                        // ancestor effects stay active on this.ctx and
-                        // transform the draw-back.
-                        !isTransformEffect(effect))
-            );
+            throwIfAborted(signal);
             this.effectsRenderer.applyEffects(effects);
-            if (hasBlend) {
-                // The isolated surface already contains the element's full
-                // paint (background + content), including its opacity —
-                // renderFilterSurface bakes it even for empty filter chains.
-                // Blend it with the backdrop as one group via the element's
-                // mix-blend-mode. save/restore keeps the composite operation
-                // from leaking into later paints.
-                this.ctx.save();
-                this.ctx.globalCompositeOperation = stack.element.container.styles
-                    .mixBlendMode as GlobalCompositeOperation;
+            // Do not change the parent until all foreground passes succeed.
+            if (separateBackdrop) {
+                if (blend) await this.drawBackdrop(stack.element, this.ctx, groupFilter);
+                else await this.drawBehindForeground(source, stack.element, composited, groupFilter);
+                throwIfAborted(signal);
+            }
+            if (blend || undo || directOpacity) this.ctx.save();
+            try {
+                // Retain the transformed clips but do not transform an
+                // output-aligned bitmap a second time.
+                if (undo) this.ctx.transform(...undo);
+                if (blend) this.ctx.globalCompositeOperation = blend;
+                if (directOpacity) this.ctx.globalAlpha *= container.styles.opacity;
                 this.ctx.drawImage(
                     composited,
                     options.x,
@@ -435,18 +463,11 @@ export class CanvasRenderer {
                     composited.width / options.scale,
                     composited.height / options.scale
                 );
-                this.ctx.restore();
-            } else {
-                this.ctx.drawImage(
-                    composited,
-                    options.x,
-                    options.y,
-                    composited.width / options.scale,
-                    composited.height / options.scale
-                );
+            } finally {
+                if (blend || undo || directOpacity) this.ctx.restore();
             }
             if (reflect) {
-                await this.drawReflection(composited, stack.element.container.bounds, bounds, reflect);
+                await this.drawReflection(composited, container.bounds, surfaceWindow, reflect);
             }
             return true;
         } catch (error) {
@@ -454,82 +475,118 @@ export class CanvasRenderer {
             this.context.logger.info(`${error.message}; using the existing renderer`);
             return false;
         } finally {
-            if (source) releaseSurface(source.canvas);
+            if (bitmap) releaseSurface(bitmap);
             if (filtered) releaseSurface(filtered);
             this.surfaceBudget.pixels -= reserved;
         }
     }
 
-    /**
-     * Composite an alpha mask onto a finished element surface: all mask
-     * layers are painted additively into a mask surface, then kept pixels are
-     * selected with destination-in.
-     *
-     * Coordinate spaces: the source surface paints in LAYOUT space (the
-     * ancestor TransformEffects stay active on the main canvas and transform
-     * the draw-back), so the mask must be painted in layout space too —
-     * anchored to the element's border box (containerBounds) — riding ONLY
-     * the element's own transform effects, which apply inside the surface
-     * rather than at draw-back.
-     */
-    private async applyMask(
-        surface: HTMLCanvasElement,
-        styles: CSSParsedDeclaration,
-        surfaceWindow: Bounds,
-        containerBounds: Bounds,
-        ownTransforms: TransformEffect[]
+    // Reuse the foreground surface. Compositing once on the parent also
+    // applies antialiased clips just once along the edge of the group.
+    private async drawBehindForeground(
+        source: CanvasRenderer,
+        paint: ElementPaint,
+        foreground: HTMLCanvasElement,
+        tint?: ParsedFilter
     ): Promise<void> {
-        const ctx = surface.getContext('2d');
-        if (!ctx) {
-            return;
-        }
-        const maskCanvas = this.context.resourceDocument.createElement('canvas');
-        maskCanvas.width = surface.width;
-        maskCanvas.height = surface.height;
-        const maskCtx = maskCanvas.getContext('2d');
-        if (!maskCtx) {
-            releaseSurface(maskCanvas);
-            return;
-        }
-        maskCtx.scale(this.options.scale, this.options.scale);
-        maskCtx.translate(-surfaceWindow.left, -surfaceWindow.top);
-        // The element's own transform is NOT active on the surface ctx when
-        // the mask composites (it is part of the element's effect list), so
-        // replay it here — anchored at the transform origin, exactly as
-        // EffectsRenderer does.
-        for (let i = ownTransforms.length - 1; i >= 0; i--) {
-            const effect = at(ownTransforms, i);
-            maskCtx.translate(effect.offsetX, effect.offsetY);
-            maskCtx.transform(...effect.matrix);
-            maskCtx.translate(-effect.offsetX, -effect.offsetY);
-        }
-        const layoutArea = {
-            left: containerBounds.left,
-            top: containerBounds.top,
-            width: containerBounds.width,
-            height: containerBounds.height
-        };
+        const target = foreground === source.canvas ? source.ctx : foreground.getContext('2d');
+        if (!target) throw new FilterSurfaceError('Filtered foreground canvas is unavailable');
+        target.save();
         try {
-            await paintMaskLayers(
-                maskCtx,
-                styles.maskImage,
-                styles,
-                layoutArea,
-                async (url) => await this.context.cache.match(url),
-                this.options.scale
-            );
-        } catch (error) {
-            this.context.logger.error(`Error rendering mask-image: ${error instanceof Error ? error.message : error}`);
-            releaseSurface(maskCanvas);
-            return;
-        }
-        ctx.save();
-        try {
-            ctx.setTransform(1, 0, 0, 1, 0, 0); // device pixels for the composite
-            ctx.globalCompositeOperation = 'destination-in';
-            ctx.drawImage(maskCanvas, 0, 0);
+            if (target !== source.ctx) source.positionContext(target);
+            target.globalCompositeOperation = 'destination-over';
+            await this.drawBackdrop(paint, target, tint);
         } finally {
-            ctx.restore();
+            target.restore();
+        }
+    }
+
+    private drawBackdrop(paint: ElementPaint, target = this.ctx, tint?: ParsedFilter): Promise<boolean> {
+        return paintBackdrop(target, this.ctx, paint, this.options, this.context, this.surfaceBudget, tint);
+    }
+
+    // Extra group effects operate on the complete blend. Use the group's
+    // reserved output slot and retire the foreground before the next pass.
+    private async blendBackdrop(
+        source: CanvasRenderer,
+        paint: ElementPaint,
+        operation: GlobalCompositeOperation
+    ): Promise<HTMLCanvasElement | undefined> {
+        const canvas = this.context.resourceDocument.createElement('canvas');
+        let complete = false;
+        try {
+            canvas.width = source.canvas.width;
+            canvas.height = source.canvas.height;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return;
+            source.positionContext(ctx);
+            if (!(await this.drawBackdrop(paint, ctx))) return;
+            throwIfAborted(this.options.signal);
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.globalCompositeOperation = operation;
+            ctx.drawImage(source.canvas, 0, 0);
+            ctx.globalCompositeOperation = 'source-over';
+            complete = true;
+            return canvas;
+        } finally {
+            if (!complete) releaseSurface(canvas);
+        }
+    }
+
+    // Composite the finished mask once so group opacity and filters apply
+    // equally to every layer, including overflow outside the border box.
+    private async applyMask(surface: HTMLCanvasElement, paint: ElementPaint, ink: Bounds): Promise<boolean> {
+        const { styles } = paint.container;
+        const ctx = surface.getContext('2d');
+        if (!ctx) return false;
+        if (
+            !styles.backdropFilter &&
+            styles.mixBlendMode === MIX_BLEND_MODE.NORMAL &&
+            isIdentityMatrix(this.raster) &&
+            coversMaskSurface(paint, this.options, surface)
+        )
+            return true;
+        const maskCanvas = this.context.resourceDocument.createElement('canvas');
+        try {
+            maskCanvas.width = surface.width;
+            maskCanvas.height = surface.height;
+            const maskCtx = styles.maskMode?.includes(true)
+                ? maskCanvas.getContext('2d', { willReadFrequently: true })
+                : maskCanvas.getContext('2d');
+            if (!maskCtx) return false;
+            this.positionContext(maskCtx);
+            try {
+                await paintMaskLayers(
+                    maskCtx,
+                    styles.maskImage,
+                    styles,
+                    ink,
+                    (url) => readCachedImage(this.context, url, 'mask-image', this.options.signal),
+                    this.options.scale,
+                    paint,
+                    { context: this.context, options: this.options, svgImages: this.svgImages }
+                );
+            } catch (error) {
+                throwIfAborted(this.options.signal);
+                this.context.logger.error(
+                    `Error rendering mask-image: ${error instanceof Error ? error.message : error}`
+                );
+                // A failed or unreadable layer must not reveal the group.
+                return false;
+            }
+            throwIfAborted(this.options.signal);
+            ctx.save();
+            try {
+                ctx.setTransform(1, 0, 0, 1, 0, 0);
+                // The filtered surface already carries the group's opacity.
+                ctx.globalAlpha = 1;
+                ctx.globalCompositeOperation = 'destination-in';
+                ctx.drawImage(maskCanvas, 0, 0);
+            } finally {
+                ctx.restore();
+            }
+            return true;
+        } finally {
             releaseSurface(maskCanvas);
         }
     }
@@ -602,8 +659,10 @@ export class CanvasRenderer {
                             maskSize: []
                         },
                         { left: 0, top: 0, width: elementBounds.width, height: elementBounds.height },
-                        async (url) => await this.context.cache.match(url),
-                        this.options.scale
+                        (url) => readCachedImage(this.context, url, 'reflection mask', this.options.signal),
+                        this.options.scale,
+                        undefined,
+                        { context: this.context, options: this.options, svgImages: this.svgImages }
                     );
                     ctx.save();
                     try {
@@ -645,79 +704,177 @@ export class CanvasRenderer {
     }
 
     async renderNode(paint: ElementPaint): Promise<void> {
+        throwIfAborted(this.options.signal);
         if (paint.container.debugRender) {
             debugger;
         }
 
         if (paint.container.styles.isVisible()) {
             await this.renderNodeBackgroundAndBorders(paint);
+            throwIfAborted(this.options.signal);
             await this.renderNodeContent(paint);
         }
     }
 
-    renderReplacedElement(
+    async renderReplacedElement(
         container: ReplacedElementContainer,
         curves: BoundCurves,
         image: HTMLImageElement | HTMLCanvasElement
-    ): void {
-        // The cached image is loaded from currentSrc without density metadata.
-        // Fit the element in CSS pixels, then sample the full source bitmap.
-        const sourceWidth = (image as HTMLImageElement).naturalWidth || container.intrinsicWidth;
-        const sourceHeight = (image as HTMLImageElement).naturalHeight || container.intrinsicHeight;
-        const intrinsicWidth = container.intrinsicWidth || sourceWidth;
-        const intrinsicHeight = container.intrinsicHeight || sourceHeight;
-        const box = contentBox(container);
-        const { sx, sy, sw, sh, dx, dy, dw, dh } = calculateObjectFitRendering(
-            intrinsicWidth,
-            intrinsicHeight,
-            box,
-            container.styles.objectFit,
-            container.styles.objectPosition
+    ): Promise<void> {
+        const { scale, imageSmoothingQuality, signal } = this.options;
+        const model = paintModel();
+        const matrix = model === 'gecko' ? this.ctx.getTransform() : undefined;
+        const smooth = this.ctx.imageSmoothingEnabled;
+        const useSampler = !smooth || !imageSmoothingQuality;
+        // A curved clip or a nested zoomed surface has its own edge coverage.
+        const filterOrigin =
+            matrix && curves.rectangle && !this.surfaceRoot?.container.layoutZoom
+                ? this.surfaceRoot?.filterOffset
+                : undefined;
+        const svg =
+            'src' in container && 'naturalWidth' in image
+                ? readSvgImage(image, container.src, 1, this.svgImages)
+                : undefined;
+        const webkit =
+            model === 'webkit' && needsWebKitImageSizing(container, image, svg)
+                ? await waitWithAbort(FEATURES.WEBKIT_IMAGE_SIZING, signal)
+                : undefined;
+        const placement = placeReplacedImage(
+            container,
+            image,
+            scale,
+            matrix,
+            useSampler,
+            filterOrigin,
+            svg,
+            webkit?.objectFit
         );
-        if (dw <= 0 || dh <= 0) return;
-        const scaleX = sourceWidth / intrinsicWidth;
-        const scaleY = sourceHeight / intrinsicHeight;
-        this.path(calculatePaddingBoxPath(curves));
+        if (!placement) return;
+        const { box, rect, raster } = placement;
+        const { left, top, width, height } = rect;
+        let source: CanvasImageSource = image;
+        if (svg) {
+            source = await svgViewport(
+                svg,
+                width,
+                height,
+                scale,
+                this.context,
+                signal,
+                this.options.imageTimeout,
+                container.styles.objectFit !== OBJECT_FIT.FILL ? 'object' : undefined
+            );
+            throwIfAborted(signal);
+        }
+        const rounded = curves.contentBox.some(isBezierCurve);
+        const { fractionalClip } = placement;
+        // Layout and density sizing keep the fractional content clip.
+        // The decoded-size model snaps both the image and its clip.
+        const clipSizing =
+            fractionalClip && !rounded
+                ? (webkit ?? (await waitWithAbort(FEATURES.WEBKIT_IMAGE_SIZING, signal)))
+                : undefined;
         this.ctx.save();
         try {
-            this.ctx.clip();
-            this.ctx.drawImage(image, sx * scaleX, sy * scaleY, sw * scaleX, sh * scaleY, dx, dy, dw, dh);
+            if (rounded) {
+                this.path(calculateContentBoxPath(curves));
+                this.ctx.clip();
+            } else if (
+                // Gecko also clips the antialiased edge of a rotated image.
+                model === 'gecko' ||
+                left < box.left ||
+                top < box.top ||
+                left + width > box.left + box.width ||
+                top + height > box.top + box.height
+            ) {
+                this.ctx.beginPath();
+                if (fractionalClip && clipSizing && clipSizing.objectFit !== 'decoded')
+                    traceFractionalClip(this.ctx, fractionalClip);
+                else this.ctx.rect(box.left, box.top, box.width, box.height);
+                this.ctx.clip();
+            }
+            if (raster && useSampler) {
+                if (model === 'webkit') {
+                    if (drawResampledImage(this.ctx, image, rect, box, scale, this.surfaceBudget)) return;
+                } else if (!smooth) {
+                    if (drawAnchoredImage(this.ctx, image, rect, scale)) return;
+                } else if ('naturalWidth' in image) {
+                    source =
+                        (await resizeGeckoImage(
+                            this.ctx,
+                            image,
+                            width,
+                            height,
+                            scale,
+                            this.surfaceBudget,
+                            signal,
+                            matrix
+                        )) ?? image;
+                    if (source === image && 'sampleLeft' in rect && drawAnchoredImage(this.ctx, image, rect, scale))
+                        return;
+                }
+            }
+            this.ctx.drawImage(source, left, top, width, height);
         } finally {
             this.ctx.restore();
         }
     }
 
     async renderNodeContent(paint: ElementPaint): Promise<void> {
-        this.effectsRenderer.applyEffects(paint.getEffects(EffectTarget.CONTENT, this.surfaceRoot));
         const container = paint.container;
-        const curves = paint.curves;
         const styles = container.styles;
-        // Use content box for text overflow calculation (excludes padding and border)
+        const replaced = 'intrinsicWidth' in container || container instanceof IFrameElementContainer;
+        const marker = this.surfaceBudget.markers?.get(container);
+        const form = 'value' in container && typeof container.value === 'string';
+        if (!container.textNodes.length && !replaced && !form && !marker) return;
+
+        this.effectsRenderer.applyPath(paint.getEffectPath(EffectTarget.CONTENT, this.surfaceRoot));
         if (container.textNodes.length) {
-            const textBounds = contentBox(container);
-            for (const child of container.textNodes) {
-                this.textRenderer.renderTextNode(child, styles, textBounds);
-            }
+            if (
+                this.grayscaleScaledText &&
+                paint.scaledLayer &&
+                styles.writingMode === WRITING_MODE.HORIZONTAL_TB &&
+                !styles.textShadow.length &&
+                !styles.webkitTextStrokeWidth &&
+                this.ctx.filter === 'none'
+            ) {
+                // An identity filter requests grayscale glyph coverage without
+                // changing the backing store or unscaled text in this capture.
+                this.ctx.filter = 'opacity(1)';
+                try {
+                    this.textRenderer.renderTextNodes(container);
+                } finally {
+                    this.ctx.filter = 'none';
+                }
+            } else if (paint.snapTextBaseline && !this.surfaceRoot && FEATURES.WEBKIT_SKIA) {
+                this.textRenderer.renderTextNodes(container, styles, true);
+            } else this.textRenderer.renderTextNodes(container);
         }
 
-        await renderReplacedElements(
-            this.ctx,
-            this.context,
-            this.options,
-            // Nested iframe surfaces share this renderer's pixel budget so a
-            // page of many filtered iframes cannot blow past the global cap.
-            (ctx, opts) => new CanvasRenderer(ctx, opts, undefined, this.surfaceBudget),
-            container,
-            curves,
-            styles,
-            (c, cv, img) => this.renderReplacedElement(c, cv, img)
-        );
-
-        renderFormElements(this.ctx, this.textRenderer, this.path.bind(this), container, styles);
-
-        if (contains(styles.display, DISPLAY.LIST_ITEM)) {
-            await renderListMarker(this.ctx, this.context, this.textRenderer, paint, container, styles);
+        if (replaced) {
+            await renderReplacedElements(
+                this.ctx,
+                this.context,
+                this.options,
+                // Nested iframe surfaces share the capture's pixel budget.
+                (ctx, opts) => new CanvasRenderer(ctx, opts, undefined, this.surfaceBudget),
+                container,
+                paint.curves,
+                styles,
+                (c, cv, img) => this.renderReplacedElement(c, cv, img)
+            );
         }
+        if (form)
+            renderFormElements(
+                this.ctx,
+                this.textRenderer,
+                this.path.bind(this),
+                container,
+                styles,
+                this.options.scale,
+                this.surfaceBudget
+            );
+        if (marker) renderListMarker(this.ctx, this.textRenderer, styles, marker);
     }
 
     async renderStackContent(stack: StackingContext): Promise<void> {
@@ -727,15 +884,26 @@ export class CanvasRenderer {
         const signal = this.options.signal;
         // https://www.w3.org/TR/css-position-3/#painting-order
         // 1. the background and borders of the element forming the stacking context.
+        const layer = stack.element.container.documentLayer;
+        if (layer?.grouped && stack.element !== this.surfaceRoot) {
+            // The group failed or exceeded the shared surface budget.
+            // Keep its fill on the same direct-paint fallback as its ink.
+            this.ctx.save();
+            try {
+                this.ctx.globalAlpha *= layer.mix ? 1 - layer.opacity : layer.opacity;
+                this.paintBackground(this.ctx, layer.mix ? layer.bodyBackdrop : this.options.backgroundColor);
+            } finally {
+                this.ctx.restore();
+            }
+        }
         const visible = stack.element.container.styles.isVisible();
         if (visible) await this.renderNodeBackgroundAndBorders(stack.element);
         // 2. the child stacking contexts with negative stack levels (most negative first).
         for (const child of stack.negativeZIndex) {
-            if (signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
             await this.renderStack(child);
         }
         // 3. For all its in-flow, non-positioned, block-level descendants in tree order:
-        if (signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
+        throwIfAborted(signal);
         if (visible) await this.renderNodeContent(stack.element);
 
         for (const child of stack.nonInlineLevel) {
@@ -746,16 +914,22 @@ export class CanvasRenderer {
         // which actually create a new stacking context should be considered part of the parent stacking context,
         // not this new one.
         for (const child of stack.nonPositionedFloats) {
-            if (signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
             await this.renderStack(child);
         }
         // 5. the in-flow, inline-level, non-positioned descendants, including inline tables and inline blocks.
         for (const child of stack.nonPositionedInlineLevel) {
-            if (signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
             await this.renderStack(child);
         }
         for (const child of stack.inlineLevel) {
             await this.renderNode(child);
+        }
+        // An inset outline covers in-flow content, including descendants.
+        // Positioned descendants paint above it in their own stack.
+        if (stack.outlines) {
+            for (const paint of stack.outlines) {
+                this.applyBoxEffects(paint, true);
+                this.borderRenderer.renderOutline(paint, this.options.scale);
+            }
         }
         // 6. All positioned, opacity or transform descendants, in tree order that fall into the following categories:
         //  All positioned descendants with 'z-index: auto' or 'z-index: 0', in tree order.
@@ -768,13 +942,11 @@ export class CanvasRenderer {
         //
         //  All transform descendants with transform other than none
         for (const child of stack.zeroOrAutoZIndexOrTransformedOrOpacity) {
-            if (signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
             await this.renderStack(child);
         }
         // 7. Stacking contexts formed by positioned descendants with z-indices greater than or equal to 1 in z-index
         // order (smallest first) then tree order.
         for (const child of stack.positiveZIndex) {
-            if (signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
             await this.renderStack(child);
         }
     }
@@ -787,112 +959,55 @@ export class CanvasRenderer {
         formatCanvasPath(this.ctx, paths);
     }
 
-    private async renderSurfaceBoxShadow(paint: ElementPaint, shadow: BoxShadow[number]): Promise<void> {
-        // Rasterize a visible silhouette, then blur it. Linux WebKit can drop the
-        // interior of Canvas shadows whose solid mask is outside a cropped canvas.
-        const spread = shadow.spread.number;
-        const blur = shadow.blur.number / 2;
-        const margin = Math.ceil(3 * blur) + 1;
-        const box = paint.container.bounds.add(-spread, -spread, 2 * spread, 2 * spread);
-        if (box.width <= 0 || box.height <= 0) return;
-        const scale = this.options.scale;
-        const bounds = cropSurface(
-            box.add(-margin, -margin, 2 * margin, 2 * margin),
-            new Bounds(
-                this.options.x - shadow.offsetX.number,
-                this.options.y - shadow.offsetY.number,
-                this.options.width,
-                this.options.height
-            ),
-            margin,
-            scale
-        );
-        if (!bounds.width || !bounds.height) return;
-        const width = Math.ceil(bounds.width * scale),
-            height = Math.ceil(bounds.height * scale);
-        const reserved = reserveSurface(this.surfaceBudget, width, height);
-        if (!reserved) throw new FilterSurfaceError('Box shadow surface budget exceeded');
-        let source: HTMLCanvasElement | undefined;
-        let filtered: HTMLCanvasElement | undefined;
-        try {
-            source = this.context.resourceDocument.createElement('canvas');
-            source.width = width;
-            source.height = height;
-            const ctx = source.getContext('2d');
-            if (!ctx) throw new FilterSurfaceError('Box shadow surface canvas is unavailable');
-            ctx.scale(scale, scale);
-            ctx.translate(-bounds.left, -bounds.top);
-            createCanvasPath(
-                ctx,
-                transformPath(calculateBorderBoxPath(paint.curves), -spread, -spread, 2 * spread, 2 * spread)
+    private applyBoxEffects(paint: ElementPaint, outerInk: boolean): void {
+        // Overflow clips descendants and content, never the box's own outer ink.
+        if (outerInk && paint.effects.some(isClipEffect)) {
+            const effects = paint.getEffects(EffectTarget.BACKGROUND_BORDERS, this.surfaceRoot);
+            this.effectsRenderer.applyEffects(
+                effects.filter(
+                    (effect) =>
+                        !isClipEffect(effect) ||
+                        !paint.effects.some((local) => isClipEffect(local) && local.path === effect.path)
+                )
             );
-            ctx.fillStyle = asString(shadow.color);
-            ctx.fill();
-            filtered = await renderFilterSurface(
-                source,
-                { functions: [{ kind: 'blur', value: blur }] },
-                1,
-                scale,
-                this.options.signal
-            );
-            this.ctx.save();
-            try {
-                this.ctx.beginPath();
-                this.ctx.rect(this.options.x, this.options.y, this.options.width, this.options.height);
-                formatCanvasPath(this.ctx, calculateBorderBoxPath(paint.curves));
-                this.ctx.closePath();
-                this.ctx.clip('evenodd');
-                this.ctx.drawImage(
-                    filtered,
-                    bounds.left + shadow.offsetX.number,
-                    bounds.top + shadow.offsetY.number,
-                    filtered.width / scale,
-                    filtered.height / scale
-                );
-            } finally {
-                this.ctx.restore();
-            }
-        } finally {
-            if (source) releaseSurface(source);
-            if (filtered) releaseSurface(filtered);
-            this.surfaceBudget.pixels -= reserved;
+        } else {
+            this.effectsRenderer.applyPath(paint.getEffectPath(EffectTarget.BACKGROUND_BORDERS, this.surfaceRoot));
         }
     }
 
     async renderNodeBackgroundAndBorders(paint: ElementPaint): Promise<void> {
-        this.effectsRenderer.applyEffects(paint.getEffects(EffectTarget.BACKGROUND_BORDERS, this.surfaceRoot));
-        // backdrop-filter filters whatever has already been painted beneath the
-        // element. Capture that region from the main canvas first — anything
-        // painted later (the element itself, higher siblings) is not part of
-        // the backdrop.
-        if (!this.surfaceRoot && paint.container.styles.backdropFilter) {
-            await this.renderBackdropFilter(paint);
-        }
-        const styles = paint.container.styles;
+        const { styles, controlFrame } = paint.container;
         const hasBackground = !isTransparent(styles.backgroundColor) || styles.backgroundImage.length;
+        const borders = visibleBorders(styles);
+        const outerInk = styles.boxShadow.length || styles.borderImageSource;
+        if (!hasBackground && !controlFrame && !borders && !outerInk && !styles.backdropFilter) return;
 
-        const borders = [
-            { style: styles.borderTopStyle, color: styles.borderTopColor, width: styles.borderTopWidth },
-            { style: styles.borderRightStyle, color: styles.borderRightColor, width: styles.borderRightWidth },
-            { style: styles.borderBottomStyle, color: styles.borderBottomColor, width: styles.borderBottomWidth },
-            { style: styles.borderLeftStyle, color: styles.borderLeftColor, width: styles.borderLeftWidth }
-        ];
+        this.applyBoxEffects(paint, !!outerInk);
+        // A descendant can read the pixels painted so far on this surface,
+        // never content behind an isolated ancestor.
+        if (paint !== this.surfaceRoot && styles.backdropFilter) {
+            await this.drawBackdrop(paint);
+        }
 
         if (hasBackground) {
-            if (paint.container.textNodes.length && hasTextBackgroundClip(styles)) {
-                await this.textClipRenderer.render(paint);
+            if (hasTextBackgroundClip(styles.backgroundClip, styles.backgroundImage.length)) {
+                await this.textClipRenderer.render(paint, this.surfaceBudget);
             } else {
                 await this.backgroundRenderer.renderBackground(paint.container, paint.curves, this.surfaceBudget);
             }
         }
 
+        if (controlFrame)
+            paintControlFrame(
+                this.ctx,
+                paint.container.controlBounds ?? paint.container.bounds,
+                controlFrame,
+                this.surfaceBudget
+            );
+
         for (let i = styles.boxShadow.length - 1; i >= 0; i--) {
             const shadow = at(styles.boxShadow, i);
-            if (this.surfaceRoot && !shadow.inset) {
-                await this.renderSurfaceBoxShadow(paint, shadow);
-                continue;
-            }
-            await paintBoxShadow(this.ctx, paint, shadow, this.options, this.surfaceBudget);
+            await paintBoxShadow(this.ctx, paint, shadow, this.options, this.surfaceBudget, !!this.surfaceRoot);
         }
 
         // Render border-image if present (replaces traditional borders per CSS spec)
@@ -907,20 +1022,22 @@ export class CanvasRenderer {
             ];
             const outset = resolveBorderImageOutset(styles.borderImageOutset, borderWidths);
             const area = bounds.add(-outset.left, -outset.top, outset.left + outset.right, outset.top + outset.bottom);
-            let image: HTMLImageElement | HTMLCanvasElement | undefined;
+            let image: ImageSource | undefined;
+            let generated: HTMLCanvasElement | undefined;
             if (source.type === CSSImageType.URL) {
-                const url = (source as CSSURLImage).url;
-                try {
-                    image = await this.context.cache.match(url);
-                } catch (e) {
-                    this.context.logger.error(`Error loading border-image ${url}`);
-                }
+                image = await readCachedImage(
+                    this.context,
+                    (source as CSSURLImage).url,
+                    'border-image',
+                    this.options.signal
+                );
             } else if (isGradient(source)) {
                 const width = Math.ceil(area.width);
                 const height = Math.ceil(area.height);
-                image = rasterizeTile(this.canvas.ownerDocument, width, height, (ctx) =>
+                generated = rasterizeTile(this.canvas.ownerDocument, width, height, (ctx) =>
                     paintGradient(ctx, source, { left: 0, top: 0, width, height })
                 );
+                image = generated;
             }
             if (image) {
                 try {
@@ -933,234 +1050,85 @@ export class CanvasRenderer {
                         styles.borderImageWidth
                     );
                 } finally {
-                    if (!('naturalWidth' in image)) releaseSurface(image);
+                    if (generated) releaseSurface(generated);
                 }
-                this.renderOutline(paint);
                 return;
             }
             // If loading or rasterisation failed, CSS uses the normal borders.
         }
 
-        // The iframe bitmap ends at the content box. Draw a uniform frame
-        // as one ring to avoid translucent joins at the four corners.
+        if (borders) this.borderRenderer.render(paint, borders, this.options.scale);
+    }
+
+    // Opaque backing stores can match native LCD text. Scroll layers can
+    // switch the page to grayscale, and caller-owned canvases keep their
+    // original context and compositing behavior.
+    private opaqueTextCanvas({ hasText, hasScroller }: PaintResources): HTMLCanvasElement | undefined {
+        const { scale, backgroundColor } = this.options;
+        const width = Math.floor(this.options.width * scale);
+        const height = Math.floor(this.options.height * scale);
         if (
-            paint.container instanceof IFrameElementContainer &&
-            !isTransparent(styles.borderTopColor) &&
-            borders.every(
-                ({ style, color, width }) =>
-                    style === BORDER_STYLE.SOLID && color === styles.borderTopColor && width > 0
-            )
-        ) {
-            this.path(calculateBorderBoxPath(paint.curves));
-            this.formatPath(calculatePaddingBoxPath(paint.curves));
-            this.ctx.closePath();
-            this.ctx.fillStyle = asString(styles.borderTopColor);
-            this.ctx.fill('evenodd');
-            this.renderOutline(paint);
+            !hasText ||
+            hasScroller ||
+            this.options.canvas ||
+            this.surfaceRoot ||
+            this.surfaceBudget.pixels ||
+            backgroundColor === null ||
+            (backgroundColor & 255) !== 255 ||
+            !reserveSurface({ pixels: 0 }, width, height) ||
+            !FEATURES.SUPPORT_LCD_TEXT
+        )
             return;
-        }
-
-        let side = 0;
-        for (const border of borders) {
-            if (border.style !== BORDER_STYLE.NONE && !isTransparent(border.color) && border.width > 0) {
-                const renderBorderSide = async (): Promise<void> => {
-                    if (border.style === BORDER_STYLE.DASHED) {
-                        await this.borderRenderer.renderDashedDottedBorder(
-                            border.color,
-                            border.width,
-                            side,
-                            paint.curves,
-                            BORDER_STYLE.DASHED
-                        );
-                    } else if (border.style === BORDER_STYLE.DOTTED) {
-                        await this.borderRenderer.renderDashedDottedBorder(
-                            border.color,
-                            border.width,
-                            side,
-                            paint.curves,
-                            BORDER_STYLE.DOTTED
-                        );
-                    } else if (border.style === BORDER_STYLE.DOUBLE) {
-                        await this.borderRenderer.renderDoubleBorder(border.color, border.width, side, paint.curves);
-                    } else if (border.style !== BORDER_STYLE.SOLID) {
-                        await this.borderRenderer.render3DBorder(
-                            border.color,
-                            border.width,
-                            side,
-                            paint.curves,
-                            border.style
-                        );
-                    } else {
-                        await this.borderRenderer.renderSolidBorder(border.color, side, paint.curves);
-                    }
-                };
-
-                // Browsers break a <fieldset>'s top border where its <legend>
-                // sits, instead of drawing the border through the legend (issue
-                // #227). Render the top border in two clipped segments around
-                // the legend's horizontal span.
-                const legend = paint.container.legendBounds;
-                if (side === 0 && legend) {
-                    const bounds = paint.container.bounds;
-                    const legendLeft = legend.left - bounds.left;
-                    const legendRight = legend.left + legend.width - bounds.left;
-                    if (legendLeft > 0) {
-                        this.ctx.save();
-                        try {
-                            this.ctx.beginPath();
-                            this.ctx.rect(bounds.left, bounds.top, legendLeft, bounds.height);
-                            this.ctx.clip();
-                            await renderBorderSide();
-                        } finally {
-                            this.ctx.restore();
-                        }
-                    }
-                    const rightStart = bounds.left + legendRight;
-                    const rightWidth = bounds.width - legendRight;
-                    if (rightWidth > 0) {
-                        this.ctx.save();
-                        try {
-                            this.ctx.beginPath();
-                            this.ctx.rect(rightStart, bounds.top, rightWidth, bounds.height);
-                            this.ctx.clip();
-                            await renderBorderSide();
-                        } finally {
-                            this.ctx.restore();
-                        }
-                    }
-                } else {
-                    await renderBorderSide();
-                }
-            }
-            side++;
-        }
-
-        this.renderOutline(paint);
-    }
-
-    /**
-     * Draw the element outline: a single closed stroke around the border box,
-     * moved by outline-offset. Outlines paint atop content and do not affect layout.
-     */
-    private renderOutline(paint: ElementPaint): void {
-        const styles = paint.container.styles;
-        if (styles.outlineStyle === OUTLINE_STYLE.NONE || styles.outlineStyle === OUTLINE_STYLE.AUTO) {
-            return;
-        }
-        const width = Math.max(0, styles.outlineWidth);
-        if (width <= 0) {
-            return;
-        }
-        const color = styles.outlineColor ?? styles.color;
-        if (isTransparent(color)) {
-            return;
-        }
-        // A negative offset moves the outline inwards, at most to the centre.
-        const { width: boxWidth, height: boxHeight } = paint.container.bounds;
-        const outlinePath = expandPath(
-            calculateBorderBoxPath(paint.curves),
-            Math.max(-boxWidth / 2, styles.outlineOffset) + width / 2,
-            Math.max(-boxHeight / 2, styles.outlineOffset) + width / 2
-        );
-
-        this.ctx.save();
+        const canvas = (this.options.fontDocument ?? this.context.resourceDocument).createElement('canvas');
         try {
-            this.ctx.strokeStyle = asString(color);
-            this.ctx.lineWidth = width;
-            if (styles.outlineStyle === OUTLINE_STYLE.DASHED) {
-                this.ctx.setLineDash([width * 3, width * 3]);
-            } else if (styles.outlineStyle === OUTLINE_STYLE.DOTTED) {
-                this.ctx.setLineDash([width, width * 2]);
-            }
-            this.path(outlinePath);
-            this.ctx.stroke();
-        } finally {
-            this.ctx.restore();
+            canvas.width = width;
+            canvas.height = height;
+            if (canvas.getContext('2d', { alpha: false })) return canvas;
+        } catch {
+            // An optional optimization may be unavailable for this size.
         }
-    }
-
-    /**
-     * Filter the already-painted content beneath the element's border box and
-     * paint the result back, approximating CSS backdrop-filter for the chain
-     * subset the filter surface backends support.
-     */
-    private async renderBackdropFilter(paint: ElementPaint): Promise<void> {
-        const filter = parseFilterChain(paint.container.styles.backdropFilter);
-        if (!filter || filter.functions.length === 0) {
-            return; // unsupported or empty chain
-        }
-        const bounds = paint.container.bounds;
-        if (bounds.width <= 0 || bounds.height <= 0) {
-            return;
-        }
-        const scale = this.options.scale;
-        const width = Math.ceil(bounds.width * scale);
-        const height = Math.ceil(bounds.height * scale);
-        if (width <= 0 || height <= 0) {
-            return;
-        }
-        const reserved = reserveSurface(this.surfaceBudget, width, height);
-        if (!reserved) {
-            return; // budget exhausted: render without the backdrop effect
-        }
-        let source: HTMLCanvasElement | undefined;
-        let filtered: HTMLCanvasElement | undefined;
-        try {
-            source = this.context.resourceDocument.createElement('canvas');
-            source.width = width;
-            source.height = height;
-            const srcCtx = source.getContext('2d');
-            if (!srcCtx) {
-                return;
-            }
-            // Canvas device pixel (0,0) corresponds to CSS (options.x, options.y).
-            const sx = Math.round((bounds.left - this.options.x) * scale);
-            const sy = Math.round((bounds.top - this.options.y) * scale);
-            srcCtx.drawImage(this.canvas, sx, sy, width, height, 0, 0, width, height);
-            try {
-                filtered = await renderFilterSurface(source, filter, 1, scale, this.options.signal);
-            } catch (error) {
-                // Unlike the composited-stack path there is no legacy fallback
-                // for backdrop-filter (tainted canvas, SVG rejection, decode
-                // failure): capture continues without the effect instead of
-                // failing the whole render.
-                if (error instanceof FilterSurfaceError) {
-                    this.context.logger.info(`${error.message}; rendering without the backdrop effect`);
-                    return;
-                }
-                throw error;
-            }
-            if (this.options.signal?.aborted) {
-                throw new DOMException('The operation was aborted.', 'AbortError');
-            }
-            this.ctx.save();
-            try {
-                // An enclosing filter effect must not re-filter the compositing.
-                this.ctx.filter = 'none';
-                this.ctx.drawImage(filtered, bounds.left, bounds.top, bounds.width, bounds.height);
-            } finally {
-                this.ctx.restore();
-            }
-        } finally {
-            if (source) releaseSurface(source);
-            if (filtered) releaseSurface(filtered);
-            this.surfaceBudget.pixels -= reserved;
-        }
+        releaseSurface(canvas);
+        return;
     }
 
     async render(element: ElementContainer): Promise<HTMLCanvasElement> {
-        const external = this.options.canvas && !this.surfaceRoot;
-        if (external) this.ctx.save();
+        let opaque: HTMLCanvasElement | undefined;
         try {
-            if (external) this.initializeContext();
-            if (this.options.backgroundColor) {
-                this.ctx.fillStyle = asString(this.options.backgroundColor);
-                this.ctx.fillRect(this.options.x, this.options.y, this.options.width, this.options.height);
+            // Create both JS objects in the configured realm. Creating
+            // the returned canvas inside an iframe would keep that frame
+            // alive after removal, even after adopting the canvas back.
+            const fonts = !this.options.canvas && !this.surfaceRoot && this.options.fontDocument;
+            if (fonts) fonts.adoptNode(this.canvas);
+            releaseImageSample(this.surfaceBudget);
+            const blink = isBlink();
+            const resources: PaintResources = {
+                markers: [],
+                grid: blink ? (this.context.blinkGrid ?? this.options.frameScale ?? 1) : this.options.scale,
+                zoomedFrame: !blink && (this.options.frameScale ?? 1) !== 1,
+                rasterLayer: blink && !this.options.canvas && !this.surfaceRoot ? false : undefined
+            };
+            const stack = parseStackingContexts(element, resources);
+            if (!element.documentLayer?.grouped) opaque = this.opaqueTextCanvas(resources);
+            if (opaque) {
+                // Keep a single full-size backing store while filters are
+                // active. Copy only after the last group has released its
+                // surfaces, so clearRect on the result is still transparent.
+                const painter = new CanvasRenderer(
+                    this.context,
+                    { ...this.options, canvas: opaque },
+                    undefined,
+                    this.surfaceBudget
+                );
+                painter.grayscaleScaledText = !!resources.rasterLayer;
+                await painter.paint(stack, resources.markers);
             }
-
-            const stack = parseStackingContexts(element);
-
-            await this.renderStack(stack);
+            if (!this.options.canvas && !this.surfaceRoot) {
+                sizeCanvas(this.canvas, this.options);
+                if (opaque) this.ctx.drawImage(opaque, 0, 0);
+                this.initializeContext();
+            }
+            if (!opaque) await this.paint(stack, resources.markers);
+            if (fonts) this.context.resourceDocument.adoptNode(this.canvas);
             return this.canvas;
         } catch (error) {
             // Failed captures have no returned canvas. Release only our backing
@@ -1168,15 +1136,53 @@ export class CanvasRenderer {
             if (!this.options.canvas) releaseSurface(this.canvas);
             throw error;
         } finally {
+            releaseImageSample(this.surfaceBudget);
+            if (opaque) releaseSurface(opaque);
+        }
+    }
+
+    private paintBackground(ctx: CanvasRenderingContext2D, backgroundColor = this.options.backgroundColor): void {
+        const { x, y, width, height } = this.options;
+        if (!backgroundColor) return;
+        ctx.fillStyle = asString(backgroundColor);
+        ctx.fillRect(x, y, width, height);
+    }
+
+    private async paint(stack: StackingContext, items: ElementPaint[]): Promise<void> {
+        const external = this.options.canvas && !this.surfaceRoot;
+        // A caller-defined lang property is not part of native Canvas state.
+        const custom = external && 'lang' in this.ctx && Object.hasOwn(this.ctx, 'lang') ? this.ctx : null;
+        const language = custom?.lang;
+        if (external) this.ctx.save();
+        try {
+            if (external) this.initializeContext();
+            if (this.options.backgroundColor) {
+                const layer = stack.element.container.documentLayer;
+                if (!layer?.grouped || layer.bodyBackdrop) this.paintBackground(this.ctx);
+                if (layer?.bodyBackdrop && !layer.mix) {
+                    this.paintBackground(this.ctx, layer.bodyBackdrop);
+                }
+            }
+
+            if (items.length) {
+                await measureListMarkers(
+                    this.ctx,
+                    this.context,
+                    this.textRenderer,
+                    items,
+                    (this.surfaceBudget.markers ??= new WeakMap()),
+                    this.options.scale,
+                    this.options.signal
+                );
+            }
+
+            await this.renderStack(stack);
+            throwIfAborted(this.options.signal);
+        } finally {
             this.effectsRenderer.applyEffects([]);
+            this.options.languages?.release();
             if (external) this.ctx.restore();
+            if (custom && custom.lang !== language) custom.lang = language;
         }
     }
 }
-
-/**
- * Check if any background layer uses background-clip: text
- */
-const hasTextBackgroundClip = (styles: CSSParsedDeclaration): boolean => {
-    return styles.backgroundClip.some((clip) => clip === BACKGROUND_CLIP.TEXT);
-};

@@ -6,7 +6,8 @@ export enum WHITE_SPACE {
     PRE = 'pre',
     NOWRAP = 'nowrap',
     PRE_WRAP = 'pre-wrap',
-    PRE_LINE = 'pre-line'
+    PRE_LINE = 'pre-line',
+    BREAK_SPACES = 'break-spaces'
 }
 
 export const whiteSpace: IPropertyIdentValueDescriptor<WHITE_SPACE> = {
@@ -23,6 +24,8 @@ export const whiteSpace: IPropertyIdentValueDescriptor<WHITE_SPACE> = {
                 return WHITE_SPACE.NOWRAP;
             case 'pre-wrap':
                 return WHITE_SPACE.PRE_WRAP;
+            case 'break-spaces':
+                return WHITE_SPACE.BREAK_SPACES;
             case 'pre-line':
                 return WHITE_SPACE.PRE_LINE;
             case 'normal':

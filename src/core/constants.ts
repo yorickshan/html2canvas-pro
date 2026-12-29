@@ -9,6 +9,16 @@ export const PARSE_CACHE_MAX_PER_DESCRIPTOR = 200;
 /** Maximum cached background-image patterns per render session (LRU). */
 export const PATTERN_CACHE_MAX = 50;
 
+/** Backing store limits for compositing, repeating tiles and expanded SVG viewports. */
+export const MAX_SURFACE_PIXELS = 16 * 1024 * 1024;
+export const MAX_SURFACE_SIDE = 8192;
+
+// A full cache should retain at most one surface budget of tile pixels.
+export const MAX_CACHED_TILE_PIXELS = MAX_SURFACE_PIXELS / PATTERN_CACHE_MAX;
+
+/** Larger WebKit Skia outputs benefit from retaining acceleration. */
+export const WEBKIT_CPU_PIXELS = 256 * 256;
+
 /** Maximum size of the image-resource cache (entries). */
 export const DEFAULT_IMAGE_CACHE_SIZE = 100;
 
@@ -49,9 +59,6 @@ export const STYLESHEET_READY_TIMEOUT_MS = 10_000;
  * never fires, the mount is rejected instead of hanging forever.
  */
 export const IFRAME_LOAD_WATCHDOG_MS = 60_000;
-
-/** Deferred resolution delay (ms) for inline XML images that may fail to parse. */
-export const INLINE_IMAGE_RESOLVE_DELAY_MS = 500;
 
 /** Maximum characters logged for image/resource keys. */
 export const RESOURCE_KEY_LOG_LENGTH = 256;

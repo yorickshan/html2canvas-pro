@@ -1,8 +1,7 @@
 import { DimensionToken, FLAG_INTEGER, NumberValueToken, TokenType } from '../syntax/tokenizer';
-import { at } from '../../core/util';
 import { CSSValue, CSSFunction, isDimensionToken, isIdentToken } from '../syntax/parser';
 import { isLength } from './length';
-import safeEvalArithmetic from './safe-eval';
+import { evaluateCalc } from './safe-eval';
 /**
  * Internal token representing a calc() expression that has both a percentage
  * component and a pixel offset. Created at parse time and resolved at render
@@ -59,8 +58,8 @@ export const parseCalcForLengthPercentage = (calcToken: CSSFunction): LengthPerc
     const withHundred = evaluateCalcToLengthPercentage(calcToken, 100);
     if (!withHundred) return null;
 
-    const pixelOffset = (withZero as NumberValueToken).number;
-    const percentage = (withHundred as NumberValueToken).number - pixelOffset;
+    const pixelOffset = withZero.number;
+    const percentage = withHundred.number - pixelOffset;
 
     // If there's no percentage component, return a plain NUMBER_TOKEN
     if (percentage === 0) {
@@ -88,84 +87,37 @@ export const parseOptionalCalcOrLength = (value: CSSValue): LengthPercentage | n
     return isLengthPercentage(value) ? value : null;
 };
 
-/**
- * Evaluate a calc() expression and convert to LengthPercentage token
- * Supports basic arithmetic: +, -, *, /
- * Note: Percentages in calc() are converted based on a context value
- */
-export const evaluateCalcToLengthPercentage = (calcToken: CSSFunction, contextValue = 0): LengthPercentage | null => {
-    // Build expression string from tokens
-    const buildExpression = (values: CSSValue[]): string | null => {
-        let expression = '';
-
-        for (const value of values) {
-            if (value.type === TokenType.WHITESPACE_TOKEN) {
-                continue;
-            }
-
-            if (value.type === TokenType.FUNCTION) {
-                if (value.name === 'calc') {
-                    const nested = buildExpression(value.values);
-                    if (nested === null) return null;
-                    expression += `(${nested})`;
-                } else {
-                    return null;
-                }
-            } else if (value.type === TokenType.NUMBER_TOKEN) {
-                expression += value.number.toString();
-            } else if (value.type === TokenType.DIMENSION_TOKEN) {
-                // Convert units to px
-                if (value.unit === 'px') {
-                    expression += value.number.toString();
-                } else if (value.unit === 'rem' || value.unit === 'em') {
-                    expression += (value.number * 16).toString();
-                } else {
-                    expression += value.number.toString();
-                }
-            } else if (value.type === TokenType.PERCENTAGE_TOKEN) {
-                // Convert percentage to absolute value based on context
-                expression += ((value.number / 100) * contextValue).toString();
-            } else if (value.type === TokenType.DELIM_TOKEN) {
-                const op = value.value;
-                if (op === '+' || op === '-' || op === '*' || op === '/') {
-                    expression += ` ${op} `;
-                } else if (op === '(') {
-                    expression += '(';
-                } else if (op === ')') {
-                    expression += ')';
-                }
-            }
-        }
-
-        return expression;
-    };
-
-    try {
-        const expression = buildExpression(calcToken.values);
-        if (expression === null || expression.trim() === '') {
-            return null;
-        }
-
-        // Evaluate the expression
-        // Uses safe arithmetic evaluator instead of new Function() for CodeQL
-        const result = safeEvalArithmetic(expression);
-
-        if (typeof result === 'number' && !isNaN(result)) {
-            // Return as a number token in px
-            return {
-                type: TokenType.NUMBER_TOKEN,
-                number: result,
-                flags: FLAG_INTEGER
-            };
-        }
-    } catch (e) {
-        return null;
+const calcLength = (basis: number, token: CSSValue): number => {
+    switch (token.type) {
+        case TokenType.NUMBER_TOKEN:
+            return token.number;
+        case TokenType.DIMENSION_TOKEN:
+            return token.unit === 'em' || token.unit === 'rem' ? token.number * 16 : token.number;
+        case TokenType.PERCENTAGE_TOKEN:
+            return (token.number / 100) * basis;
+        default:
+            return NaN;
     }
-
-    return null;
 };
-export const parseLengthPercentageTuple = (tokens: LengthPercentage[]): LengthPercentageTuple =>
-    tokens.length > 1 ? [at(tokens, 0), at(tokens, 1)] : [at(tokens, 0)];
+
+export const evaluateCalcToLengthPercentage = (calcToken: CSSFunction, contextValue = 0): NumberValueToken | null => {
+    const number = evaluateCalc(calcToken.values, contextValue, calcLength);
+    return Number.isFinite(number) ? { type: TokenType.NUMBER_TOKEN, number, flags: FLAG_INTEGER } : null;
+};
+
+// Keep the axes in order even when only one is a calculation. Dropping
+// an unrecognised first component would turn a y offset into an x offset.
+export const parseLengthPercentageTuple = (tokens: readonly CSSValue[]): LengthPercentageTuple => {
+    let x: LengthPercentage | undefined;
+    for (const token of tokens) {
+        if (token.type === TokenType.WHITESPACE_TOKEN) continue;
+        const value = parseOptionalCalcOrLength(token) ?? ZERO_LENGTH;
+        if (x) return [x, value];
+        x = value;
+    }
+    return [x ?? ZERO_LENGTH];
+};
+
 export const ZERO_LENGTH: NumberValueToken = {
     type: TokenType.NUMBER_TOKEN,
     number: 0,

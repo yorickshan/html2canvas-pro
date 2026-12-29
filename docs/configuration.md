@@ -15,6 +15,11 @@ This document outlines all available configuration options for html2canvas-pro. 
 | width | `Element` width | The **CSS display width** of the canvas. The actual canvas pixel width will be `width × scale`. See [Canvas Dimensions](#canvas-dimensions) below | `1200` |
 | height | `Element` height | The **CSS display height** of the canvas. The actual canvas pixel height will be `height × scale`. See [Canvas Dimensions](#canvas-dimensions) below | `800` |
 
+Both renderers parse `backgroundColor` directly. For instance,
+`backgroundColor: 'color(srgb 20% 60% 40% / 50%)'` paints translucent
+green behind the element. Use a self-contained value here. Variables
+such as `var(--page)` need a CSS declaration on a DOM element to resolve.
+
 ### Canvas Dimensions
 
 ⚠️ **Important**: Understanding how `width`, `height`, and `scale` work together:
@@ -65,9 +70,9 @@ Options that control how images are processed and loaded.
 | ----------- | :-----: | ----------- | ------- |
 | customIsSameOrigin | `null` | Custom function to determine if an image URL is same-origin. Accepts two parameters: `(src: string, oldFn: (src: string) => boolean) => boolean \| Promise<boolean>` where `src` is the image URL and `oldFn` is the default same-origin check function | See examples below |
 | imageSmoothing | `true` | Whether to apply smoothing to images. Set to `false` for pixel-perfect rendering of pixel art, sprites, and low-res images. Also respects CSS `image-rendering` property | `false` |
-| imageSmoothingQuality | browser default | Quality level for image smoothing when `imageSmoothing` is enabled: `'low'`, `'medium'`, or `'high'`. Higher quality may be slower for large images | `'high'` |
+| imageSmoothingQuality | browser default | Quality level for image smoothing when `imageSmoothing` is enabled: `'low'`, `'medium'`, or `'high'`. Higher quality may be slower for large images. See [browser support and fallbacks](./features#image-smoothing-control) | `'high'` |
 | imageTimeout | `15000` | Image load deadline in milliseconds, including the origin check, proxy transfer and decoding. Set `0` to disable it | `30000` |
-| maxCacheSize | `100` | Positive integer limiting retained images. Active renders can exceed this until the last one finishes painting. Values above `10000` trigger a warning | `500` |
+| maxCacheSize | `100` | Positive integer limiting idle image entries. Active captures also keep their queued and in-use images until painting finishes. Values above `10000` trigger a warning | `500` |
 | proxy | `null` | Optional [proxy](./proxy) for cross-origin images. With the default `allowTaint: false`, the library tries CORS when no proxy is configured | `"https://proxy.example.com/"` |
 | useCORS | `false` | Prefer CORS over a configured proxy when supported | `true` |
 
@@ -78,6 +83,20 @@ load is ready for drawing after decoding. An image timeout stops the pending
 load, including a proxy request. Aborting a capture stops that capture's
 queue and releases pending downloads. When two captures share an image,
 its request continues until the last consumer cancels or the image settles.
+
+The clone copies the current pixels of an in-scope canvas without requesting
+a context from the original. Set `removeContainer: false` to retain the
+temporary iframe and its cloned bitmaps for inspection. Remove the iframe
+when finished. For a series of captures, keep the default cleanup and drop
+references to output canvases once you no longer need them.
+
+With `foreignObjectRendering: true`, the SVG can embed already loaded
+same-origin bitmap images. This takes additional encoding time and
+memory. The renderer reads the cloned image after `onclone`. If you
+change an image there, await its `decode()` before returning. This step
+uses the browser's existing pixels and does not request a proxy or
+invoke the image loader's `customIsSameOrigin` hook. Use the default
+renderer when your capture needs those loading options.
 
 ## Rendering Control
 
@@ -100,6 +119,14 @@ When supplying `canvas`, allocate its backing dimensions before capture. Both re
 | windowHeight | `Window.innerHeight` | Window height to use when rendering `Element`, which may affect things like Media queries | `1080` |
 
 ## Element Exclusion
+
+Exclude sensitive content before capture. A password mask or
+`-webkit-text-security` changes the displayed glyphs. Values, attributes
+and other text can still be present in the DOM, a retained clone or a
+serialized SVG. The experimental `foreignObjectRendering` path reflects
+current form values, selection and checked state on temporary copies
+before serialization. Use `ignoreElements` or `data-html2canvas-ignore`
+on sensitive descendants, including any duplicate labels and values.
 
 If you wish to exclude certain `Element`s from getting rendered, you can add a `data-html2canvas-ignore` attribute to those elements and html2canvas-pro will exclude them from the rendering.
 
@@ -145,6 +172,30 @@ try {
 ```
 
 Image and proxy loads report a failure once per resource in each capture. A later capture using a shared cache can retry failed URLs. Unreadable iframe content also triggers `onError`. Rendering continues after these notifications. Font loading is awaited separately and individual font failures do not trigger the callback. Aborting stops the wait for clone readiness, images, fonts or an asynchronous `onclone` callback. Pass the same signal to your own asynchronous work to stop it too.
+
+The clone waits up to ten seconds in total for eager same-origin HTTP(S) iframes and `srcdoc` frames inside the target. This wait runs alongside image and stylesheet loading and ends early on cancellation. A stalled frame can delay the capture and may still be incomplete at the deadline. The deadline is independent of `imageTimeout`. Lazy frames, sandboxed frames with opaque origins and cross-origin frames keep the short grace period. Access to frame content follows the browser's same-origin policy.
+
+If `onclone` applies a new font, the renderer waits for fonts requested by the updated layout.
+
+For Canvas captures, normalization also lays out `content-visibility: auto`
+sections before measuring the target. The renderer restores their inline
+styles when it finishes, including when you keep the clone. With
+`normalizeDom: false` the browser can use placeholder sizes for offscreen
+sections. Set an inline style in `onclone` if you introduce a new auto
+section there and its size affects the capture.
+Await any stylesheet you load asynchronously in the callback. The default Canvas renderer
+can draw a font registered only in the clone. A supplied `canvas` stays in its own document,
+so make that font available there too. For `foreignObjectRendering`, the browser must be
+able to resolve the font in the serialized SVG. Use an abort signal to limit the capture
+time, including font loads. The `imageTimeout` option applies to images.
+
+For a live preview, create a separate controller for each refresh and
+ignore results that have been superseded. The
+[preview example](https://github.com/yorickshan/html2canvas-pro/blob/main/examples/capture-preview.ts)
+also cancels the current capture when the preview is removed.
+
+When you supply a `canvas`, the renderer restores its drawing state even
+if a draw fails. Pixels already painted can remain on that canvas.
 
 ### Progress Callback
 
@@ -243,9 +294,26 @@ html2canvas(element, {
 
 ## Shadow DOM Support
 
-The `iframeContainer` option allows you to specify where the temporary iframe should be created. This is particularly useful when rendering elements inside Shadow DOM, as styles defined within the Shadow Root need to be accessible to the cloned content.
+The renderer copies open shadow roots, including those attached to ordinary
+HTML elements. A slot uses its assigned nodes in display order and shows
+fallback content when it has no assignments. The clone keeps the slot's
+styles and preserves named and manual assignment. Closed roots are inaccessible.
 
-Constructable stylesheets are cloned as well: `adoptedStyleSheets` attached to a Shadow Root (Lit, React and other frameworks inject component styles this way) or to the document are serialized into a `<style>` element inside the clone, so captures no longer depend on the sheets being part of the node tree.
+For the Canvas renderer, constructable stylesheets from `adoptedStyleSheets`
+are copied into the relevant document or shadow root when computed styles
+are not already inlined. With `foreignObjectRendering`, the renderer
+materializes the composed content temporarily for SVG serialization.
+An `onclone` callback can still query the open shadow root.
+
+The `iframeContainer` option selects where the temporary capture iframe
+is mounted. To capture a component including all its visible content,
+pass the host element to `html2canvas`. You can also select a specific
+element inside the shadow tree.
+
+If no custom mount or shadow root is supplied and the body is missing or
+has `display: none`, the frame is attached to the document element so the
+browser can lay out the clone. With `removeContainer: false`, look for the
+retained frame there as well.
 
 ### Automatic Detection
 

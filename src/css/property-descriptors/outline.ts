@@ -5,7 +5,7 @@ import {
 } from '../property-descriptor';
 import { CSSValue, isIdentToken, isDimensionToken, isNumberToken } from '../syntax/parser';
 import { color as colorType, type Color } from '../types/color';
-import { borderTopWidth } from './border-width';
+import { parseBorderWidth } from './border-width';
 import { Context } from '../../core/context';
 
 export const enum OUTLINE_STYLE {
@@ -18,6 +18,10 @@ export const enum OUTLINE_STYLE {
 }
 
 export type OutlineColor = Color | null; // null = currentcolor / invert / auto
+
+// An invisible outline can still have a computed width (e.g. medium).
+export const hasOutline = (styles: { outlineWidth: number; outlineStyle: OUTLINE_STYLE }): boolean =>
+    styles.outlineWidth > 0 && styles.outlineStyle !== OUTLINE_STYLE.NONE && styles.outlineStyle !== OUTLINE_STYLE.AUTO;
 
 export const outlineStyle: IPropertyIdentValueDescriptor<OUTLINE_STYLE> = {
     name: 'outline-style',
@@ -64,7 +68,7 @@ export const outlineWidth: IPropertyValueDescriptor<number> = {
     initialValue: 'medium',
     prefix: false,
     type: PropertyDescriptorParsingType.VALUE,
-    parse: borderTopWidth.parse
+    parse: parseBorderWidth
 };
 
 export const outlineOffset: IPropertyValueDescriptor<number> = {

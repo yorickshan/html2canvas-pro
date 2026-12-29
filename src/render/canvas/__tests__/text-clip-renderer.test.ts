@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TextRenderer } from '../text-renderer';
 import { TextClipRenderer } from '../text-clip-renderer';
 import { Context } from '../../../core/context';
 import { Html2CanvasConfig } from '../../../config';
 import { Bounds } from '../../../css/layout/bounds';
 import { TextBounds } from '../../../css/layout/text';
 import { ElementPaint } from '../../stacking-context';
+import { CSSParsedDeclaration } from '../../../css';
+import { MAX_SURFACE_PIXELS } from '../surface-bounds';
 import { createMockContext } from '../../__mocks__/canvas';
 
 const createContext = (): Context => {
@@ -25,18 +28,18 @@ const makePaint = (width: number, height: number, overrides: PaintOverrides = {}
     const fragments = overrides.fragments ?? [];
     return {
         container: {
-            styles: {
-                backgroundColor: { r: 255, g: 0, b: 0, a: 1 },
-                backgroundImage: [],
-                direction: 'ltr',
-                writingMode: 0,
-                letterSpacing: 0,
-                fontSize: { number: 16, unit: 'px' },
-                textShadow: [],
-                webkitTextStrokeWidth: 0,
-                webkitTextStrokeColor: { r: 0, g: 0, b: 0, a: 0 },
-                ...overrides.styles
-            },
+            elements: [],
+            styles: Object.assign(
+                new CSSParsedDeclaration(createContext(), {
+                    display: 'block',
+                    backgroundColor: 'red',
+                    backgroundClip: 'text',
+                    fontFamily: 'Arial',
+                    fontSize: '16px',
+                    color: 'transparent'
+                } as CSSStyleDeclaration),
+                overrides.styles
+            ),
             bounds: new Bounds(10, 20, width, height),
             textNodes: fragments.length
                 ? [
@@ -51,24 +54,25 @@ const makePaint = (width: number, height: number, overrides: PaintOverrides = {}
     } as unknown as ElementPaint;
 };
 
-const createRenderer = () => {
+const createRenderer = (signal?: AbortSignal) => {
     const context = createContext();
-    const ctx = {
-        canvas: document.createElement('canvas'),
-        drawImage: vi.fn()
-    } as unknown as CanvasRenderingContext2D;
+    const ctx = createMockContext();
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 800;
+    Object.assign(ctx, { canvas });
+    vi.mocked(ctx.getTransform).mockReturnValue({ a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 } as DOMMatrix);
     const renderer = new TextClipRenderer({
         ctx,
         context,
-        scale: 2,
-        createFontStyle: () => ['16px Arial', 'Arial', '16px']
+        signal,
+        scale: 2
     });
     return { renderer, ctx };
 };
 
 /**
  * The renderer creates one canvas per glyph layer. Returns the intercepted
- * contexts in creation order: [offscreen, mask, ...shadow layers, composite],
+ * contexts in creation order: [offscreen, mask, optional mixed layer],
  * plus a map snapshotting each canvas's dimensions at drawImage call time —
  * the renderer releases its intermediate surfaces (width/height zeroed) once
  * the render completes, so post-render inspection would only see 0.
@@ -76,11 +80,16 @@ const createRenderer = () => {
 const setupMockContexts = (): {
     contexts: CanvasRenderingContext2D[];
     drawSizes: Map<HTMLCanvasElement, [number, number]>;
+    strokeWidths: number[];
 } => {
     const contexts: CanvasRenderingContext2D[] = [];
+    const strokeWidths: number[] = [];
     const drawSizes = new Map<HTMLCanvasElement, [number, number]>();
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
         const mock = createMockContext();
+        vi.mocked(mock.strokeText).mockImplementation(() => {
+            strokeWidths.push(mock.lineWidth);
+        });
         const original = mock.drawImage as unknown as ReturnType<typeof vi.fn>;
         mock.drawImage = vi.fn((img: HTMLCanvasElement, ...rest: unknown[]) => {
             drawSizes.set(img, [img.width, img.height]);
@@ -90,7 +99,7 @@ const setupMockContexts = (): {
         contexts.push(mock);
         return mock;
     });
-    return { contexts, drawSizes };
+    return { contexts, drawSizes, strokeWidths };
 };
 
 /**
@@ -117,6 +126,16 @@ describe('TextClipRenderer', () => {
         expect(ctx.drawImage).not.toHaveBeenCalled();
     });
 
+    it('inherits image sampling settings on the surface that paints text backgrounds', async () => {
+        const { contexts } = setupMockContexts();
+        const { renderer, ctx } = createRenderer();
+        ctx.imageSmoothingEnabled = false;
+        ctx.imageSmoothingQuality = 'high';
+        await renderer.render(makePaint(200, 50, { fragments: ['A'] }));
+        expect(contexts[0]?.imageSmoothingEnabled).toBe(false);
+        expect(contexts[0]?.imageSmoothingQuality).toBe('high');
+    });
+
     it('skips silently when no 2D context is available (jsdom)', async () => {
         const { renderer, ctx } = createRenderer();
         // jsdom returns null for getContext('2d') without the canvas package:
@@ -139,9 +158,10 @@ describe('TextClipRenderer', () => {
 
         // Glyphs are drawn to the mask with normal compositing, one per fragment.
         expect(maskCtx.fillText).toHaveBeenCalledTimes(3);
-        expect(maskCtx.fillText).toHaveBeenNthCalledWith(1, 'also', 0, expect.any(Number));
-        expect(maskCtx.fillText).toHaveBeenNthCalledWith(2, '-', 40, expect.any(Number));
-        expect(maskCtx.fillText).toHaveBeenNthCalledWith(3, 'missing', 80, expect.any(Number));
+        expect(maskCtx.translate).toHaveBeenCalledWith(-10, -20);
+        expect(maskCtx.fillText).toHaveBeenNthCalledWith(1, 'also', 10, expect.any(Number));
+        expect(maskCtx.fillText).toHaveBeenNthCalledWith(2, '-', 50, expect.any(Number));
+        expect(maskCtx.fillText).toHaveBeenNthCalledWith(3, 'missing', 90, expect.any(Number));
 
         // The background canvas never receives glyphs directly; the combined
         // mask is applied exactly once via destination-in. The mask canvas is
@@ -194,7 +214,7 @@ describe('TextClipRenderer', () => {
     });
 
     it('includes the stroke band in the mask when -webkit-text-stroke is set', async () => {
-        const { contexts } = setupMockContexts();
+        const { contexts, strokeWidths } = setupMockContexts();
         const { renderer, ctx } = createRenderer();
 
         await renderer.render(
@@ -210,59 +230,91 @@ describe('TextClipRenderer', () => {
         // width/lineJoin mirror the main text renderer.
         expect(maskCtx.fillText).toHaveBeenCalledTimes(1);
         expect(maskCtx.strokeText).toHaveBeenCalledTimes(1);
-        expect(maskCtx.strokeText).toHaveBeenCalledWith('A', 0, expect.any(Number));
-        expect(maskCtx.lineWidth).toBe(2);
+        expect(maskCtx.strokeText).toHaveBeenCalledWith('A', 10, expect.any(Number));
+        expect(strokeWidths).toEqual([2]);
+        expect(maskCtx.lineJoin).toBe('miter');
         expect(offCtx.drawImage).toHaveBeenCalledTimes(1);
         expect(ctx.drawImage).toHaveBeenCalledTimes(1);
     });
 
-    it('paints shadow silhouettes beneath the clipped background', async () => {
+    it('paints each shadow once in the content pass, above the clipped background, without extra bitmaps', async () => {
         const { contexts } = setupMockContexts();
         const { renderer, ctx } = createRenderer();
-
-        await renderer.render(
-            makePaint(200, 50, {
-                fragments: ['A'],
-                styles: {
-                    textShadow: [
-                        {
-                            color: { r: 0, g: 0, b: 0, a: 1 },
-                            offsetX: { number: 2 },
-                            offsetY: { number: 2 },
-                            blur: { number: 0 }
-                        },
-                        {
-                            color: { r: 255, g: 0, b: 0, a: 1 },
-                            offsetX: { number: 4 },
-                            offsetY: { number: 4 },
-                            blur: { number: 0 }
-                        }
-                    ]
-                }
-            })
+        const paint = makePaint(200, 50, {
+            fragments: ['A'],
+            styles: {
+                textShadow: [2, 4].map((offset) => ({
+                    color: 0xff0000ff,
+                    offsetX: { number: offset },
+                    offsetY: { number: offset },
+                    blur: { number: 0 }
+                }))
+            }
+        });
+        await renderer.render(paint);
+        expect(contexts).toHaveLength(2);
+        expect(contexts[1]!.fillText).toHaveBeenCalledTimes(1);
+        expect(ctx.fillText).not.toHaveBeenCalled();
+        const offsets: number[] = [];
+        vi.mocked(ctx.fillText).mockImplementation(() => {
+            offsets.push(ctx.shadowOffsetY);
+        });
+        const text = new TextRenderer({ ctx, options: { scale: 2 } });
+        text.renderTextNode(paint.container.textNodes[0]!, paint.container.styles);
+        expect(offsets.slice(0, 2)).toEqual([8, 4]);
+        expect(ctx.fillText).toHaveBeenCalledTimes(3);
+        expect(vi.mocked(ctx.drawImage).mock.invocationCallOrder[0]!).toBeLessThan(
+            vi.mocked(ctx.fillText).mock.invocationCallOrder[0]!
         );
-        // offscreen + mask + one shadow layer per shadow + composite
-        expect(contexts.length).toBe(5);
-        const [offCtx, , deepShadowCtx, frontShadowCtx, compositeCtx] = contexts as [
-            CanvasRenderingContext2D,
-            CanvasRenderingContext2D,
-            CanvasRenderingContext2D,
-            CanvasRenderingContext2D,
-            CanvasRenderingContext2D
-        ];
+        expect(ctx.drawImage).toHaveBeenCalledOnce();
+    });
 
-        // Each shadow gets its own canvas (a shared canvas would make every
-        // previously drawn glyph cast again), drawn in reverse order — the
-        // last declared shadow deepest — with device-pixel offsets.
-        expect(deepShadowCtx.fillText).toHaveBeenCalledTimes(1);
-        expect(deepShadowCtx.shadowOffsetX).toBe(8);
-        expect(frontShadowCtx.fillText).toHaveBeenCalledTimes(1);
-        expect(frontShadowCtx.shadowOffsetX).toBe(4);
-        // The composite layers shadows first, then the clipped background.
-        expect(compositeCtx.drawImage).toHaveBeenCalledTimes(3);
-        expect(compositeCtx.drawImage).toHaveBeenNthCalledWith(1, expect.anything(), 0, 0);
-        expect(offCtx.globalCompositeOperation).toBe('destination-in');
-        expect(ctx.drawImage).toHaveBeenCalledTimes(1);
+    it('crops large backgrounds to the capture and returns every reserved pixel', async () => {
+        const { contexts, drawSizes } = setupMockContexts();
+        const { renderer, ctx } = createRenderer();
+        const budget = { pixels: 1234 };
+        await renderer.render(makePaint(18000, 50, { fragments: ['A'] }), budget);
+        expect([...drawSizes.values()]).toEqual([[780, 100]]);
+        expect(ctx.drawImage).toHaveBeenCalledWith(expect.anything(), 10, 20, 390, 50);
+        expect(budget.pixels).toBe(1234);
+        expect(contexts.every(({ canvas }) => canvas.width === 0 && canvas.height === 0)).toBe(true);
+    });
+
+    it('maps the full mask to the same pixel grid at fractional CSS sizes', async () => {
+        const { contexts } = setupMockContexts();
+        const { renderer, ctx } = createRenderer();
+        await renderer.render(makePaint(115.3, 46.3, { fragments: ['A'] }));
+        expect(contexts[0]!.drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, 115.5, 46.5);
+        expect(ctx.drawImage).toHaveBeenCalledWith(expect.anything(), 10, 20, 115.5, 46.5);
+    });
+
+    it('tiles an oversized surface within the remaining budget and aborts before allocating the next tile', async () => {
+        const { contexts } = setupMockContexts();
+        const controller = new AbortController();
+        const { renderer, ctx } = createRenderer(controller.signal);
+        const pixels = MAX_SURFACE_PIXELS - 4 * 400 * 20;
+        const budget = { pixels };
+        vi.mocked(ctx.drawImage).mockImplementationOnce(() => controller.abort());
+        await expect(renderer.render(makePaint(200, 50, { fragments: ['A'] }), budget)).rejects.toMatchObject({
+            name: 'AbortError'
+        });
+        expect(ctx.drawImage).toHaveBeenCalledExactlyOnceWith(expect.anything(), 10, 20, 200, 10);
+        expect(contexts).toHaveLength(2);
+        expect(contexts.every(({ canvas }) => !canvas.width && !canvas.height)).toBe(true);
+        expect(budget.pixels).toBe(pixels);
+    });
+
+    it('releases both surfaces and the reservation when the final draw throws', async () => {
+        const { contexts } = setupMockContexts();
+        const { renderer, ctx } = createRenderer();
+        vi.mocked(ctx.drawImage).mockImplementationOnce(() => {
+            throw new Error('draw failed');
+        });
+        const budget = { pixels: 123 };
+        await expect(renderer.render(makePaint(200, 50, { fragments: ['A'] }), budget)).rejects.toThrow('draw failed');
+        expect(contexts).toHaveLength(2);
+        expect(contexts.every(({ canvas }) => !canvas.width && !canvas.height)).toBe(true);
+        expect(budget.pixels).toBe(123);
     });
 
     it('composites straight onto the main canvas when no shadows are present', async () => {

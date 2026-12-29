@@ -1,4 +1,5 @@
 import { Bounds } from '../../css/layout/bounds';
+import { maximumScale } from '../matrix';
 
 export interface ShadowTransform {
     a: number;
@@ -39,7 +40,7 @@ export const shadowSpace = (matrix: ShadowTransform, width: number, height: numb
     const xx = a * a + b * b;
     const yy = c * c + d * d;
     const xy = a * c + b * d;
-    const scale = Math.sqrt((xx + yy + Math.hypot(xx - yy, 2 * xy)) / 2);
+    const scale = maximumScale(a, b, c, d);
     if (!Number.isFinite(scale) || scale <= 0) return null;
     const tolerance = 1e-10 * Math.max(xx, yy);
     return {

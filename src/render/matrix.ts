@@ -20,6 +20,15 @@ export const IDENTITY_MATRIX: Matrix = [1, 0, 0, 1, 0, 0];
 export const isIdentityMatrix = (m: Matrix): boolean =>
     m[0] === 1 && m[1] === 0 && m[2] === 0 && m[3] === 1 && m[4] === 0 && m[5] === 0;
 
+// Largest singular value of the linear part. Rasterising at this density
+// covers the most magnified direction even under rotation or shear.
+export const maximumScale = (a: number, b: number, c: number, d: number): number => {
+    const xx = a * a + b * b;
+    const yy = c * c + d * d;
+    const xy = a * c + b * d;
+    return Math.sqrt((xx + yy + Math.hypot(xx - yy, 2 * xy)) / 2);
+};
+
 /**
  * Compose two transforms: the result applies `a` first, then `b`
  * (canvas post-multiply, matching successive `ctx.transform` calls).

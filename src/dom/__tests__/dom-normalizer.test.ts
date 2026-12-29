@@ -10,6 +10,30 @@ describe('DOMNormalizer', () => {
     let context: Context;
     let mockElement: HTMLElement;
 
+    it.each([
+        ['none', 'content'],
+        ['strict', 'strict'],
+        ['size', 'strict'],
+        ['inline-size', 'inline-size layout style paint']
+    ])('measures automatically sized content with %s and restores the original declarations', (contain, expected) => {
+        const node = document.createElement('section');
+        node.setAttribute('style', 'contain:' + contain + ';content-visibility:auto!important');
+        const before = node.getAttribute('style');
+        const style = node.style;
+        const styles = {
+            animationDuration: [],
+            isTransformed: () => false,
+            rotate: null,
+            translate: null,
+            scale: null
+        } as unknown as CSSParsedDeclaration;
+        const original = DOMNormalizer.normalizeElement(node, styles, style);
+        expect(node.style.contentVisibility).toBe('visible');
+        expect(node.style.contain).toBe(expected);
+        DOMNormalizer.restoreElement(node, original);
+        expect(node.getAttribute('style')).toBe(before);
+    });
+
     beforeEach(() => {
         const mockWindow = {
             document: {

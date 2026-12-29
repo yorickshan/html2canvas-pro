@@ -6,12 +6,19 @@ export const enum BORDER_STYLE {
     DASHED = 2,
     DOTTED = 3,
     DOUBLE = 4,
-    GROOVE = 5,
-    RIDGE = 6,
-    INSET = 7,
-    OUTSET = 8
+    INSET = 5,
+    OUTSET = 6,
+    GROOVE = 7,
+    RIDGE = 8
 }
 
+export const isReliefStyle = (style: BORDER_STYLE): boolean =>
+    style === BORDER_STYLE.INSET ||
+    style === BORDER_STYLE.OUTSET ||
+    style === BORDER_STYLE.GROOVE ||
+    style === BORDER_STYLE.RIDGE;
+
+/* @__NO_SIDE_EFFECTS__ */
 const borderStyleForSide = (side: string): IPropertyIdentValueDescriptor<BORDER_STYLE> => ({
     name: `border-${side}-style`,
     initialValue: 'solid',
@@ -20,6 +27,7 @@ const borderStyleForSide = (side: string): IPropertyIdentValueDescriptor<BORDER_
     parse: (_context: Context, style: string): BORDER_STYLE => {
         switch (style) {
             case 'none':
+            case 'hidden':
                 return BORDER_STYLE.NONE;
             case 'dashed':
                 return BORDER_STYLE.DASHED;
@@ -27,14 +35,14 @@ const borderStyleForSide = (side: string): IPropertyIdentValueDescriptor<BORDER_
                 return BORDER_STYLE.DOTTED;
             case 'double':
                 return BORDER_STYLE.DOUBLE;
-            case 'groove':
-                return BORDER_STYLE.GROOVE;
-            case 'ridge':
-                return BORDER_STYLE.RIDGE;
             case 'inset':
                 return BORDER_STYLE.INSET;
             case 'outset':
                 return BORDER_STYLE.OUTSET;
+            case 'groove':
+                return BORDER_STYLE.GROOVE;
+            case 'ridge':
+                return BORDER_STYLE.RIDGE;
         }
         return BORDER_STYLE.SOLID;
     }

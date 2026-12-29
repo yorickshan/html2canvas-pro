@@ -1,12 +1,18 @@
+import { FrameStyles } from './frame-styles';
 import { Bounds } from '../css/layout/bounds';
 import {
+    containingShadowRoot,
+    inCapture,
     isCanvasElement,
     isCustomElement,
+    isDetailsElement,
     isElementNode,
     isHTMLElementNode,
     isIFrameElement,
     isImageElement,
+    isOptionElement,
     isSelectElement,
+    isSlotElement,
     isStyleElement,
     isSVGElementNode,
     isTextareaElement,
@@ -15,15 +21,24 @@ import {
     canHavePseudoElements
 } from './node-type-guards';
 import { CounterState } from '../css/types/functions/counter';
+import { counterBehavior, inheritsNestedCounter } from './counter-styles';
+import { ListCounters } from './list-item-counter';
+import { CSSParsedCounterDeclaration } from '../css/index';
 import { Context } from '../core/context';
 import { DebuggerType, isDebugging } from '../core/debugger';
+import { copyBitmap, inlineBitmap, initialPoster, needsBitmap } from './bitmap-clone';
 import { SlotCloner } from './slot-cloner';
-import { copyCSSStyles, copySVGStyles } from './copy-css-styles';
+import { ComputedStyleSerializer, copyInlineLengths, copySVGStyles } from './copy-css-styles';
+import { isBlink, isWebKit } from '../core/paint-model';
+import { type AutoContents, skippedOverflow, skipsContents } from './content-visibility';
+import type { GeneratedDetails } from './details';
 import { createAdoptedStylesElement } from './adopted-styles';
 import { PseudoContentResolver, PseudoElementType, createPseudoHideStyles } from './pseudo-content';
-import { parseCounterDeclaration } from './list-item-counter';
 
-import { mountCloneInIFrame } from './iframe-mount';
+import { mountCloneInIFrame, serializeDoctype, type CloneMountOptions } from './iframe-mount';
+import { captureFrameScroll } from './frame-scroll';
+import { opaqueFrame, trackRasterEmbed } from './clone-resources';
+import { trackResponsiveImage } from './responsive-images';
 
 // Re-exported for backwards compatibility: existing consumers import these
 // from the cloner module.
@@ -46,33 +61,19 @@ export interface WindowOptions {
 
 export type CloneConfigurations = CloneOptions & {
     inlineImages: boolean;
+    /** Keep active markup out of script-populated child copies. */
+    initialFrame?: boolean;
+    /** Live layout for scrollers and out-of-flow descendants of an inert snapshot. */
+    snapshotScroll?: Map<Element, HTMLElement>;
+    /** A detached SVG snapshot has no load phase. Use only decoded media. */
+    snapshotMedia?: (node: HTMLImageElement | HTMLIFrameElement) => HTMLImageElement | SVGSVGElement;
     imageTimeout?: number;
     copyStyles: boolean;
     cspNonce?: string;
     /** Aborting rejects the iframe mount instead of waiting out readiness windows. */
     signal?: AbortSignal;
-};
-
-/**
- * Find the parent ShadowRoot of an element, if any
- * @param element - The element to check
- * @returns The parent ShadowRoot or null
- */
-const findParentShadowRoot = (element: Element): ShadowRoot | null => {
-    let current: Node | null = element;
-    while (current) {
-        // Check if we've reached a shadow root boundary
-        if (current.parentNode && (current.parentNode as ShadowRoot).host) {
-            return current.parentNode as ShadowRoot;
-        }
-        // Use getRootNode to check if we're in a shadow root
-        const root = current.getRootNode();
-        if (root && root !== current.ownerDocument && (root as ShadowRoot).host) {
-            return root as ShadowRoot;
-        }
-        current = current.parentNode;
-    }
-    return null;
+    /** Only set when this capture owns the clone for its entire lifetime. */
+    temporaryCanvases?: HTMLCanvasElement[];
 };
 
 export class DocumentCloner {
@@ -80,10 +81,19 @@ export class DocumentCloner {
     private readonly referenceElement: HTMLElement;
     clonedReferenceElement?: HTMLElement;
     private readonly documentElement: HTMLElement;
-    private readonly counters: CounterState;
+    private readonly lists: ListCounters;
+    private structureOnly = false;
+    declare hasFrames?: boolean;
+    private frames?: CloneMountOptions['frames'];
+    private frameScroll?: CloneMountOptions['frameScroll'];
+    declare autoContents?: AutoContents;
+    declare generatedDetails?: GeneratedDetails[];
+    declare readonly frameStyles?: FrameStyles;
+    private readonly styles: ComputedStyleSerializer;
     private readonly pseudoContents: PseudoContentResolver;
     private readonly slotCloner: SlotCloner;
     private readonly svgUseTargets = new WeakSet<Element>();
+    private selectedOptions?: WeakSet<HTMLOptionElement>;
 
     constructor(
         private readonly context: Context,
@@ -91,13 +101,32 @@ export class DocumentCloner {
         private readonly options: CloneConfigurations
     ) {
         this.scrolledElements = [];
+        // Only disposable copies may replace computed inline declarations.
+        // Hooks and retained clones need to see the complete original styles.
+        if (options.copyStyles && options.temporaryCanvases && !options.onclone) this.frameStyles = new FrameStyles();
+        this.styles = this.frameStyles ?? new ComputedStyleSerializer();
         this.referenceElement = element;
-        this.counters = new CounterState();
-        this.pseudoContents = new PseudoContentResolver(context, this.counters);
+        const counters = new CounterState(
+            (name) => inheritsNestedCounter(element.ownerDocument, name, options.cspNonce),
+            isBlink() ? () => counterBehavior(element.ownerDocument, options.cspNonce) : undefined
+        );
+        this.lists = new ListCounters(context, options.cspNonce, counters);
+        this.pseudoContents = new PseudoContentResolver(
+            context,
+            counters,
+            this.styles,
+            options.copyStyles,
+            options.cspNonce
+        );
         this.slotCloner = new SlotCloner(
             (node, copyStyles) => this.cloneNode(node, copyStyles),
             {
-                ignoreElements: options.ignoreElements,
+                ignoreElements: options.initialFrame
+                    ? (node) =>
+                          node.localName === 'script' ||
+                          (node.tagName === 'META' && node.getAttribute('http-equiv')?.toLowerCase() === 'refresh') ||
+                          !!options.ignoreElements?.(node)
+                    : options.ignoreElements,
                 copyStyles: options.copyStyles ?? true,
                 cspNonce: options.cspNonce
             },
@@ -109,9 +138,9 @@ export class DocumentCloner {
 
         // Auto-detect Shadow Root if not explicitly provided
         if (!this.options.iframeContainer) {
-            const shadowRoot = findParentShadowRoot(element);
+            const shadowRoot = containingShadowRoot(element);
             if (shadowRoot) {
-                this.options.iframeContainer = shadowRoot;
+                this.options = { ...options, iframeContainer: shadowRoot };
             }
         }
 
@@ -174,19 +203,76 @@ export class DocumentCloner {
      */
     private appendPseudoHideStyles(): void {
         const head = this.documentElement.getElementsByTagName('head').item(0);
-        createPseudoHideStyles(head ?? this.documentElement, this.options.cspNonce);
+        const style = createPseudoHideStyles(head ?? this.documentElement, this.options.cspNonce);
+        if (this.frameStyles) {
+            this.frameStyles.prepare(this.documentElement, this.hasScrolledElements);
+            this.frameStyles.attach(style);
+        }
     }
 
-    toIFrame(ownerDocument: Document, windowSize: Bounds): Promise<HTMLIFrameElement> {
-        return mountCloneInIFrame(this.context, ownerDocument, windowSize, {
+    get hasScrolledElements(): boolean {
+        return this.scrolledElements.some(([node]) => inCapture(node, this.clonedReferenceElement));
+    }
+
+    private mountOptions(): CloneMountOptions {
+        return {
             documentElement: this.documentElement,
             clonedReferenceElement: this.clonedReferenceElement,
             referenceElementName: this.referenceElement.nodeName,
             scrolledElements: this.scrolledElements,
+            frames: this.frames,
+            frameScroll: this.frameScroll,
+            frameStyles: this.frameStyles,
             onclone: this.options.onclone,
             container: this.options.iframeContainer,
             imageTimeout: this.options.imageTimeout,
             signal: this.options.signal
+        };
+    }
+
+    toIFrame(ownerDocument: Document, windowSize: Bounds): Promise<HTMLIFrameElement> {
+        return mountCloneInIFrame(this.context, ownerDocument, windowSize, this.mountOptions());
+    }
+
+    private copyFrame(source: HTMLIFrameElement, frame: HTMLIFrameElement, style: CSSStyleDeclaration): void {
+        if (opaqueFrame(source) || style.display === 'none' || style.opacity === '0' || style.visibility === 'hidden')
+            return;
+        if (source.hasAttribute('srcdoc')) {
+            const scroll = captureFrameScroll(source);
+            if (scroll) (this.frameScroll ??= []).push([frame, scroll]);
+            return;
+        }
+        if (!/^(?:about:blank)?$/i.test(source.getAttribute('src')?.trim() ?? '')) return;
+        const doc = source.contentDocument;
+        const view = doc?.defaultView;
+        if (!doc?.body || !view || view.frameElement !== source) return;
+        // document.open() can give an initially blank document the URL
+        // of the writer. Leave independently navigated documents alone.
+        if (doc.URL !== 'about:blank' && doc.URL.split('#')[0] !== source.ownerDocument.URL.split('#')[0]) return;
+        if (
+            !doc.body.hasChildNodes() &&
+            !doc.body.attributes.length &&
+            !doc.head?.hasChildNodes() &&
+            !doc.documentElement.attributes.length &&
+            !doc.adoptedStyleSheets?.length
+        )
+            return;
+        const child = new DocumentCloner(this.context, doc.documentElement, {
+            ...this.options,
+            initialFrame: true,
+            onclone: undefined,
+            iframeContainer: undefined,
+            copyStyles: false,
+            inlineImages: false
+        });
+        if (this.options.ignoreElements) (this.context.filteredFrameRoots ??= new WeakSet()).add(child.documentElement);
+        (this.frames ??= []).push({
+            frame,
+            doctype: serializeDoctype(doc.doctype),
+            baseURI: doc.baseURI,
+            copy: child.mountOptions(),
+            x: view.scrollX,
+            y: view.scrollY
         });
     }
 
@@ -194,69 +280,51 @@ export class DocumentCloner {
         if (isDebugging(node, DebuggerType.CLONE)) {
             debugger;
         }
+        if (this.options.snapshotMedia && (isImageElement(node) || isIFrameElement(node))) {
+            return this.options.snapshotMedia(node);
+        }
         if (isCanvasElement(node)) {
-            return this.createCanvasClone(node);
+            return this.structureOnly ? (node.cloneNode(false) as HTMLCanvasElement) : this.createCanvasClone(node);
         }
         if (isVideoElement(node)) {
-            return this.createVideoClone(node);
+            if (this.structureOnly) return node.ownerDocument.createElement('canvas');
+            const poster = initialPoster(node);
+            if (poster) return poster;
+            const frame = this.createVideoClone(node);
+            if (this.options.inlineImages && needsBitmap(this.referenceElement, node, this.options)) {
+                const img = inlineBitmap(frame, this.context);
+                if (img) {
+                    frame.width = 0;
+                    return img;
+                }
+            }
+            return frame;
         }
         if (isStyleElement(node)) {
             return this.createStyleClone(node);
         }
 
+        // Native cloneNode(false) can run a custom constructor and even
+        // deep-clone a clonable shadow tree, bypassing child filters.
+        if (isCustomElement(node)) return this.createCustomElementClone(node, node);
+        if (node.shadowRoot && isHTMLElementNode(node)) return this.slotCloner.createHost(node, node.localName, node);
+
         const clone = node.cloneNode(false) as T;
+        if (!this.structureOnly && (node.tagName === 'OBJECT' || node.tagName === 'EMBED'))
+            trackRasterEmbed(node, clone);
+        if (isWebKit()) copyInlineLengths(node, clone);
         // Keep srcset and sizes. Replacing a selected 2x candidate with a
         // plain src doubles its natural CSS dimensions and changes layout.
-        if (isImageElement(clone) && clone.loading === 'lazy') {
-            clone.loading = 'eager';
-        }
-
-        if (isCustomElement(clone) && !isSVGElementNode(clone)) {
-            return this.createCustomElementClone(node as HTMLElement, clone as HTMLElement);
+        if (!this.structureOnly && isImageElement(clone)) {
+            if (clone.loading === 'lazy') clone.loading = 'eager';
+            if (isImageElement(node)) trackResponsiveImage(this.context, node, clone);
         }
 
         return clone;
     }
 
     createCustomElementClone(originalNode: HTMLElement, clonedNode: HTMLElement): HTMLElement {
-        const clone = originalNode.ownerDocument.createElement('div');
-        clone.className = clonedNode.className;
-        copyCSSStyles(clonedNode.style, clone);
-
-        // Copy all attributes onto the fresh <div> (except class/style which are
-        // handled above). Without this, attributes such as `slot="suffix"` are
-        // dropped and slotted custom elements lose their slot assignment in the
-        // cloned shadow DOM, so their content is never rendered (issue #226).
-        // Iterate by index: `NamedNodeMap` is not guaranteed to be iterable
-        // across TypeScript DOM lib versions (TS2488 on older libs).
-        const attributes = clonedNode.attributes;
-        for (let i = 0; i < attributes.length; i++) {
-            const attr = attributes.item(i);
-            if (attr && attr.name !== 'class' && attr.name !== 'style') {
-                clone.setAttribute(attr.name, attr.value);
-            }
-        }
-
-        // Clone shadow DOM if it exists. The shadow root must be detected on the
-        // ORIGINAL element: `clonedNode` comes from `cloneNode(false)`, which only
-        // preserves the shadow root when it was created with `clonable: true` (or
-        // by frameworks that set it). For other components (e.g. Shoelace / Web
-        // Awesome) the clone has no shadow root, so without this check the clone
-        // falls back to flattening the shadow content and the slotted light-DOM
-        // label content is lost.
-        // Fix for Issue #108: This is critical for Web Components with slots to work correctly
-        if (originalNode.shadowRoot) {
-            try {
-                clone.attachShadow({ mode: 'open' });
-                // The actual shadow DOM content will be cloned in cloneChildNodes
-            } catch (e) {
-                // Some elements cannot have shadow roots attached
-                // This can happen if the element doesn't support shadow DOM
-                this.context.logger.error('Failed to attach shadow root to custom element clone:', e);
-            }
-        }
-
-        return clone;
+        return this.slotCloner.createHost(originalNode, 'div', clonedNode);
     }
 
     createStyleClone(node: HTMLStyleElement): HTMLStyleElement {
@@ -280,73 +348,33 @@ export class DocumentCloner {
     }
 
     createCanvasClone(canvas: HTMLCanvasElement): HTMLImageElement | HTMLCanvasElement {
-        if (this.options.inlineImages && canvas.ownerDocument) {
-            const img = canvas.ownerDocument.createElement('img');
-            try {
-                img.src = canvas.toDataURL();
-                return img;
-            } catch (e) {
-                this.context.logger.info(`Unable to inline canvas contents, canvas is tainted`, canvas);
-            }
+        const copy = needsBitmap(this.referenceElement, canvas, this.options);
+        if (copy && this.options.inlineImages) {
+            const img = inlineBitmap(canvas, this.context);
+            if (img) return img;
         }
-
-        const clonedCanvas = canvas.cloneNode(false) as HTMLCanvasElement;
-
-        try {
-            clonedCanvas.width = canvas.width;
-            clonedCanvas.height = canvas.height;
-            const ctx = canvas.getContext('2d');
-            const clonedCtx = clonedCanvas.getContext('2d', { willReadFrequently: true });
-            if (clonedCtx) {
-                if (!this.options.allowTaint && ctx) {
-                    clonedCtx.putImageData(ctx.getImageData(0, 0, canvas.width, canvas.height), 0, 0);
-                } else {
-                    const gl = canvas.getContext('webgl2') ?? canvas.getContext('webgl');
-                    if (gl) {
-                        const attribs = gl.getContextAttributes();
-                        if (attribs?.preserveDrawingBuffer === false) {
-                            this.context.logger.warn(
-                                'Unable to clone WebGL context as it has preserveDrawingBuffer=false',
-                                canvas
-                            );
-                        }
-                    }
-
-                    clonedCtx.drawImage(canvas, 0, 0);
-                }
-            }
-            return clonedCanvas;
-        } catch (e) {
-            this.context.logger.info(`Unable to clone canvas as it is tainted`, canvas);
-        }
-
-        return clonedCanvas;
+        const clone = canvas.cloneNode(false) as HTMLCanvasElement;
+        // cloneNode preserves the width/height attributes but not the bitmap.
+        // Transferred canvases can have a different placeholder bitmap size.
+        if (clone.width !== canvas.width) clone.width = canvas.width;
+        if (clone.height !== canvas.height) clone.height = canvas.height;
+        return copy ? copyBitmap(canvas, clone, this.context, this.options) : clone;
     }
 
     createVideoClone(video: HTMLVideoElement): HTMLCanvasElement {
         const canvas = video.ownerDocument.createElement('canvas');
-
-        canvas.width = video.offsetWidth;
-        canvas.height = video.offsetHeight;
-        const ctx = canvas.getContext('2d');
-
-        try {
-            if (ctx) {
-                ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-                if (!this.options.allowTaint) {
-                    ctx.getImageData(0, 0, canvas.width, canvas.height);
-                }
-            }
+        if (video.readyState < video.HAVE_CURRENT_DATA || !video.videoWidth || !video.videoHeight) {
+            canvas.width = video.offsetWidth;
+            canvas.height = video.offsetHeight;
             return canvas;
-        } catch (e) {
-            this.context.logger.info(`Unable to clone video as it is tainted`, video);
         }
-
-        const blankCanvas = video.ownerDocument.createElement('canvas');
-
-        blankCanvas.width = video.offsetWidth;
-        blankCanvas.height = video.offsetHeight;
-        return blankCanvas;
+        // Preserve the frame's aspect ratio and detail. The content box,
+        // object-fit and object-position are resolved at paint time.
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        return needsBitmap(this.referenceElement, video, this.options)
+            ? copyBitmap(video, canvas, this.context, this.options)
+            : canvas;
     }
 
     appendChildNode(clone: HTMLElement | SVGElement, child: Node, copyStyles: boolean): void {
@@ -375,66 +403,126 @@ export class DocumentCloner {
         if (window && isElementNode(node) && (isHTMLElementNode(node) || isSVGElementNode(node))) {
             if (node.shadowRoot) this.collectSVGUses(node.shadowRoot);
             if (node.parentElement && this.svgUseTargets.has(node.parentElement)) this.svgUseTargets.add(node);
+            const frame = isIFrameElement(node) && inCapture(node, this.referenceElement) ? node : undefined;
+            if (frame && this.options.copyStyles) this.hasFrames = true;
             const clone = this.createElementClone(node);
-            clone.style.transitionProperty = 'none';
-
+            if (this.options.initialFrame) {
+                for (let i = clone.attributes.length - 1; i >= 0; i--) {
+                    const name = clone.attributes[i]!.name;
+                    if (/^on/i.test(name)) clone.removeAttribute(name);
+                }
+            }
+            // Keep selector targets, ignored-node filtering and slot assignments.
+            // Reading computed styles or scroll offsets below a display lock can
+            // change visible counters or the legend gap in the source page.
+            if (this.structureOnly && !this.svgUseTargets.has(node)) {
+                if (!isStyleElement(node) && !isVideoElement(node)) this.cloneChildNodes(node, clone, copyStyles);
+                return clone;
+            }
             const style = window.getComputedStyle(node);
-
-            // Per CSS spec, replaced elements, void elements, and SVG elements
-            // cannot have ::before / ::after pseudo-elements — skip these queries.
-            const checkPseudoElements = canHavePseudoElements(node);
 
             if (this.referenceElement === node && isHTMLElementNode(clone)) {
                 this.clonedReferenceElement = clone;
             }
 
-            this.counters.parse(parseCounterDeclaration(this.context, node, style));
-            this.counters.pushScope();
+            const display = style.display;
+            if (frame && isIFrameElement(clone)) this.copyFrame(frame, clone, style);
+            if (!this.options.copyStyles && style.contentVisibility === 'auto')
+                (this.autoContents ??= new Map()).set(clone, skippedOverflow(node, style));
+            // A retained clone, a hook or a capture inside the lock can
+            // still need the fully styled subtree and its generated content.
+            const locked =
+                !!this.options.temporaryCanvases &&
+                skipsContents(node, style, display) &&
+                // A different clone viewport can activate a media query.
+                this.context.windowBounds.width === window.innerWidth &&
+                this.context.windowBounds.height === window.innerHeight &&
+                (node === this.referenceElement || !inCapture(this.referenceElement, node));
+            const checkPseudoElements = !locked && canHavePseudoElements(node);
+            const outerStep = this.lists.step;
+            // Blink skips declarations on the locked owner too.
+            const counters =
+                locked && isBlink()
+                    ? undefined
+                    : this.lists.resolve(node, display, CSSParsedCounterDeclaration.from(this.context, style));
+            const quotes = this.pseudoContents.enterElement(counters, display, style);
 
-            if (checkPseudoElements) {
-                const styleBefore = window.getComputedStyle(node, ':before');
-                const before = this.pseudoContents.resolvePseudoContent(
+            // Host pseudo-elements surround the composed children. In
+            // light DOM they would be distributed into the default slot.
+            const contents = clone.shadowRoot ?? clone;
+            const before =
+                checkPseudoElements &&
+                this.pseudoContents.resolvePseudoContent(
                     node,
                     clone,
-                    styleBefore,
+                    window.getComputedStyle(node, ':before'),
                     PseudoElementType.BEFORE
                 );
-                if (before) {
-                    clone.insertBefore(before, clone.firstChild);
-                }
-            }
+            if (before) contents.insertBefore(before, contents.firstChild);
 
-            if (isCustomElement(node)) {
+            if (isVideoElement(node) || (isCanvasElement(node) && isImageElement(clone))) {
+                // A different tag loses the source's UA and author styles.
+                // Preserve selector targets and named slot assignment too.
+                for (const name of ['id', 'class', 'slot']) {
+                    const value = node.getAttribute(name);
+                    if (value !== null) clone.setAttribute(name, value);
+                }
+                copyStyles = true;
+            } else if (isCustomElement(node)) {
                 copyStyles = true;
             }
 
             // createStyleClone already serialized the live CSSOM. Appending the
             // original text again duplicates rules and revives deleted styles.
             if (!isVideoElement(node) && !isStyleElement(node)) {
-                this.cloneChildNodes(node, clone, copyStyles);
+                if (locked) {
+                    const outer = this.structureOnly;
+                    this.structureOnly = true;
+                    try {
+                        this.cloneChildNodes(node, clone, copyStyles);
+                    } finally {
+                        this.structureOnly = outer;
+                    }
+                } else {
+                    this.cloneChildNodes(node, clone, copyStyles);
+                }
             }
 
             // ::after content must follow the element's children (CSS
             // generated-content order). Resolving it before the children were
             // cloned put it between ::before and the content, which also
             // desynchronised the shared open-quote/close-quote depth.
-            if (checkPseudoElements) {
-                const styleAfter = window.getComputedStyle(node, ':after');
-                const after = this.pseudoContents.resolvePseudoContent(
+            const after =
+                checkPseudoElements &&
+                this.pseudoContents.resolvePseudoContent(
                     node,
                     clone,
-                    styleAfter,
-                    PseudoElementType.AFTER
+                    window.getComputedStyle(node, ':after'),
+                    PseudoElementType.AFTER,
+                    style
                 );
-                if (after) {
-                    clone.appendChild(after);
-                }
+            if (after) contents.appendChild(after);
+            if ((before || after) && isDetailsElement(clone)) {
+                (this.generatedDetails ??= []).push({
+                    host: clone,
+                    before: before || undefined,
+                    after: after || undefined
+                });
+            }
+            if (
+                clone.shadowRoot &&
+                !this.options.copyStyles &&
+                clone.shadowRoot.querySelector('html2canvaspseudoelement')
+            ) {
+                // Document-level selectors do not cross shadow boundaries.
+                createPseudoHideStyles(clone.shadowRoot, this.options.cspNonce);
             }
 
-            this.counters.popScope();
+            this.pseudoContents.leaveElement(quotes, display, style);
+            this.lists.step = outerStep;
 
-            if ((style && this.options.copyStyles && !isIFrameElement(node)) || copyStyles) {
-                copyCSSStyles(style, clone);
+            if (this.options.copyStyles || copyStyles) {
+                this.styles.copy(style, clone);
             } else if (style && isSVGElementNode(node) && isSVGElementNode(clone)) {
                 // SVGs are rasterised from their serialized markup, which no
                 // longer sees the page's stylesheets, so the properties SVG
@@ -445,20 +533,46 @@ export class DocumentCloner {
                     node.parentElement && this.svgUseTargets.has(node)
                         ? window.getComputedStyle(node.parentElement)
                         : undefined;
-                copySVGStyles(style, clone, parent);
+                copySVGStyles(style, clone, parent, node.localName === 'svg' && !node.ownerSVGElement);
             }
 
-            if (node.scrollTop !== 0 || node.scrollLeft !== 0) {
-                this.scrolledElements.push([clone, node.scrollLeft, node.scrollTop]);
-            }
-
+            const scrolled = node.scrollTop !== 0 || node.scrollLeft !== 0;
+            if (scrolled) this.scrolledElements.push([clone, node.scrollLeft, node.scrollTop]);
+            const sources = this.options.snapshotScroll;
             if (
-                (isTextareaElement(node) || isSelectElement(node)) &&
-                (isTextareaElement(clone) || isSelectElement(clone))
+                sources &&
+                isHTMLElementNode(node) &&
+                (scrolled || style.position === 'absolute' || style.position === 'fixed')
             ) {
-                clone.value = node.value;
+                sources.set(clone, node);
             }
 
+            if (isTextareaElement(node) && isTextareaElement(clone)) {
+                clone.value = node.value;
+            } else if (isOptionElement(node) && isOptionElement(clone)) {
+                // Preserve live state independently of the selected attribute.
+                // Inserting an option can still cause automatic selection.
+                clone.selected = node.selected;
+                if (node.selected) (this.selectedOptions ??= new WeakSet()).add(clone);
+            } else if (isSelectElement(clone) && !clone.multiple) {
+                // A value can name several options and ignoring a child can
+                // change their indices. Clear any implicit first selection.
+                const selected = clone.options[clone.selectedIndex];
+                if (selected && !this.selectedOptions?.has(selected)) clone.selectedIndex = -1;
+            }
+
+            if ((before || after) && isSlotElement(clone)) {
+                // The browser hides fallback children when a slot is filled.
+                // Keep generated content outside that fallback, in the same
+                // styled box. The inner slot still distributes the real nodes.
+                const box = this.styles.copy(style, clone.ownerDocument.createElement('div'));
+                clone.style.setProperty('display', 'contents', 'important');
+                clone.style.setProperty('zoom', '1', 'important');
+                if (before) box.appendChild(before);
+                box.appendChild(clone);
+                if (after) box.appendChild(after);
+                return box;
+            }
             return clone;
         }
 

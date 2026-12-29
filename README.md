@@ -33,7 +33,7 @@ html2canvas-pro is a fork of [niklasvh/html2canvas](https://github.com/niklasvh/
 - `object-fit` support for `<img/>`
 - CSS `clip-path` support (inset, rect, xywh, circle, ellipse, polygon, path)
 - CSS `writing-mode` support (horizontal-tb, vertical-rl, vertical-lr)
-- `mask-image` alpha masks with position/size/repeat (see [mask support](docs/features.md#mask-support))
+- Alpha and luminance masks with independent layer positioning, clipping and composition (see [mask support](docs/features.md#mask-support))
 - `backdrop-filter: blur()` for frosted-glass captures (see [backdrop-filter support](docs/features.md#backdrop-filter-support))
 - `conic-gradient()`, `repeating-conic-gradient()` and `repeating-radial-gradient()` — complete gradient family
 - `text-emphasis` (CJK emphasis marks), `-webkit-box-reflect`, `image-set()`, `border-image-outset` / `border-image-width`
@@ -48,12 +48,14 @@ html2canvas-pro is a fork of [niklasvh/html2canvas](https://github.com/niklasvh/
 - **Performance monitoring** — Built-in `PerformanceMonitor` with per-phase timings
 - **Error, progress & cancellation hooks** — `onError` for failed resources, `onProgress` for pipeline milestones and image preload progress, `AbortSignal` cancellation
 - **TypeScript** — First-class type definitions included
-- **Shadow DOM & Web Components** — slot assignment, shadow-root cloning, and automatic iframe placement
+- **Shadow DOM & Web Components** — open shadow roots, named and manual slots, fallback content and automatic iframe placement
 
 **Performance**
 - Parallel image preloading with up to ten concurrent loads
 - LRU caches for parsed CSS values and reusable image and gradient patterns
 - Native canvas filter fast path with verified SVG fallback
+- Shared clip paths for nested layers and lazy construction of rounded box edges
+- Batched line measurements and reuse of identical inline SVG markup within a capture
 
 **Render speed**
 
@@ -67,7 +69,7 @@ These sample timings use headless Chromium 160 on an Apple M4 at `scale: 1`. Eac
 | 700 inline SVG icons | 106.3 ms | 884.6 ms |
 | 24 cards with `oklch()` and conic gradients | 9.5 ms | Failed on `oklch()` in all 10 runs |
 
-Timings vary with hardware and browser versions. The [pixel tests](scripts/render-regressions.mjs) check rendering accuracy separately.
+Timings vary with hardware and browser versions. The [benchmark guide](docs/CONTRIBUTING.md#comparing-two-local-builds) explains how to compare local builds and exercise nested layers, controls and 4K canvases. The [pixel tests](scripts/render-regressions.mjs) check rendering accuracy separately.
 
 If you found this helpful, don't forget to
 leave a star 🌟.
@@ -80,7 +82,7 @@ pnpm add html2canvas-pro
 yarn add html2canvas-pro
 ```
 
-The bundles run in the browser and require DOM and Canvas APIs. See [browser compatibility](docs/about.md#browser-compatibility) for the tested engines. The Node.js requirement below applies to development in this repository.
+The minimum supported browser versions are **Chrome 120, Edge 120, Firefox 125 and Safari 17.0**. Captures require DOM, Canvas and `Intl.Segmenter`. See [browser compatibility](docs/about.md#browser-compatibility) for test coverage and limitations. The Node.js requirement below applies to development in this repository.
 
 ## Usage
 
@@ -145,6 +147,10 @@ try {
     if (error.name !== 'AbortError') throw error;
 }
 ```
+
+For repeated captures, the [live preview example](examples/capture-preview.ts)
+cancels superseded requests and displays only the latest result. Exclude
+sensitive elements before capture, even if their text appears masked.
 
 Image and proxy loads report a failure once per resource. Unreadable iframe content also triggers `onError`. Rendering continues after these notifications. Font loading is awaited separately and individual font failures do not trigger the callback. Aborting stops the wait for clone readiness, images, fonts or an asynchronous `onclone` callback. Pass the same signal to your own asynchronous work to stop it too.
 

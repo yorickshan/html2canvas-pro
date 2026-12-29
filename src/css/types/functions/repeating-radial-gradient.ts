@@ -1,5 +1,5 @@
 import { CSSValue } from '../../syntax/parser';
-import { CSSImageType, CSSRadialGradientImage } from '../image';
+import { CSSImageType, CSSRadialGradientImage } from '../image-types';
 import { radialGradient } from './radial-gradient';
 import { Context } from '../../../core/context';
 

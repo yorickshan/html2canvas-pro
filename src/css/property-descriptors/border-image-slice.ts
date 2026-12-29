@@ -1,5 +1,5 @@
 import { IPropertyListDescriptor, PropertyDescriptorParsingType } from '../property-descriptor';
-import { expandBorderSides } from './border-image-width';
+import { expandBorderSides } from '../types';
 import { CSSValue, isIdentToken } from '../syntax/parser';
 import { TokenType } from '../syntax/tokenizer';
 import { Context } from '../../core/context';

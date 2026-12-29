@@ -6,7 +6,7 @@ import {
     CSSRadialShape,
     CSSRadialSize,
     UnprocessedGradientColorStop
-} from '../image';
+} from '../image-types';
 import { appendColorStop, parseGradientArgs, parseGradientPosition } from './gradient';
 import { LengthPercentage, parseOptionalCalcOrLength } from '../length-percentage';
 import { Context } from '../../../core/context';
@@ -19,12 +19,24 @@ export const ELLIPSE = 'ellipse';
 export const COVER = 'cover';
 export const CONTAIN = 'contain';
 
-export const radialGradient = (context: Context, tokens: CSSValue[]): CSSRadialGradientImage => {
+export const radialGradient = (context: Context, tokens: CSSValue[], prefixed = false): CSSRadialGradientImage => {
     let shape: CSSRadialShape = CSSRadialShape.ELLIPSE;
     let size: CSSRadialSize = CSSRadialExtent.FARTHEST_CORNER;
     const stops: UnprocessedGradientColorStop[] = [];
     let position: LengthPercentage[] = [];
     const { args, interpolation } = parseGradientArgs(tokens);
+    if (prefixed) {
+        // The old syntax has two optional, comma-separated clauses.
+        // Inspect the leading token only. A length after a colour is a stop.
+        const first = args[0]?.[0];
+        if (
+            first &&
+            (parseOptionalCalcOrLength(first) ||
+                (isIdentToken(first) && ['top', 'right', 'bottom', 'left', 'center'].includes(first.value)))
+        ) {
+            position = parseGradientPosition(args.shift()!);
+        }
+    }
     args.forEach((arg, i) => {
         if (i === 0) {
             // Only a size, shape or "at" clause can start the prelude.
@@ -46,10 +58,14 @@ export const radialGradient = (context: Context, tokens: CSSValue[]): CSSRadialG
                             size = CSSRadialExtent.CLOSEST_SIDE;
                             continue;
                         case COVER:
+                            size = prefixed ? CSSRadialExtent.FARTHEST_CORNER : CSSRadialExtent.FARTHEST_SIDE;
+                            continue;
                         case FARTHEST_SIDE:
                             size = CSSRadialExtent.FARTHEST_SIDE;
                             continue;
                         case CONTAIN:
+                            size = prefixed ? CSSRadialExtent.CLOSEST_SIDE : CSSRadialExtent.CLOSEST_CORNER;
+                            continue;
                         case CLOSEST_CORNER:
                             size = CSSRadialExtent.CLOSEST_CORNER;
                             continue;

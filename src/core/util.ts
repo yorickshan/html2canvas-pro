@@ -12,3 +12,15 @@ export const at = <T>(items: readonly T[], index: number): T => {
     }
     return value;
 };
+
+// Hooks and DOM accessors can reject with any value. Failure reporting
+// must not turn an optional resource into a fatal render error.
+export const errorDetails = (reason: unknown): { error: Error; message: string } => {
+    try {
+        const error = reason instanceof Error ? reason : new Error(String(reason));
+        return { error, message: String(error.message) };
+    } catch {
+        const error = new Error('Unknown error');
+        return { error, message: error.message };
+    }
+};

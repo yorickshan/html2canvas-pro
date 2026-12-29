@@ -1,7 +1,9 @@
 import { CSSValue } from './syntax/parser';
+import { isWebKit } from '../core/paint-model';
+import { FEATURES } from '../core/features';
 import { Color } from './types/color';
 import { isTransparent } from './types/color-utilities';
-import { DISPLAY } from './property-descriptors/display';
+import { display, DISPLAY } from './property-descriptors/display';
 import { float, FLOAT } from './property-descriptors/float';
 import { overflow, OVERFLOW } from './property-descriptors/overflow';
 import { textDecorationColor } from './property-descriptors/text-decoration-color';
@@ -12,7 +14,7 @@ import { counterIncrement } from './property-descriptors/counter-increment';
 import { counterReset } from './property-descriptors/counter-reset';
 import { contains } from '../core/bitwise';
 import { Context } from '../core/context';
-import { parse, STANDARD_PROPERTIES } from './parse';
+import { parse, parseStandardProperties } from './parse';
 import { BorderStyles } from './grouped/border-styles';
 import { BackgroundStyles } from './grouped/background-styles';
 import { FontStyles } from './grouped/font-styles';
@@ -42,7 +44,7 @@ import { zIndex } from './property-descriptors/z-index';
 import { MixBlendMode } from './property-descriptors/mix-blend-mode';
 import { filter } from './property-descriptors/filter';
 import { zoom } from './property-descriptors/zoom';
-import { ClipPathValue } from './property-descriptors/clip-path';
+import { clipPath, ClipPathValue } from './property-descriptors/clip-path';
 import {
     borderBottomLeftRadius,
     borderBottomRightRadius,
@@ -61,6 +63,7 @@ import {
     borderRightWidth,
     borderTopWidth
 } from './property-descriptors/border-width';
+import { backgroundAttachment, type BackgroundAttachment } from './property-descriptors/background-attachment';
 import { backgroundClip } from './property-descriptors/background-clip';
 import { backgroundImage } from './property-descriptors/background-image';
 import { backgroundOrigin } from './property-descriptors/background-origin';
@@ -69,7 +72,6 @@ import { backgroundRepeat } from './property-descriptors/background-repeat';
 import { backgroundSize } from './property-descriptors/background-size';
 import { boxShadow } from './property-descriptors/box-shadow';
 import { direction } from './property-descriptors/direction';
-import { display } from './property-descriptors/display';
 import { fontFamily } from './property-descriptors/font-family';
 import { fontStyle } from './property-descriptors/font-style';
 import { fontVariant } from './property-descriptors/font-variant';
@@ -82,7 +84,7 @@ import { transformOrigin } from './property-descriptors/transform-origin';
 import { rotate } from './property-descriptors/rotate';
 import { translate } from './property-descriptors/translate';
 import { scale } from './property-descriptors/scale';
-import { LengthPercentage } from './types/length-percentage';
+import { getAbsoluteValue, LengthPercentage } from './types/length-percentage';
 import { webkitTextStrokeWidth } from './property-descriptors/webkit-text-stroke-width';
 import { objectFit } from './property-descriptors/object-fit';
 import { textOverflow } from './property-descriptors/text-overflow';
@@ -98,10 +100,19 @@ import { type AccentColor } from './property-descriptors/accent-color';
 import { type WebkitTextFillColor } from './property-descriptors/webkit-text-fill-color';
 import { type ISOLATION } from './property-descriptors/isolation';
 import { type WILL_CHANGE } from './property-descriptors/will-change';
-import { type CONTAIN } from './property-descriptors/contain';
+import { CONTAIN } from './property-descriptors/contain';
 import { type OUTLINE_STYLE, type OutlineColor } from './property-descriptors/outline';
 import { type FilterValue } from './property-descriptors/filter';
-import { type MaskImage, type MaskPosition, type MaskRepeat, type MaskSize } from './property-descriptors/mask';
+import {
+    type MaskImage,
+    type MaskMode,
+    type MaskComposite,
+    type MaskOrigin,
+    type MaskClip,
+    type MaskPosition,
+    type MaskRepeat,
+    type MaskSize
+} from './property-descriptors/mask';
 import {
     type TextEmphasisColor,
     type TextEmphasisPosition as TextEmphasisPositionValue,
@@ -112,6 +123,7 @@ import { type BoxReflectValue } from './property-descriptors/webkit-box-reflect'
 
 export class CSSParsedDeclaration {
     animationDuration!: ReturnType<typeof animationDuration.parse>;
+    declare backgroundAttachment?: BackgroundAttachment[];
     backgroundClip!: ReturnType<typeof backgroundClip.parse>;
     backgroundColor!: Color;
     backgroundImage!: ReturnType<typeof backgroundImage.parse>;
@@ -137,11 +149,18 @@ export class CSSParsedDeclaration {
     borderLeftWidth!: ReturnType<typeof borderLeftWidth.parse>;
     boxShadow!: ReturnType<typeof boxShadow.parse>;
     clipPath!: ClipPathValue;
+    readonly clip?: ClipPathValue;
     color!: Color;
+    declare markerColor?: Color;
     direction!: ReturnType<typeof direction.parse>;
     display!: ReturnType<typeof display.parse>;
     float!: ReturnType<typeof float.parse>;
     fontFamily!: ReturnType<typeof fontFamily.parse>;
+    fontKerning: string;
+    /** Effective HTML language for shaping and generic font selection. */
+    declare language?: string;
+    declare bidiOverride?: boolean;
+    wordSpacing: string;
     fontSize!: LengthPercentage;
     fontStyle!: ReturnType<typeof fontStyle.parse>;
     fontVariant!: ReturnType<typeof fontVariant.parse>;
@@ -159,6 +178,7 @@ export class CSSParsedDeclaration {
     opacity!: ReturnType<typeof opacity.parse>;
     overflowX!: OVERFLOW;
     overflowY!: OVERFLOW;
+    declare paintOverflow?: boolean;
     overflowWrap!: ReturnType<typeof overflowWrap.parse>;
     paddingTop!: LengthPercentage;
     paddingRight!: LengthPercentage;
@@ -169,11 +189,15 @@ export class CSSParsedDeclaration {
     textAlign!: ReturnType<typeof textAlign.parse>;
     textDecorationColor!: Color;
     textDecorationLine!: ReturnType<typeof textDecorationLine.parse>;
+    /** In-flow path to the decorating boxes. CSSOM reports only local lines. */
+    declare decorationParent?: CSSParsedDeclaration;
     textDecorationStyle!: ReturnType<typeof textDecorationStyle.parse>;
     textDecorationThickness!: ReturnType<typeof textDecorationThickness.parse>;
     textUnderlineOffset!: ReturnType<typeof textUnderlineOffset.parse>;
+    declare textUnderlinePosition?: string;
     textShadow!: ReturnType<typeof textShadow.parse>;
     textTransform!: ReturnType<typeof textTransform.parse>;
+    textMask!: string;
     textOverflow!: ReturnType<typeof textOverflow.parse>;
     transform!: ReturnType<typeof transform.parse>;
     transformOrigin!: ReturnType<typeof transformOrigin.parse>;
@@ -204,6 +228,8 @@ export class CSSParsedDeclaration {
     webkitTextFillColor!: WebkitTextFillColor;
     isolation!: ISOLATION;
     willChange!: WILL_CHANGE;
+    declare transformContext?: true;
+    declare willChangeBackdrop?: true;
     contain!: CONTAIN;
     outlineColor!: OutlineColor;
     outlineStyle!: OUTLINE_STYLE;
@@ -211,6 +237,10 @@ export class CSSParsedDeclaration {
     outlineOffset!: number;
     backdropFilter!: FilterValue;
     maskImage!: MaskImage;
+    declare maskMode?: MaskMode;
+    declare maskComposite?: MaskComposite;
+    declare maskOrigin?: MaskOrigin;
+    declare maskClip?: MaskClip;
     maskPosition!: MaskPosition;
     maskRepeat!: MaskRepeat;
     maskSize!: MaskSize;
@@ -247,31 +277,90 @@ export class CSSParsedDeclaration {
 
     readonly order: number;
 
-    constructor(context: Context, declaration: CSSStyleDeclaration) {
-        this.order = Number.parseInt(declaration.order, 10) || 0;
-        // Fast path: display:none elements are invisible and their descendants
-        // are never rendered. Parse only initial values instead of full computed styles.
-        if (declaration.display === 'none') {
-            this.display = DISPLAY.NONE;
-            for (const [key, descriptor] of STANDARD_PROPERTIES) {
-                if (key !== 'display') {
-                    (this as Record<string, unknown>)[key] = parse(context, descriptor, undefined);
-                }
+    constructor(
+        context: Context,
+        declaration: CSSStyleDeclaration,
+        visibility?: Pick<CSSStyleDeclaration, 'display' | 'opacity'> & { skipContents?: boolean }
+    ) {
+        const rawDisplay = visibility?.display ?? declaration.display;
+        this.display = rawDisplay === 'none' ? DISPLAY.NONE : parse(context, display, rawDisplay);
+        // Hidden elements need initial values, but reading their computed
+        // properties or registering their images would do unnecessary work.
+        const source = rawDisplay === 'none' || visibility?.opacity === '0' ? null : declaration;
+        // display:contents contributes inherited text properties and zoom,
+        // but has no box on which to paint or group descendants.
+        const box = this.display === DISPLAY.CONTENTS ? null : source;
+        this.order = box ? Number.parseInt(box.order, 10) || 0 : 0;
+        parseStandardProperties(context, source, this, box, visibility?.opacity, visibility?.skipContents);
+        // These affect paint order and positioning even when there is no
+        // matrix to apply. Keep them out of 2D transform normalization.
+        if (box && this.display !== DISPLAY.INLINE) {
+            const perspective = box.perspective;
+            if ((perspective && perspective !== 'none') || box.transformStyle === 'preserve-3d')
+                this.transformContext = true;
+            if (box.containerType?.includes('size') && FEATURES.CONTAINING_BLOCKS.size)
+                this.contain = CONTAIN.PAINT_ISOLATION;
+        }
+        this.fontKerning = source?.fontKerning || 'auto';
+        this.wordSpacing = source?.wordSpacing || 'normal';
+        if (source?.unicodeBidi?.endsWith('override')) this.bidiOverride = true;
+        // Keep the cached percentage or calc() relative until we know the
+        // declaring element's font size. Never mutate the shared token.
+        if (typeof this.textDecorationThickness === 'object') {
+            this.textDecorationThickness = getAbsoluteValue(this.textDecorationThickness, this.fontSize.number);
+        }
+        if (typeof this.textUnderlineOffset === 'object') {
+            this.textUnderlineOffset = getAbsoluteValue(this.textUnderlineOffset, this.fontSize.number);
+        }
+        // Legacy clip applies to absolutely positioned boxes only. Its
+        // rect() coordinates use the same top-left origin as the basic shape.
+        if (this.position === POSITION.ABSOLUTE || this.position === POSITION.FIXED) {
+            const clip = source?.clip;
+            if (clip && clip !== 'auto') this.clip = parse(context, clipPath, clip);
+        }
+        this.float = parse(context, float, box?.cssFloat);
+        this.textDecorationColor = parse(context, textDecorationColor, source?.textDecorationColor ?? source?.color);
+        this.textDecorationLine = parse(context, textDecorationLine, box?.textDecorationLine ?? box?.textDecoration);
+        if (this.textDecorationLine.length) this.textUnderlinePosition = box?.textUnderlinePosition;
+        const axes = parse(context, overflow, box?.overflow);
+        this.overflowX = axes[0] ?? OVERFLOW.VISIBLE;
+        this.overflowY = axes[1] ?? this.overflowX;
+        // Paint containment clips descendants at the padding edge even
+        // with visible overflow. Layout containment alone only isolates.
+        // Non-atomic inline and internal table boxes (except cells) do
+        // not establish this clip. Keep actual scroll containers intact.
+        if (
+            box &&
+            (box.contentVisibility === 'auto' ||
+                (this.contain === CONTAIN.PAINT_ISOLATION && /paint|strict|content/.test(box.contain))) &&
+            rawDisplay !== 'inline' &&
+            rawDisplay !== 'inline list-item' &&
+            !rawDisplay.startsWith('ruby') &&
+            (!rawDisplay.startsWith('table-') || rawDisplay === 'table-cell' || rawDisplay === 'table-caption')
+        ) {
+            this.contain = CONTAIN.PAINT_ISOLATION;
+            // WebKit keeps the open axis of a single explicit clip.
+            if (
+                ((this.overflowX === OVERFLOW.CLIP && this.overflowY === OVERFLOW.VISIBLE) ||
+                    (this.overflowY === OVERFLOW.CLIP && this.overflowX === OVERFLOW.VISIBLE)) &&
+                isWebKit()
+            ) {
+                this.paintOverflow = true;
+            } else {
+                if (this.overflowX === OVERFLOW.VISIBLE) this.overflowX = OVERFLOW.CLIP;
+                if (this.overflowY === OVERFLOW.VISIBLE) this.overflowY = OVERFLOW.CLIP;
             }
-            Object.assign(this, parseSpecialDeclarations(context, null));
-            return;
         }
-
-        for (const [key, descriptor, cssProp] of STANDARD_PROPERTIES) {
-            (this as Record<string, unknown>)[key] = parse(
-                context,
-                descriptor,
-                (declaration as unknown as Record<string, string | undefined>)[cssProp]
-            );
+        // A local colour alone can move the content clip or leave a
+        // transparent border unpainted. Ignore inactive backgrounds.
+        if (
+            this.backgroundImage.length ||
+            ((this.overflowX !== OVERFLOW.VISIBLE || this.overflowY !== OVERFLOW.VISIBLE) && !this.isTransparent())
+        ) {
+            const attachment = box?.backgroundAttachment;
+            if (attachment && attachment !== 'scroll')
+                this.backgroundAttachment = parse(context, backgroundAttachment, attachment);
         }
-
-        // Special cases that need different CSS property names or fallback values
-        Object.assign(this, parseSpecialDeclarations(context, declaration));
     }
 
     isVisible(): boolean {
@@ -319,37 +408,12 @@ export class CSSParsedDeclaration {
     }
 }
 
-/**
- * Special cases that need different CSS property names or fallback values.
- * Shared by the full parse path and the display:none fast path (which passes
- * `null` to fall back to initial values).
- */
-const parseSpecialDeclarations = (context: Context, declaration: CSSStyleDeclaration | null) => {
-    const value = (prop: string, fallback?: string): string | undefined => {
-        if (!declaration) {
-            return undefined;
-        }
-        const source = declaration as unknown as Record<string, string | undefined>;
-        return source[prop] ?? fallback;
-    };
-
-    // overflow returns a tuple that must be split into X/Y
-    const overflowTuple = parse(context, overflow, value('overflow'));
-    return {
-        float: parse(context, float, value('cssFloat')),
-        textDecorationColor: parse(context, textDecorationColor, value('textDecorationColor', value('color'))),
-        textDecorationLine: parse(context, textDecorationLine, value('textDecorationLine', value('textDecoration'))),
-        overflowX: overflowTuple[0],
-        overflowY: overflowTuple[overflowTuple.length > 1 ? 1 : 0]
-    };
-};
-
 export class CSSParsedPseudoDeclaration {
     content: ReturnType<typeof content.parse>;
     quotes: ReturnType<typeof quotes.parse>;
 
-    constructor(context: Context, declaration: CSSStyleDeclaration) {
-        this.content = parse(context, content, declaration.content);
+    constructor(context: Context, declaration: CSSStyleDeclaration, value = declaration.content) {
+        this.content = parse(context, content, value);
         this.quotes = parse(context, quotes, declaration.quotes);
     }
 }
@@ -359,9 +423,19 @@ export class CSSParsedCounterDeclaration {
     counterReset: ReturnType<typeof counterReset.parse>;
     counterSet: ReturnType<typeof counterReset.parse>;
 
+    static from(context: Context, declaration: CSSStyleDeclaration): CSSParsedCounterDeclaration | undefined {
+        // Most elements have no counters. Avoid constructing a declaration
+        // and consulting three descriptor caches for every cloned node.
+        const set = declaration.counterSet;
+        if (declaration.counterIncrement === 'none' && declaration.counterReset === 'none' && (!set || set === 'none'))
+            return undefined;
+        return new CSSParsedCounterDeclaration(context, declaration);
+    }
+
     constructor(context: Context, declaration: CSSStyleDeclaration) {
         this.counterIncrement = parse(context, counterIncrement, declaration.counterIncrement);
         this.counterReset = parse(context, counterReset, declaration.counterReset);
+        // Both properties use name-integer pairs with a default of zero.
         this.counterSet = parse(context, counterReset, declaration.counterSet);
     }
 }

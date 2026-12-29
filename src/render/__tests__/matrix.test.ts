@@ -6,6 +6,7 @@ import {
     inverseTransformBoundsToAabb,
     invertMatrix,
     isIdentityMatrix,
+    maximumScale,
     multiplyMatrix,
     transformBoundsToAabb
 } from '../matrix';
@@ -23,6 +24,12 @@ const rotation = (radians: number): Matrix => [
 ];
 
 describe('matrix utilities', () => {
+    it('measures magnification along the most stretched direction, including shear', () => {
+        expect(maximumScale(0, 2, -3, 0)).toBe(3);
+        expect(maximumScale(-1, 0, 0, 1)).toBe(1);
+        expect(maximumScale(1, 0, 1, 1)).toBeCloseTo((1 + Math.sqrt(5)) / 2);
+    });
+
     describe('isIdentityMatrix', () => {
         it('accepts the identity constant', () => {
             expect(isIdentityMatrix(IDENTITY_MATRIX)).toBe(true);

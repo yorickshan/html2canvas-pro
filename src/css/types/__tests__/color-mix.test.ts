@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
+// Import the mix implementation first to exercise the other ESM initialization order.
+import { interpolateHue } from '../functions/color-mix';
 import { color as colorType, parseColor } from '../color';
 import { Parser } from '../../syntax/parser';
-import { interpolateHue } from '../functions/color-mix';
 import { Context } from '../../../core/context';
 import { Html2CanvasConfig } from '../../../config';
 import { Bounds } from '../../layout/bounds';
@@ -32,6 +33,10 @@ const expectCloseTo = (packed: number, expected: [number, number, number, number
 describe('color-mix()', () => {
     it('mixes two colors 50/50 in srgb', () => {
         expectCloseTo(parse('color-mix(in srgb, red, blue)'), [128, 0, 128, 255]);
+    });
+
+    it('parses nested colors with the mix implementation loaded first', () => {
+        expectCloseTo(parse('color-mix(in srgb, color-mix(in srgb, red, blue), lime)'), [64, 128, 64, 255]);
     });
 
     it('honors a single percentage', () => {

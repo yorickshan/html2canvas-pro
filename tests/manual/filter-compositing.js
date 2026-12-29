@@ -156,8 +156,7 @@ export async function captureLayer(stage, effects, scale = 1) {
 
 export async function showPrototype() {
     const notice = document.createElement('p');
-    notice.textContent =
-        'Draft: each row shows live DOM, draft PR renderer, then SVG-composited prototype. SVG overflow remains unfixed.';
+    notice.textContent = 'Each row shows the live DOM, the current renderer and the SVG compositing prototype.';
     document.querySelector('h1').after(notice);
     for (const id of Object.keys(cases)) {
         const { original, prototype } = await captureCase(id);

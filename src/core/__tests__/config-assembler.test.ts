@@ -133,6 +133,11 @@ describe('assembleCloneOptions', () => {
 });
 
 describe('assembleRenderOptions', () => {
+    it('preserves an explicit decoder timeout, including zero', () => {
+        expect(assembleRenderOptions({ imageTimeout: 37 }, null, 0, 0, 10, 10, 1).imageTimeout).toBe(37);
+        expect(assembleRenderOptions({ imageTimeout: 0 }, null, 0, 0, 10, 10, 1).imageTimeout).toBe(0);
+    });
+
     it('computes position with offsets', () => {
         const result = assembleRenderOptions({}, null, 10, 20, 100, 200, 1);
         expect(result.x).toBe(10); // 0 + 10

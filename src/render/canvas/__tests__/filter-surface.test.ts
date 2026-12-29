@@ -2,6 +2,17 @@ import { describe, expect, it } from 'vitest';
 import { filterOutset, nativeFilterString, parseFilterChain } from '../filter-surface';
 
 describe('parseFilterChain', () => {
+    it('keeps recently accessed values across eviction and bounds the cache', () => {
+        const cold = parseFilterChain('blur(777px)');
+        const hot = parseFilterChain('blur(888px)');
+        for (let i = 0; i < 256; i++) {
+            expect(parseFilterChain('blur(888px)')).toBe(hot);
+            parseFilterChain(`brightness(${i})`);
+        }
+        expect(parseFilterChain('blur(777px)')).not.toBe(cold);
+        expect(parseFilterChain('url(https://example.com/f.svg#filter)')).toBeNull();
+    });
+
     it('parses blur followed by a functional-color shadow (order-independent body)', () => {
         expect(parseFilterChain('blur(4px) drop-shadow(rgba(0, 0, 0, 0.6) 12px -8px 8px)')).toEqual({
             functions: [
@@ -105,6 +116,11 @@ describe('nativeFilterString', () => {
 });
 
 describe('filterOutset', () => {
+    it('includes a shadow cast by an earlier shadow in the chain', () => {
+        const filter = parseFilterChain('drop-shadow(18px 0px blue) drop-shadow(28px 0px green)');
+        expect(filterOutset(filter!)).toBe(46);
+    });
+
     it('pads for blur and the largest signed shadow offset', () => {
         expect(
             filterOutset({

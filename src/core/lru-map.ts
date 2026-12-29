@@ -16,6 +16,7 @@
 export class LRUMap<K, V> {
     private readonly _map = new Map<K, V>();
     private newest?: K;
+    private newestValue?: V;
 
     constructor(private readonly maxSize: number) {}
 
@@ -25,13 +26,15 @@ export class LRUMap<K, V> {
      * Returns `undefined` on miss.
      */
     get(key: K): V | undefined {
-        const value = this._map.get(key);
         // Most adjacent elements share many computed values. Reading the
         // newest entry already preserves insertion order.
-        if (key !== this.newest && (value !== undefined || this._map.has(key))) {
+        if (key === this.newest) return this.newestValue;
+        const value = this._map.get(key);
+        if (value !== undefined || this._map.has(key)) {
             this._map.delete(key);
             this._map.set(key, value as V);
             this.newest = key;
+            this.newestValue = value;
         }
         return value;
     }
@@ -49,6 +52,7 @@ export class LRUMap<K, V> {
         }
         this._map.set(key, value);
         this.newest = key;
+        this.newestValue = value;
     }
 
     /** Current number of entries. */
@@ -60,5 +64,6 @@ export class LRUMap<K, V> {
     clear(): void {
         this._map.clear();
         this.newest = undefined;
+        this.newestValue = undefined;
     }
 }

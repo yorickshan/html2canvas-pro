@@ -112,8 +112,6 @@ export {
     Z
 };
 
-import { at } from '../../core/util';
-
 const isDigit = (codePoint: number) => codePoint >= ZERO && codePoint <= 0x0039;
 const isSurrogateCodePoint = (codePoint: number) => codePoint >= 0xd800 && codePoint <= 0xdfff;
 const isHex = (codePoint: number) =>
@@ -188,62 +186,8 @@ export {
     isNumberStart
 };
 
-const stringToNumber = (codePoints: number[]): number => {
-    let c = 0;
-    let sign = 1;
-    if (codePoints[c] === PLUS_SIGN || codePoints[c] === HYPHEN_MINUS) {
-        if (codePoints[c] === HYPHEN_MINUS) {
-            sign = -1;
-        }
-        c++;
-    }
-
-    const integers: number[] = [];
-
-    while (isDigit(codePoints[c] ?? NaN)) {
-        integers.push(at(codePoints, c));
-        c++;
-    }
-
-    const int = integers.length ? parseInt(String.fromCodePoint(...integers), 10) : 0;
-
-    if (codePoints[c] === FULL_STOP) {
-        c++;
-    }
-
-    const fraction = [];
-    while (isDigit(codePoints[c] ?? NaN)) {
-        fraction.push(at(codePoints, c));
-        c++;
-    }
-
-    const fracd = fraction.length;
-    const frac = fracd ? parseInt(String.fromCodePoint(...fraction), 10) : 0;
-
-    if (codePoints[c] === E || codePoints[c] === e) {
-        c++;
-    }
-
-    let expsign = 1;
-
-    if (codePoints[c] === PLUS_SIGN || codePoints[c] === HYPHEN_MINUS) {
-        if (codePoints[c] === HYPHEN_MINUS) {
-            expsign = -1;
-        }
-        c++;
-    }
-
-    const exponent: number[] = [];
-
-    while (isDigit(codePoints[c] ?? NaN)) {
-        exponent.push(at(codePoints, c));
-        c++;
-    }
-
-    const exp = exponent.length ? parseInt(String.fromCodePoint(...exponent), 10) : 0;
-
-    return sign * (int + frac * Math.pow(10, -fracd)) * Math.pow(10, expsign * exp);
-};
-
-/** Re-exported helper: converts an array of code points to a JS number. */
-export { stringToNumber };
+// Convert a complete CSS numeric representation in one rounding step.
+// The tokenizer passes a slice. Preserve the code-point form for callers
+// without spreading an unbounded sequence onto the call stack.
+export const stringToNumber = (value: string | readonly number[]): number =>
+    Number(typeof value === 'string' ? value : value.map((point) => String.fromCodePoint(point)).join(''));

@@ -1,28 +1,29 @@
 # CSS filters and layer opacity
 
-This page describes the limited surface-compositing implementation (introduced in PR #239 and shipped in the 2.4.4 release; it is included in current releases). It is not a claim that every CSS filter chain matches the browser compositor. The public `html2canvas(element, options)` API is unchanged.
+These notes cover the default Canvas 2D renderer. The experimental `foreignObjectRendering` path relies on the browser's SVG renderer.
 
 ## Supported combinations
 
 For an eligible stacking context, the renderer captures the complete subtree, applies its filter, and then composites its CSS `opacity` once. This avoids applying the parent's opacity separately to overlapping children.
 
-The surface path supports **the full standard filter function set** — `blur()`, `brightness()`, `contrast()`, `grayscale()`, `hue-rotate()`, `invert()`, `opacity()`, `saturate()`, `sepia()` and `drop-shadow()` — in any order and any count, via the native canvas backend:
+The surface path supports **the full standard filter function set** — `blur()`, `brightness()`, `contrast()`, `grayscale()`, `hue-rotate()`, `invert()`, `opacity()`, `saturate()`, `sepia()` and `drop-shadow()` — in declaration order, on both the native Canvas and SVG backends.
 
 | CSS on the layer | Surface path | Notes |
 | --- | --- | --- |
 | `opacity: 0.5; filter: none` | Supported | Opacity-only composition; no filter capability probe or SVG encoding. |
+| `filter: brightness(1) contrast(100%)` | Supported | Neutral filters still isolate the group. An entirely neutral chain needs no SVG pixel readback. |
 | `filter: blur(5px)` | Supported | An additional CSS `opacity` property is allowed. |
 | `filter: drop-shadow(-12px 8px 6px rgba(0, 0, 0, 0.6))` | Supported | Signed offsets and a parsed color. |
-| `filter: blur(5px) brightness(2); opacity: 0.5` | Supported (native) | Unitless functions are scale-invariant; declaration order is preserved. |
-| `filter: drop-shadow(0px 2px 4px black) blur(5px)` | Supported (native) | Reversed order is expressed exactly by the native backend. |
-| `filter: blur(2px) blur(3px)` | Supported (native) | Consecutive blurs compound; the surface outset sums their radii. |
-| `filter: drop-shadow(0px 2px 4px black) drop-shadow(8px 0px 2px red)` | Supported (native) | Multiple CSS drop shadows preserve their order. |
-| `filter: opacity(0.5)` | Supported (native) | Applied during filtering, before the separate layer-opacity pass. |
+| `filter: blur(5px) brightness(2); opacity: 0.5` | Supported | Unitless functions are scale-invariant; declaration order is preserved. |
+| `filter: drop-shadow(0px 2px 4px black) blur(5px)` | Supported | The blur also affects the shadow. |
+| `filter: blur(2px) blur(3px)` | Supported | Consecutive blurs compound; the surface outset sums their radii. |
+| `filter: drop-shadow(0px 2px 4px black) drop-shadow(8px 0px 2px red)` | Supported | Multiple CSS drop shadows preserve their order. |
+| `filter: opacity(0.5)` | Supported | Applied during filtering, before the separate layer-opacity pass. |
 | `filter: url(#my-filter)` | Supported (SVG pass) | Same-document references to a `<filter>` element; see [SVG filter references](#svg-filter-references). |
-| `filter: url(#my-filter) blur(1px) drop-shadow(4px 4px 4px black)` | Supported | The reference is one step of the chain; the standard functions around it use the native backend. |
+| `filter: url(#my-filter) blur(1px) drop-shadow(4px 4px 4px black)` | Supported | The reference is one step of the chain; the standard functions around it use the available backend. |
 | `filter: url(filters.svg#f)` | Previous renderer | External references are passed verbatim to `ctx.filter` on the legacy path. |
 
-**SVG fallback subset.** The SVG backend predates the ordered-chain parser and only expresses at most one `blur()` followed by at most one `drop-shadow()`. When native canvas filters are unavailable (older WebKit) and the chain is outside that subset, the surface path rejects the chain and the affected subtree stays on the previous renderer rather than rendering a wrong filter.
+**Ordered SVG fallback** uses SVG filter primitives with sRGB interpolation. Each operation consumes the preceding result, so repeated shadows can cast shadows of their own. The fallback requires a readable canvas and permission to decode the serialized image. Small differences in blur kernels and colour rounding can remain.
 
 The CSS descriptor preserves filter syntax, units, functional colors and `url()` references. The internal `parseFilterChain` helper recognizes the standard set from **computed CSS**, whose supported lengths are in pixels. It is not a public parser for arbitrary authored CSS. Browser-resolved values are what matter; an authored relative length is not the same as passing an unresolved `blur(2em)` string to that helper.
 
@@ -38,7 +39,7 @@ The referenced filter is resolved while the cloned document is available and cop
 - The SVG pass uses a CSS-pixel `viewBox`, so the filter's user units (`stdDeviation`, `dx`, light positions, …) scale with the capture `scale` instead of staying device pixels.
 - `flood-color`, `flood-opacity`, `lighting-color` and `color-interpolation-filters` are inlined from computed style, so stylesheet rules on primitives survive serialization.
 
-These references stay on the previous renderer: external documents (`url(filters.svg#f)`), `primitiveUnits="objectBoundingBox"`, filters inheriting through `href`, `feImage` or other `href` inputs, percentage primitive subregions, `userSpaceOnUse` regions without absolute lengths, and empty regions. The same applies when native canvas filters are needed for the rest of the chain but unavailable, or when the SVG pass cannot serialize/decode the surface (the conditions are those of the SVG backend below).
+These references stay on the previous renderer: external documents (`url(filters.svg#f)`), `primitiveUnits="objectBoundingBox"`, filters inheriting through `href`, `feImage` or other `href` inputs, percentage primitive subregions, `userSpaceOnUse` regions without absolute lengths, and empty regions. A serialization or decode failure also returns the subtree to direct drawing.
 
 **WebKit.** WebKit's live rendering of some referenced filters on HTML boxes differs from Chromium and Firefox: an alpha-inverting inner shadow (`feComponentTransfer` on `SourceAlpha`) is not painted on an HTML box, while the same filter works on inline SVG and an outer glow works on both. The capture renders the referenced filter the same way in every engine, so it can differ from the live page in WebKit.
 
@@ -68,11 +69,18 @@ The two opaque children are assembled before the layer's 50% opacity is applied.
 
 ## Subtree restrictions
 
-A supported filter string alone is not enough. Eligibility checks the candidate subtree and relevant ancestors up to the active surface boundary. The surface path is not used when those checks encounter a transform (including individual rotation), `zoom` other than 1, non-normal `mix-blend-mode`, a non-`none` `clip-path`, `display: list-item`, or an unsupported filter chain.
+The renderer checks the candidate subtree and the ancestors up to the active surface. An unsupported filter or a visible list marker with unmeasured ink can require direct painting. A markerless list item (`list-style: none`) stays eligible. Sibling failures do not disqualify independent groups.
 
-This restriction applies even to a layer with only CSS opacity. An unsupported ancestor or descendant can prevent that layer from using surface composition. It does not mean these CSS properties are unsupported everywhere in the library; their existing rendering paths remain available. Nested eligible filter/opacity layers, ordinary ancestor clipping and signed filter outsets have focused regression coverage.
+2D transforms, CSS `zoom`, shape clips and blending can participate in group composition. Overflow clips children before filtering. Shape clips constrain the assembled group. Opacity and mask surfaces can be sampled on the output grid. Spatial filters run in the element's coordinate space so offsets and blur radii follow its transform. Nested groups share the capture's raster budget.
 
-Several `box-shadow` values are not the same as several `filter: drop-shadow(...)` functions. The former have dedicated source-painting tests; the latter remain outside this surface subset.
+Surface bounds include transformed descendants, their outlines and visible
+ink outside the border box. The caller applies the surface root's own
+transform once. For example, a translated child can contribute to the
+captured area even if its original box lies outside it. A positioned child
+can also escape an ancestor's overflow clip when its containing block
+lies outside that ancestor. An opacity hint alone does not establish this
+block. A transform hint does. These geometry rules do not implement 3D
+projection.
 
 ## Two different fallback decisions
 
@@ -80,7 +88,13 @@ Several `box-shadow` values are not the same as several `filter: drop-shadow(...
 
 For an eligible filtered layer, a cached runtime pixel probe checks that Canvas can actually render blur and a colored semitransparent shadow. Browser names and the existence of a `filter` property alone are not used as proof of support.
 
-When the probe succeeds, the native path filters at alpha 1 and applies layer opacity in a separate pass. When native filtering is unavailable, or a native allocation/assignment/draw fails recoverably, the renderer tries the SVG backend on the same completed surface. **Both backends preserve the filter-then-opacity ordering.** SVG is a backend fallback, not a return to per-draw composition. There is no new public option for forcing either backend.
+When the probe succeeds, the native path filters at alpha 1 and uses a separate opacity pass only below full opacity. A recoverable allocation, assignment or draw failure falls back to SVG on the same completed surface.
+
+When the probe fails, a single full inversion such as `invert(100%)` can avoid the SVG round trip and its colour rounding. This applies only to surfaces up to 65,536 pixels at full layer opacity. It preserves each pixel's alpha and leaves the input untouched. Other operations, a failed pixel read or write, and chains containing `url()` keep the SVG path.
+
+On WKWebView builds without Canvas filters, decoding the SVG can finish before its embedded PNG is drawable. For a complete, size-matched image of at most 65,536 pixels, the standard filter path attempts an immediate draw. A visible result or a confirmed transparent input can finish immediately. Other cases, including blocked readback and SVG references, keep the 4 ms wait. The renderer clears and reuses the output before trying again. If the delayed result is still transparent and the source has visible pixels, it retries after 8, 16 and 32 ms. Blocked readback preserves the delayed draw. A filter can intentionally remove every pixel, so the final result can still be transparent. The decode deadline and cancellation apply throughout.
+
+**Both backends apply layer opacity once, after filtering.** A chain ending in an SVG reference uses the layer alpha when drawing the final decoded image. Earlier uses of the same reference stay at full opacity. The renderer selects the backend automatically.
 
 ### Surface composition to the previous renderer: limited guarantees
 
@@ -92,23 +106,30 @@ The native backend needs no PNG/SVG data image and can therefore keep surface co
 
 ## Bounds, performance and known differences
 
-Intermediate surfaces share a 64 MiB RGBA raster reservation, conservatively accounting for four rasters per active surface, with each side capped at 8192 raster pixels. This is not a 64 MiB total browser-memory guarantee and does not include the final output or all encoder/decoder overhead. Higher capture scales increase the raster area. Over-budget subtrees use the previous path before surface allocation, without silently downscaling the image.
+Intermediate surfaces share a 64 MiB RGBA raster reservation, conservatively accounting for four rasters per active surface, with each side capped at 8192 raster pixels. This is not a 64 MiB total browser-memory guarantee and does not include the final output or all encoder/decoder overhead. Higher capture scales increase the raster area. For a magnified spatial filter, the renderer first tries extra density to match the transform. If that reservation fails it retries at the requested capture scale. When that also exceeds the budget the affected subtree takes the direct path. The output canvas keeps its requested dimensions.
 
 The native fast path avoids the expensive PNG/SVG round trip on supported runtimes. SVG remains significantly more costly for some large, high-entropy inputs. See the [production native/SVG measurements](https://github.com/yorickshan/html2canvas-pro/blob/main/docs/filter-native-fastpath.md) (internal report, not part of this site) for the protocol, raw-evidence links and unresolved over-budget performance gap. Passing tests does not certify a universal latency target.
 
-In the named nested outside-shadow case, the implementation retains the complete shadow while native WebKit may clip or suppress part of it. The maintainer [accepted documenting this difference](https://github.com/yorickshan/html2canvas-pro/pull/239#issuecomment-5694372459); it is not pixel-equivalent to native WebKit. The [design note](https://github.com/yorickshan/html2canvas-pro/blob/main/docs/filter-compositing-draft.md#native-webkit-discrepancy) (internal report) records the separate regression policy. SVG `overflow: visible` paint bounds are a different, still-unfixed limitation.
+In the named nested outside-shadow case, the implementation retains the complete shadow while native WebKit may clip or suppress part of it. The maintainer [accepted documenting this difference](https://github.com/yorickshan/html2canvas-pro/pull/239#issuecomment-5694372459). The [design note](https://github.com/yorickshan/html2canvas-pro/blob/main/docs/filter-compositing-draft.md#native-webkit-discrepancy) records the separate regression policy.
+
+Inline SVGs with `overflow: visible` can retain outlying shapes and strokes
+through a parent filter. The overflow estimate can miss sharp miter joins,
+markers, nested SVG filters and transforms inside a referenced symbol.
+Missing geometry or an oversized expansion falls back to the original viewport.
 
 ## Verification and further reading
 
-The [design note](https://github.com/yorickshan/html2canvas-pro/blob/main/docs/filter-compositing-draft.md) links the reproduction and independent DOM-reference regressions. The [native fast-path report](https://github.com/yorickshan/html2canvas-pro/blob/main/docs/filter-native-fastpath.md) covers runtime probing, native/SVG comparisons, cleanup, cancellation and performance. The narrower surface subset does not remove the library's existing [filter-function support](./features.md).
+The [design note](https://github.com/yorickshan/html2canvas-pro/blob/main/docs/filter-compositing-draft.md) links the reproduction and independent DOM-reference regressions. The [native fast-path report](https://github.com/yorickshan/html2canvas-pro/blob/main/docs/filter-native-fastpath.md) covers runtime probing, native/SVG comparisons, cleanup, cancellation and performance. See also the [feature list](./features.md).
 
 After installing dependencies and building the branch, run:
 
 ```sh
-pnpm exec playwright install --with-deps chromium firefox webkit
+corepack pnpm exec playwright install --with-deps chromium firefox webkit
+corepack pnpm test:render
 node scripts/filter-descriptor-regressions.mjs
+node scripts/filter-reference-regressions.mjs
 node scripts/filter-native-regressions.mjs
 node scripts/filter-surface-benchmark.mjs
 ```
 
-These commands complement the unit suite and the separate native macOS WKWebView probe. They do not establish correctness on every device, for general filter chains, transformed/blended surfaces or arbitrary SVG overflow.
+On macOS with Xcode command line tools, run `node scripts/wkwebview-probe.mjs` for five native WKWebView comparisons at both 1× and 2×, including a detailed PNG with blur and opacity. These tests do not establish correctness on every device, for general filter chains, transformed/blended surfaces or arbitrary SVG overflow.
