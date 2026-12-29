@@ -35,6 +35,8 @@ import { CLIP_PATH_TYPE } from '../css/property-descriptors/clip-path';
 import { CONTAIN } from '../css/property-descriptors/contain';
 import { DISPLAY } from '../css/property-descriptors/display';
 import { MIX_BLEND_MODE } from '../css/property-descriptors/mix-blend-mode';
+import { POSITION } from '../css/property-descriptors/position';
+import { isVerticalWritingMode } from '../css/property-descriptors/writing-mode';
 import { Bounds } from '../css/layout/bounds';
 import { TextBounds } from '../css/layout/text';
 
@@ -139,6 +141,9 @@ const parseChildNode = (
             const container = createContainer(context, childNode, options);
             if (container.styles.isSubtreeVisible()) {
                 const childZoom = applyZoom(container, zoom);
+                if (receivesTextDecorations(container.styles)) {
+                    container.textDecorations = [...parent.textDecorations, ...container.textDecorations];
+                }
                 const indexedItem = !container.styles.zIndex.auto && parent.styles.isFlexOrGrid();
                 if (indexedItem || createsRealStackingContext(childNode, container, root)) {
                     container.createsRealStackingContext = true;
@@ -243,6 +248,23 @@ const createsRealStackingContext = (node: Element, container: ElementContainer, 
     );
 };
 
+const isAtomicInline = (styles: CSSParsedDeclaration): boolean =>
+    contains(styles.display, DISPLAY.INLINE_FLEX | DISPLAY.INLINE_BLOCK | DISPLAY.INLINE_GRID | DISPLAY.INLINE_TABLE);
+
+/**
+ * `text-decoration` is not inherited, so the computed style of a descendant does
+ * not show the lines of its ancestors. They are still drawn across its text,
+ * except in atomic inlines, ruby annotations, floats and out-of-flow elements.
+ * Vertical text is left out because only horizontal lines can be drawn so far.
+ */
+const receivesTextDecorations = (styles: CSSParsedDeclaration): boolean =>
+    !isAtomicInline(styles) &&
+    !contains(styles.display, DISPLAY.RUBY_TEXT) &&
+    !styles.isFloating() &&
+    styles.position !== POSITION.ABSOLUTE &&
+    styles.position !== POSITION.FIXED &&
+    !isVerticalWritingMode(styles.writingMode);
+
 const createsStackingContext = (styles: CSSParsedDeclaration): boolean => {
     // Positioned and floating elements create stacking contexts
     if (styles.isPositioned() || styles.isFloating()) {
@@ -258,10 +280,5 @@ const createsStackingContext = (styles: CSSParsedDeclaration): boolean => {
     // Fix for Issue #137: Inline-level containers (inline-flex, inline-block, etc.)
     // should create stacking contexts to prevent their children from being added
     // to the parent's stacking context, which causes rendering order issues
-    return (
-        contains(styles.display, DISPLAY.INLINE_FLEX) ||
-        contains(styles.display, DISPLAY.INLINE_BLOCK) ||
-        contains(styles.display, DISPLAY.INLINE_GRID) ||
-        contains(styles.display, DISPLAY.INLINE_TABLE)
-    );
+    return isAtomicInline(styles);
 };

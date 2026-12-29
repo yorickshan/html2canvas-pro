@@ -7,6 +7,7 @@ import { DOMNormalizer, OriginalStyles } from './dom-normalizer';
 import { FilterReferences, resolveFilterReferences } from './filter-reference';
 import { BORDER_STYLE } from '../css/property-descriptors/border-style';
 import { DISPLAY } from '../css/property-descriptors/display';
+import { TEXT_DECORATION_LINE } from '../css/property-descriptors/text-decoration-line';
 import { isStringToken } from '../css/syntax/parser';
 import { contains } from '../core/bitwise';
 
@@ -34,6 +35,9 @@ export class ElementContainer {
     readonly textNodes: TextContainer[] = [];
     readonly elements: ElementContainer[] = [];
     bounds: Bounds;
+
+    /** Styles of the elements that decorate the text of this one, outermost first. */
+    textDecorations: readonly CSSParsedDeclaration[];
 
     /**
      * Bounds of the <legend> child of a <fieldset>, when present. Browsers break
@@ -69,6 +73,11 @@ export class ElementContainer {
         }
 
         this.styles = new CSSParsedDeclaration(context, context.config.window.getComputedStyle(element, null));
+        // An element without a box cannot decorate. `none` is parsed as BLINK, which draws nothing either.
+        const decorates =
+            !contains(this.styles.display, DISPLAY.CONTENTS) &&
+            this.styles.textDecorationLine.some((line) => line !== TEXT_DECORATION_LINE.BLINK);
+        this.textDecorations = decorates ? [this.styles] : [];
 
         if (element.tagName === 'HR' || element.tagName === 'IFRAME') useDefaultInsetBorderColor(this.styles);
 

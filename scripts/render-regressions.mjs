@@ -22,6 +22,9 @@ const image = (color) => {
 const vertical = '<div style="height:20px;background:red"></div><div style="height:20px;background:blue"></div>';
 const details = (attrs) =>
     `<details ${attrs}><summary style="list-style:none;height:20px;background:blue"></summary><div style="height:20px;background:red"></div></details>`;
+// A thick line on transparent text, so that the result does not depend on the font.
+const strike = (display) =>
+    `<div style="font:20px/40px monospace;color:transparent;text-decoration:line-through 20px red"><span style="display:${display}">MMMMMMMM</span></div>`;
 const box = (styles) => `<div style="box-sizing:border-box;height:40px;${styles}"></div>`;
 // Use an opaque bitmap for tile geometry. Some engines dither solid
 // gradients by one colour level when they are repeated on a single axis.
@@ -341,6 +344,8 @@ const samples = [
         '<div style="position:relative"><div style="position:absolute;width:100px;height:40px;background:red;z-index:5"></div><div style="position:absolute;width:100px;height:40px;background:blue"></div></div>',
         {}
     ],
+    ['decoration-inline', strike('inline'), { x: 20, y: 18, width: 20, height: 4 }],
+    ['decoration-inline-block', strike('inline-block'), { x: 20, y: 18, width: 20, height: 4 }],
     ['display-contents', '<div style="display:contents">' + split + '</div>', {}],
     ['overflow-xy', '<div style="width:50px;height:40px;overflow-x:hidden;overflow-y:auto">' + red + '</div>', {}],
     [

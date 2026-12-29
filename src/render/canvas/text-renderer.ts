@@ -567,7 +567,12 @@ export class TextRenderer {
         return baseline;
     }
 
-    renderTextNode(text: TextContainer, styles: CSSParsedDeclaration, containerBounds?: Bounds): void {
+    renderTextNode(
+        text: TextContainer,
+        styles: CSSParsedDeclaration,
+        containerBounds?: Bounds,
+        decorations: readonly CSSParsedDeclaration[] = [styles]
+    ): void {
         if (!text.textBounds.length) return;
         // Reset glyph width cache at the start of each text node render —
         // the font may change between nodes.
@@ -612,7 +617,7 @@ export class TextRenderer {
             paintOrder.forEach((layer) => {
                 if (layer === PAINT_ORDER_LAYER.FILL) {
                     this.renderTextFillWithShadows(tb, styles, baseline);
-                    if (styles.textDecorationLine.length) this.renderTextDecoration(tb.bounds, styles);
+                    for (const decoration of decorations) this.renderTextDecoration(tb.bounds, decoration);
                 } else if (layer === PAINT_ORDER_LAYER.STROKE) {
                     this.renderTextStrokeWithStyle(tb, styles, baseline);
                 }

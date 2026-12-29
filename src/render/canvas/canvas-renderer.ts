@@ -696,7 +696,7 @@ export class CanvasRenderer {
         if (container.textNodes.length) {
             const textBounds = contentBox(container);
             for (const child of container.textNodes) {
-                this.textRenderer.renderTextNode(child, styles, textBounds);
+                this.textRenderer.renderTextNode(child, styles, textBounds, container.textDecorations);
             }
         }
 
