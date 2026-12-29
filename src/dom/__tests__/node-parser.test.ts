@@ -547,6 +547,52 @@ describe('capture root isolation', () => {
     });
 });
 
+describe('ruby text decorations', () => {
+    it('distinguishes legacy block annotations from ordinary in-flow text', () => {
+        const ruby = document.createElement('ruby');
+        ruby.style.cssText = 'display:inline;text-decoration-line:underline';
+        ruby.innerHTML =
+            '<span style="display:block">base</span>' +
+            '<rt style="display:block">annotation</rt>' +
+            '<rt style="display:inline">ordinary</rt>';
+        document.body.appendChild(ruby);
+        try {
+            const tree = parseTree(context, ruby);
+            const [base, annotation, inline] = tree.elements;
+            expect(base!.styles.decorationParent).toBe(tree.styles);
+            expect(annotation!.styles.decorationParent).toBeUndefined();
+            expect(inline!.styles.decorationParent).toBe(tree.styles);
+
+            ruby.style.display = 'flex';
+            const flex = parseTree(context, ruby);
+            expect(flex.elements[1]!.styles.decorationParent).toBe(flex.styles);
+        } finally {
+            ruby.remove();
+        }
+    });
+
+    it.each(['ruby-text', 'ruby-text-container'])('stops ancestor lines at %s but keeps local lines', (display) => {
+        const ruby = document.createElement('ruby');
+        ruby.style.textDecorationLine = 'underline';
+        ruby.innerHTML =
+            '<span>base</span>' +
+            `<span style="display:${display}"><b>plain</b></span>` +
+            `<span style="display:${display};text-decoration-line:overline"><b>marked</b></span>`;
+        document.body.appendChild(ruby);
+        try {
+            const tree = parseTree(context, ruby);
+            const [base, plain, marked] = tree.elements;
+            expect(base!.styles.decorationParent).toBe(tree.styles);
+            expect(plain!.styles.decorationParent).toBeUndefined();
+            expect(plain!.elements[0]!.styles.decorationParent).toBeUndefined();
+            expect(marked!.styles.decorationParent).toBeUndefined();
+            expect(marked!.elements[0]!.styles.decorationParent).toBe(marked!.styles);
+        } finally {
+            ruby.remove();
+        }
+    });
+});
+
 describe('subtree visibility', () => {
     it('sorts items through nested display:contents while retaining the text language and inherited colour', () => {
         const root = document.createElement('div');

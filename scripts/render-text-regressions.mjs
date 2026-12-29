@@ -1404,6 +1404,26 @@ export async function checkTextBaseline(page, scale) {
     assert.ok(expectedParent.every(([y]) => y < 120 * scale));
     assert.deepEqual(bands(parent), expectedParent, `nested decoration boundaries at ${scale}x`);
 
+    // An ancestor decorates the ruby base, including nested text, but not its annotation.
+    const [rubyRef, ruby] = await captureTextSample(
+        page,
+        scale,
+        180,
+        100,
+        `<main style="width:180px;height:100px;background:white;color:transparent;font:32px/80px Arial">
+            <u style="text-decoration-line:underline;text-decoration-color:red;text-decoration-thickness:2px;
+                text-underline-offset:5px;text-decoration-skip-ink:none">
+                <ruby><span>MMMM</span><rt><span>MMMM</span></rt></ruby>
+            </u>
+        </main>`
+    );
+    const rubyBands = bands(rubyRef);
+    assert.ok(
+        rubyBands.some(([, color]) => color === 0xff0000ff),
+        'native ruby base underline'
+    );
+    assert.deepEqual(bands(ruby), rubyBands, `ruby annotation decoration boundary at ${scale}x`);
+
     const [strikeRef, strike] = await captureTextSample(
         page,
         scale,

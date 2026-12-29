@@ -40,7 +40,7 @@ import { ISOLATION } from '../css/property-descriptors/isolation';
 import { CLIP_PATH_TYPE } from '../css/property-descriptors/clip-path';
 import { bodyOverflowPropagates, rootPaintClip } from '../css/property-descriptors/overflow';
 import { CONTAIN } from '../css/property-descriptors/contain';
-import { DISPLAY } from '../css/property-descriptors/display';
+import { DISPLAY, type Display } from '../css/property-descriptors/display';
 import { MIX_BLEND_MODE } from '../css/property-descriptors/mix-blend-mode';
 import { POSITION } from '../css/property-descriptors/position';
 import { Bounds } from '../css/layout/bounds';
@@ -74,6 +74,15 @@ const paintsOwnContents = (element: Element, container: ElementContainer): boole
     isCanvasElement(element) ||
     isSVGElement(element) ||
     container instanceof ImageElementContainer;
+
+// Decorations propagate to the ruby base only. Chrome 120 and WebKit 17
+// expose a direct <rt> as a block. Flex/grid items can also be blockified.
+const isRubyAnnotation = (element: Element, display: Display, parent: CSSParsedDeclaration): boolean =>
+    (display & (DISPLAY.RUBY_TEXT | DISPLAY.RUBY_TEXT_CONTAINER)) !== 0 ||
+    (display === DISPLAY.BLOCK &&
+        element.tagName === 'RT' &&
+        element.parentElement?.tagName === 'RUBY' &&
+        !parent.isFlexOrGrid());
 
 // A client rect includes every ancestor's CSS zoom. The renderer applies
 // those transforms again, each around its own layout-space top-left corner.
@@ -209,6 +218,7 @@ const parseChildNode = (
             if (
                 hasTextDecoration(parent.styles) &&
                 !isAtomicInline(container.styles) &&
+                !isRubyAnnotation(childNode, container.styles.display, parent.styles) &&
                 container.styles.position !== POSITION.ABSOLUTE &&
                 container.styles.position !== POSITION.FIXED &&
                 (!container.styles.isFloating() || layoutParent.styles.isFlexOrGrid()) &&
