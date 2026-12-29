@@ -1133,6 +1133,17 @@ export class CanvasRenderer {
             if (this.options.signal?.aborted) {
                 throw new DOMException('The operation was aborted.', 'AbortError');
             }
+            const filteredCtx = filtered.getContext('2d');
+            if (!filteredCtx) {
+                return;
+            }
+            // Round the corners on the surface. A clip on the main canvas would
+            // also soften the straight edges of a box at a fractional position.
+            filteredCtx.setTransform(width / bounds.width, 0, 0, height / bounds.height, 0, 0);
+            filteredCtx.translate(-bounds.left, -bounds.top);
+            filteredCtx.globalCompositeOperation = 'destination-in';
+            createCanvasPath(filteredCtx, calculateBorderBoxPath(paint.curves));
+            filteredCtx.fill();
             this.ctx.save();
             try {
                 // An enclosing filter effect must not re-filter the compositing.

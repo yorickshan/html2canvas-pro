@@ -104,6 +104,12 @@ const samples = [
         '<div style="translate:20px calc(50% - 10px)">' + box('height:20px;background:red') + '</div>',
         {}
     ],
+    // The captured corner lies outside of the curve, where nothing is filtered.
+    [
+        'backdrop-radius',
+        '<div style="background:blue">' + box('border-radius:20px;backdrop-filter:invert(1)') + '</div>',
+        { width: 4, height: 4 }
+    ],
     ['radius-calc', box('border-radius:calc(10% - 20px);background:red'), {}],
     [
         'deleted-style-rule',
@@ -419,6 +425,18 @@ const shadedBorders = ['groove', 'ridge', 'inset', 'outset'].flatMap((style) =>
 // WebKit draws no outline when a negative offset reaches the centre of the box.
 const outlineLimit = [['outline-inside-limit', box('background:blue;outline:4px solid red;outline-offset:-40px'), {}]];
 
+// The straight bottom edge of a rounded box stays sharp at a fractional position.
+// WebKit has no canvas filters for invert(), and snapping of the edge is up to the browser.
+const backdropEdge = [
+    [
+        'backdrop-radius-edge',
+        '<div style="height:40px;background:blue">' +
+            box('position:relative;top:0.5px;height:30px;border-radius:10px;backdrop-filter:invert(1)') +
+            '</div>',
+        { x: 40, y: 20, width: 20, height: 16 }
+    ]
+];
+
 function compare(reference, captured, scale, tolerance = 0) {
     const a = PNG.sync.read(reference),
         b = PNG.sync.read(captured);
@@ -627,8 +645,9 @@ for (const engine of requested.length ? requested : Object.keys(drivers)) {
         const errors = [];
         const borders = engine === 'chromium' ? shadedBorders : [];
         const outlines = engine === 'webkit' ? [] : outlineLimit;
+        const backdrops = engine === 'chromium' ? backdropEdge : [];
         for (const [deviceScaleFactor, fixtures] of [
-            [1, [...samples, ...gradients, ...borders, ...outlines]],
+            [1, [...samples, ...gradients, ...borders, ...outlines, ...backdrops]],
             [2, highDensity]
         ]) {
             const page = await browser.newPage({ viewport: { width: 640, height: 360 }, deviceScaleFactor });
@@ -649,7 +668,7 @@ for (const engine of requested.length ? requested : Object.keys(drivers)) {
         }
         assert.deepEqual(errors, [], engine + ' rendering errors: ' + errors.join(', '));
         console.info(
-            `${engine} ${browser.version()} passed ${samples.length + borders.length + outlines.length + highDensity.length} exact pixel comparisons, ${gradients.length} gradients and lifecycle checks`
+            `${engine} ${browser.version()} passed ${samples.length + borders.length + outlines.length + backdrops.length + highDensity.length} exact pixel comparisons, ${gradients.length} gradients and lifecycle checks`
         );
     } finally {
         clearTimeout(deadline);

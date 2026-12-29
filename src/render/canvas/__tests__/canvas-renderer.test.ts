@@ -6,6 +6,7 @@ import { ImageElementContainer } from '../../../dom/replaced-elements/image-elem
 import { Context } from '../../../core/context';
 import { createMockContext } from '../../__mocks__/canvas';
 import { CanvasRenderer } from '../canvas-renderer';
+import * as filterSurface from '../filter-surface';
 import * as stacking from '../../stacking-context';
 import { ElementContainer } from '../../../dom/element-container';
 
@@ -47,6 +48,47 @@ describe('CanvasRenderer', () => {
         expect(ctx.imageSmoothingEnabled).toBe(true);
         expect(ctx.save).toHaveBeenCalledTimes(loaded ? 1 : 0);
         expect(ctx.restore).toHaveBeenCalledTimes(loaded ? 1 : 0);
+    });
+
+    it('rounds the filtered backdrop on its own surface and draws it unclipped', async () => {
+        const ctx = createMockContext();
+        const filteredCtx = createMockContext();
+        const filtered = document.createElement('canvas');
+        vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
+            return this === filtered ? filteredCtx : ctx;
+        });
+        vi.spyOn(filterSurface, 'renderFilterSurface').mockResolvedValue(filtered);
+        const bounds = new Bounds(10.5, 5.5, 80.25, 20.25);
+        const context = new Context(
+            { logging: false, imageTimeout: 0, useCORS: false, allowTaint: false },
+            bounds,
+            new Html2CanvasConfig({ window })
+        );
+        const element = document.createElement('div');
+        element.style.borderTopLeftRadius = '20px 10px';
+        document.body.appendChild(element);
+        const container = new ElementContainer(context, element);
+        element.remove();
+        container.bounds = bounds;
+        container.styles.backdropFilter = 'blur(4px)';
+        const renderer = new CanvasRenderer(context, {
+            backgroundColor: null,
+            width: 100,
+            height: 40,
+            x: 0,
+            y: 0,
+            scale: 2
+        });
+        await renderer.renderNodeBackgroundAndBorders(new stacking.ElementPaint(container, null));
+        // The path fills the whole surface, which is rounded up to 161 x 41 pixels.
+        expect(filteredCtx.setTransform).toHaveBeenCalledWith(161 / 80.25, 0, 0, 41 / 20.25, 0, 0);
+        expect(filteredCtx.translate).toHaveBeenCalledWith(-10.5, -5.5);
+        expect(filteredCtx.moveTo).toHaveBeenCalledWith(10.5, 15.5);
+        expect(filteredCtx.bezierCurveTo).toHaveBeenCalledOnce();
+        expect(filteredCtx.globalCompositeOperation).toBe('destination-in');
+        expect(filteredCtx.fill).toHaveBeenCalledOnce();
+        expect(ctx.clip).not.toHaveBeenCalled();
+        expect(ctx.drawImage).toHaveBeenLastCalledWith(filtered, 10.5, 5.5, 80.25, 20.25);
     });
 
     it.each([false, true])(
