@@ -380,6 +380,29 @@ async function checkEmphasis(page, scale) {
         );
         assert.ok(heights(shaped, words.length).every(Boolean), 'missing native emphasis in shaped words');
         assert.ok(PNG.sync.read(shaped).data.equals(PNG.sync.read(marked).data), `shaped emphasis at ${scale}x`);
+
+        // DejaVu can join ff, ffi or ffl. Other faces kern a pair of
+        // separate f's. Compare both with the same face's unjoined run.
+        const pairs = ['serif', 'sans-serif', 'monospace'].flatMap((face) => [
+            ...['ff', 'ffi', 'ffl'].map((text) => `<div style="width:48px;font-family:${face}">${text}</div>`),
+            `<div style="width:48px;font-family:${face};font-variant-ligatures:none">ff</div>`
+        ]);
+        const pairWidth = 48 * pairs.length;
+        const [joined, paintedPairs] = await captureTextSample(
+            page,
+            scale,
+            pairWidth,
+            96,
+            `<main lang="en" style="display:flex;width:${pairWidth}px;background:white;color:white;text-align:center;` +
+                'font:23px/96px Arial;text-emphasis:circle lime;text-emphasis-position:over">' +
+                pairs.join('') +
+                '</main>'
+        );
+        assert.ok(heights(joined, pairs.length).every(Boolean), 'missing native double-f emphasis');
+        assert.ok(
+            PNG.sync.read(joined).data.equals(PNG.sync.read(paintedPairs).data),
+            `double-f emphasis at ${scale}x`
+        );
     }
 }
 

@@ -1509,7 +1509,9 @@ Shadows participate in filter-surface rasterization when the layer is eligible.
 #### Text (`text-renderer.ts`)
 
 Where Blink supports LCD text, the renderer can use a temporary opaque
-canvas for a solid background. A filter, mask or text background clip
+canvas for a solid background. Gecko keeps its transparent backing
+store because an opaque canvas can produce subpixel colour fringes
+even when the page uses grayscale text. A filter, mask or text background clip
 in a shared layer can affect the coverage of scaled runs. The stacking
 pass tracks scale-only ancestors and those layer effects. A temporary
 `opacity(1)` filter requests grayscale coverage for eligible horizontal
@@ -1680,7 +1682,9 @@ Range. The renderer only retains the cluster strings, widths and
 centres. A row of Han characters with a matching full-em advance
 needs no additional range reads. Gecko [positions the mark by glyph advance](https://github.com/mozilla-firefox/firefox/blob/main/gfx/thebes/gfxFont.cpp#L2304-L2338),
 which can differ from the caret stops of a ligature. Equal subdivisions
-are used to recognise lam–alef and common fi/fl ligatures. This remains
+help identify lam–alef and common fi, fl, ff, ffi and ffl ligatures.
+For an ff pair the renderer measures the pair once without kerning to
+distinguish a joined glyph from two tightly spaced letters. This remains
 an estimate for custom shaping and discretionary ligatures.
 
 In Blink the shadow of a sideways glyph rotates with the glyph. The

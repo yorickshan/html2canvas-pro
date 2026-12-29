@@ -6,6 +6,7 @@ import { CSSParsedDeclaration } from '../../../css';
 import { resolveBorderImageOutset, resolveBorderImageWidths } from '../border-image-renderer';
 import { Bounds } from '../../../css/layout/bounds';
 import { FEATURES } from '../../../core/features';
+import { FONT_VARIANT_LIGATURES } from '../../../css/property-descriptors/font-variant-ligatures';
 
 const createMockCtx = () => {
     return {
@@ -212,6 +213,44 @@ describe('text-emphasis rendering', () => {
                     .mock.calls.filter(([s]) => s === 'H')
                     .map(([, x]) => x)
             ).toEqual(origins);
+        } finally {
+            model.mockRestore();
+        }
+    });
+
+    it.each([
+        ['ff', 16, FONT_VARIANT_LIGATURES.NORMAL, [6, 14]],
+        ['ff', 18, FONT_VARIANT_LIGATURES.NORMAL, [2, 10]],
+        ['ff', 16, FONT_VARIANT_LIGATURES.NONE, [2, 10]],
+        ['ffi', 16, FONT_VARIANT_LIGATURES.NO_COMMON_LIGATURES, [2, 10, 18]],
+        ['ffi', 16, FONT_VARIANT_LIGATURES.NORMAL, [10, 22, 22]],
+        ['ffl', 16, FONT_VARIANT_LIGATURES.NORMAL, [10, 22, 22]]
+    ] as const)('uses the unkerned ff advance in %s (%ipx, ligatures %i)', (value, pair, ligatures, origins) => {
+        const model = vi.spyOn(FEATURES, 'CSS_PAINT_MODEL', 'get').mockReturnValue('gecko');
+        try {
+            const ctx = createMockCtx();
+            ctx.fontKerning = 'normal';
+            vi.mocked(ctx.measureText).mockImplementation(
+                (text) =>
+                    ({
+                        width: text === 'H' ? 4 : text === 'ff' ? (ctx.fontKerning === 'none' ? pair : 16) : 9,
+                        fontBoundingBoxAscent: 12,
+                        fontBoundingBoxDescent: 4
+                    }) as TextMetrics
+            );
+            const text = createText(value);
+            text.textBounds[0]!.emphasis = Array.from(value, (letter, i) => ({
+                text: letter,
+                center: 4 + i * 8,
+                width: 8
+            }));
+            new TextRenderer(createDeps(ctx)).renderTextNode(
+                text,
+                createStyles({ textEmphasisStyle: 'H', fontKerning: 'normal', fontVariantLigatures: ligatures })
+            );
+            const marks = vi.mocked(ctx.fillText).mock.calls.filter(([t]) => t === 'H');
+            expect(marks.map(([, x]) => x)).toEqual(origins);
+            expect(ctx.fontKerning).toBe('normal');
         } finally {
             model.mockRestore();
         }

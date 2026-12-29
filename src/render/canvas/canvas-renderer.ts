@@ -1060,9 +1060,9 @@ export class CanvasRenderer {
         if (borders) this.borderRenderer.render(paint, borders, this.options.scale);
     }
 
-    // Opaque backing stores can match native LCD text. Scroll layers can
-    // switch the page to grayscale, and caller-owned canvases keep their
-    // original context and compositing behavior.
+    // On Blink an opaque backing store can match the page's LCD text.
+    // Gecko can expose LCD coverage on that canvas even when the page
+    // uses grayscale. Only probe the opaque path for the Blink paint model.
     private opaqueTextCanvas({ hasText, hasScroller }: PaintResources): HTMLCanvasElement | undefined {
         const { scale, backgroundColor } = this.options;
         const width = Math.floor(this.options.width * scale);
@@ -1108,7 +1108,7 @@ export class CanvasRenderer {
                 rasterLayer: blink && !this.options.canvas && !this.surfaceRoot ? false : undefined
             };
             const stack = parseStackingContexts(element, resources);
-            if (!element.documentLayer?.grouped) opaque = this.opaqueTextCanvas(resources);
+            if (blink && !element.documentLayer?.grouped) opaque = this.opaqueTextCanvas(resources);
             if (opaque) {
                 // Keep a single full-size backing store while filters are
                 // active. Copy only after the last group has released its

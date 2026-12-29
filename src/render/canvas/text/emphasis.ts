@@ -104,26 +104,41 @@ export const renderEmphasis = (
     const mark = typeof style === 'string' ? style : marks[style.shape].charAt(style.fill ? 0 : 1);
     const webkit = isWebKit();
     let missing: TextMetrics | undefined;
+    let unkernedPair: number | undefined;
 
     // Gecko splits the caret stops evenly but assigns a ligature's
-    // entire advance to the first glyph. An odd width can leave a
-    // difference of one layout unit (1/60 CSS pixel) between halves.
-    const isLigature = (a: Cluster, b: Cluster): boolean => {
-        if (a.text !== 'f' && a.text !== 'ل') return false;
-        if (Math.abs(Math.round(a.width * 60) - Math.round(b.width * 60)) > 1) return false;
-        if (a.text === 'ل') return /^[آأإا]$/.test(b.text);
+    // entire advance to the first glyph. The last caret interval gets
+    // the remainder in layout units (1/60 CSS pixel).
+    const ligatureLength = (a: Cluster, b: Cluster, c?: Cluster): number => {
+        if (a.text !== 'f' && a.text !== 'ل') return 1;
+        const first = Math.round(a.width * 60);
+        if (Math.abs(first - Math.round(b.width * 60)) > 1) return 1;
+        if (a.text === 'ل') return /^[آأإا]$/.test(b.text) ? 2 : 1;
         if (
-            (b.text !== 'i' && b.text !== 'l') ||
+            (b.text !== 'i' && b.text !== 'l' && b.text !== 'f') ||
             styles.fontVariantLigatures === FONT_VARIANT_LIGATURES.NONE ||
             styles.fontVariantLigatures === FONT_VARIANT_LIGATURES.NO_COMMON_LIGATURES
         )
-            return false;
+            return 1;
 
-        // Equal advances are normal in a fixed-width face.
+        // Equal advances are normal in a fixed-width face. Kerning can
+        // also shorten both f's equally without joining them. Measure
+        // that pair once without kerning, outside the normal width cache.
         ctx.font = font;
-        const difference = measure(a.text, font) - measure(b.text, font);
+        const double = b.text === 'f';
+        const advance = measure(a.text, font);
+        if (double && unkernedPair === undefined) {
+            const kerning = ctx.fontKerning;
+            if (kerning) ctx.fontKerning = 'none';
+            unkernedPair = ctx.measureText('ff').width;
+            if (kerning) ctx.fontKerning = kerning;
+        }
+        const difference = advance - (double ? unkernedPair! / 2 : measure(b.text, font));
         ctx.font = markFont;
-        return Math.abs(difference) > 1 / 60;
+        if (Math.abs(difference) <= 1 / 60) return 1;
+        if (double && c && (c.text === 'i' || c.text === 'l') && Math.abs(first - Math.round(c.width * 60)) <= 2)
+            return 3;
+        return 2;
     };
 
     // A midpoint can land on a half layout unit. Recover it before
@@ -157,11 +172,16 @@ export const renderEmphasis = (
                     const letter = emphasis[i]!;
                     if (!takesEmphasis(letter.text, letter.width)) continue;
                     const next = emphasis[i + 1];
-                    if (next && isLigature(letter, next)) {
-                        const dx = ((letter.center < next.center ? 1 : -1) * next.width) / 2;
-                        paintMeasured(origin + letter.center + dx, y);
-                        paintMeasured(origin + next.center + dx, y);
-                        i++;
+                    const count = next ? ligatureLength(letter, next, emphasis[i + 2]) : 1;
+                    if (count > 1) {
+                        const last = emphasis[i + count - 1]!;
+                        const direction = letter.center < last.center ? 1 : -1;
+                        const start = letter.center - (direction * letter.width) / 2;
+                        const end = last.center + (direction * last.width) / 2;
+                        paintMeasured(origin + (start + end) / 2, y);
+                        // The remaining glyphs have zero advance at the trailing edge.
+                        for (let j = 1; j < count; j++) paintMeasured(origin + end, y);
+                        i += count - 1;
                     } else {
                         paintMeasured(origin + letter.center, y);
                     }

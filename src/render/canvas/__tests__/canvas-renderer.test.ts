@@ -87,6 +87,8 @@ describe('CanvasRenderer', () => {
 
     it.each([
         'opaque',
+        'gecko',
+        'webkit',
         'caller',
         'transparent',
         'partial',
@@ -98,7 +100,9 @@ describe('CanvasRenderer', () => {
         'failure',
         'unavailable'
     ])('keeps subpixel text in a bounded, temporary opaque canvas (%s)', async (mode) => {
-        vi.spyOn(FEATURES, 'SUPPORT_LCD_TEXT', 'get').mockReturnValue(true);
+        const model = mode === 'gecko' || mode === 'webkit' ? mode : 'blink';
+        vi.spyOn(FEATURES, 'CSS_PAINT_MODEL', 'get').mockReturnValue(model);
+        const lcd = vi.spyOn(FEATURES, 'SUPPORT_LCD_TEXT', 'get').mockReturnValue(true);
         const context = new Context(
             { logging: false, imageTimeout: 0, useCORS: false, allowTaint: false },
             new Bounds(0, 0, 200, 100),
@@ -162,6 +166,7 @@ describe('CanvasRenderer', () => {
             }
         }
         expect(paint).toHaveBeenCalledOnce();
+        if (model !== 'blink') expect(lcd).not.toHaveBeenCalled();
         expect(canvases).toHaveLength(staged || ['failure', 'unavailable'].includes(mode) ? 1 : 0);
         for (const canvas of canvases) expect([canvas.width, canvas.height]).toEqual([0, 0]);
     });
