@@ -591,6 +591,30 @@ describe('ForeignObjectRenderer', () => {
         }
     );
 
+    it.each(['gecko', 'webkit'] as const)('embeds widget paths in the first %s snapshot', async (model) => {
+        vi.spyOn(features.FEATURES, 'CSS_PAINT_MODEL', 'get').mockReturnValue(model);
+        const { renderer, load, image } = setup();
+        const root = document.createElement('div');
+        root.innerHTML =
+            '<input type="checkbox" checked style="width:16px;height:16px;margin:3px">' +
+            '<input type="radio" checked style="width:32px;height:32px">' +
+            '<input type="checkbox" checked style="appearance:none">';
+        const before = root.outerHTML;
+        load.mockImplementationOnce((outer) => {
+            const [check, radio, custom] = root.children;
+            expect(check?.localName).toBe('svg');
+            expect((check as SVGElement).style.margin).toBe('3px');
+            expect(check?.querySelector('path')).not.toBeNull();
+            expect(radio?.querySelectorAll('rect').length).toBeGreaterThan(1);
+            expect(custom?.localName).toBe('input');
+            expect(new XMLSerializer().serializeToString(outer)).not.toContain('data:image');
+            return Promise.resolve(image);
+        });
+        await renderer.render(root);
+        expect(load).toHaveBeenCalledOnce();
+        expect(root.outerHTML).toBe(before);
+    });
+
     it.each(['gecko', 'webkit'] as const)('predecodes each unique leaf frame only on Gecko (%s)', async (model) => {
         vi.spyOn(features.FEATURES, 'CSS_PAINT_MODEL', 'get').mockReturnValue(model);
         const { renderer, load } = setup();
@@ -996,11 +1020,15 @@ describe('ForeignObjectRenderer', () => {
         field.style.cssText = 'appearance:auto;width:32px;height:16px;accent-color:#c61b46';
         const original = field.outerHTML;
         load.mockImplementation(async () => {
-            const copy = host.querySelector('input')!;
+            const copy = host.querySelector('svg')!;
             expect(copy).not.toBe(field);
             expect(copy.style.appearance).toBe('none');
-            expect(copy.style.backgroundImage).toContain('data:image/svg+xml');
-            if (mixed || checked) expect(decodeURIComponent(copy.style.backgroundImage)).toContain('198,27,70');
+            const inset = model === 'webkit' ? 1 : 8;
+            expect(copy.querySelector('g')?.getAttribute('transform')).toBe(`translate(${inset} 0)`);
+            expect(copy.style.width).toBe('32px');
+            expect(copy.style.height).toBe('16px');
+            expect(copy.querySelectorAll('rect').length).toBeGreaterThan(0);
+            if (mixed || checked) expect(copy.outerHTML).toContain('198,27,70');
             return image;
         });
         await renderer.render(host);

@@ -1746,8 +1746,11 @@ fraction calculation shared by Canvas and the SVG fallback. Neither
 path paints the numeric or hexadecimal value as text.
 The serialized SVG and Canvas paths share basic geometry and colours for
 checkboxes and radios. The Canvas path aligns WebKit control edges before
-centring the mark. On desktop WebKit, `webkit-toggle.ts` models the four
-native sizes separately from the CSS transform box. The selected face
+centring the mark. On desktop WebKit a single isolated search field
+distinguishes the fixed-height cell theme from the scalable vector
+theme. The probe runs lazily and falls back to cells if layout is blocked.
+For cells, `webkit-toggle.ts` models the four native sizes separately
+from the CSS transform box. The selected face
 uses a gradient, an approximate tint and a size-specific mark. Translucent
 accents use the control's colour scheme. Narrow rounded bands reproduce
 the rim without a blur or a temporary canvas for each field. Mini controls
@@ -1755,13 +1758,22 @@ omit the rim except for dark radios. These are measured approximations
 and can vary with OS themes. Unstyled mobile controls, disabled controls,
 and `appearance: none` do not use this desktop tint.
 
+Vector controls fit a square at the leading edge of the CSS box. Its
+vertical centre is calculated before snapping each edge to device pixels.
+An explicit accent is adjusted in linear light and a disabled face
+retains its tint. Canvas and SVG share the mark and range geometry.
+The range thumb is a capsule that follows the step-adjusted value in
+both writing directions. System colours and edge antialiasing can vary.
+
 Gecko snaps in viewport coordinates, including ancestor
 transforms, and truncates the square side after mapping the edges back.
 The full paint tree resolves this geometry once. A standalone text clip
 keeps it intact. The SVG fallback only has the control's local box.
-A temporary button carries a vector background when
-the engine omits the native control, loses a check mark or cannot serialize
-`indeterminate`. The background uses only numeric bounds and parsed colours.
+For controls that lose a mark or cannot serialize `indeterminate`,
+the temporary snapshot contains inline SVG paths and rectangles. Nested
+background images could finish decoding after the first capture on
+WebKit and Gecko. Colour swatches and Gecko sliders still use a temporary
+button with a CSS background.
 The base, rim and mark of a disabled control can have different alpha
 values. They composite over the actual page background. On Adwaita the
 slider track spans the border box and the thumb moves within the content
@@ -1772,7 +1784,7 @@ to match the theme's edge coverage without changing the page backing store.
 Fractional, rotated or over-budget boxes draw the mark and face directly
 in separate regions without adding a CSS stacking context.
 `control-frame.ts` owns these temporary surfaces. Above 2x, a light
-desktop WebKit search field samples its two-pixel-density theme at the
+desktop WebKit search field with the cell theme samples its two-pixel-density artwork at the
 output resolution. Both surfaces count against the capture budget.
 Rotated or fractional boxes retain a direct vector path.
 The Adwaita frame keeps its own one-pixel rim and rounded corners without

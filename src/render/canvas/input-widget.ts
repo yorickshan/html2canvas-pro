@@ -12,12 +12,14 @@ import {
     type InputElementContainer,
     CHECKBOX,
     RADIO,
+    RANGE,
     rangeFraction,
     controlBounds,
     controlColors,
     disabledToggleFrame
 } from '../../dom/replaced-elements/input-element-container';
 import { contentBox, type Box } from '../box-sizing';
+import { createSvgElement } from './filter-surface';
 import { appendControlRect } from './canvas-path';
 import { paintControlFrame, withControlSurface } from './control-frame';
 import type { SurfaceBudget } from './surface-budget';
@@ -33,13 +35,39 @@ const CHECK_MARKS = [
 ] as const;
 const MIXED_INSETS = [2.5, 2.75, 3.25, 3.5] as const;
 
+// The vector theme scales the same artwork to the control, including
+// sizes above 16px. Share its geometry with serialized SVG images.
+const VECTOR_CHECK = { points: [4.25, 8.5, 7, 11.9, 11.75, 4.75], width: 1.85 } as const;
+const VECTOR_DASH = { points: [6, 8, 10, 8], width: 2.5 } as const;
+
 export const paintWebKitMark = (
     ctx: CanvasRenderingContext2D,
-    { left, top, width: size }: Box,
+    { left, top, width: size, height }: Box,
     radio: boolean,
     { mixed, color }: NonNullable<InputElementContainer['mark']>
 ): void => {
     ctx.beginPath();
+    if (FEATURES.WEBKIT_VECTOR_CONTROLS) {
+        ctx.translate(left, top);
+        ctx.scale(size / 16, height / 16);
+        if (radio) {
+            ctx.arc(8, 8, 2.4, 0, Math.PI * 2);
+            ctx.fill();
+        } else {
+            const {
+                points: [x0, y0, x1, y1, x2, y2],
+                width
+            } = mixed ? VECTOR_DASH : VECTOR_CHECK;
+            ctx.strokeStyle = ctx.fillStyle;
+            ctx.lineJoin = ctx.lineCap = 'round';
+            ctx.moveTo(x0, y0);
+            ctx.lineTo(x1, y1);
+            if (x2 !== undefined && y2 !== undefined) ctx.lineTo(x2, y2);
+            ctx.lineWidth = width;
+            ctx.stroke();
+        }
+        return;
+    }
     if (radio) {
         const r = size <= 9 ? 1.7 : size <= 12 ? 2.25 : 3;
         ctx.arc(left + size / 2, top + size / 2, r, 0, Math.PI * 2);
@@ -79,19 +107,90 @@ export const paintWebKitMark = (
     ctx.stroke();
 };
 
-// Firefox omits the native slider in a serialized SVG. Keep the thumb
-// a radius away from either end, including on a resized or RTL track.
-const sliderBackground = (field: HTMLInputElement): string => {
+// Local coordinates run from the minimum to the maximum value. Both
+// paths rotate or mirror the whole track, including its rounded ends.
+const vectorSlider = (
+    length: number,
+    fraction: number,
+    fill: Color,
+    dark: boolean,
+    band: (start: number, width: number, radius: number, color: string) => void
+): void => {
+    const size = Math.min(length, 24);
+    const x = fraction * (length - size);
+    if (length > 2) {
+        band(1, length - 2, 4, dark ? '#ffffff19' : '#00000019');
+        band(1, x + size / 2 - 1, 4, asString(fill));
+    }
+    band(x, size, 8, 'white');
+};
+
+// The outer image can finish before a nested SVG background paints
+// on the first capture. Keep the widget shapes inside the same SVG.
+const widgetSvg = (field: HTMLInputElement): SVGElement => {
+    const svg = createSvgElement(field.ownerDocument, 'svg');
+    const css = svg.style;
+    css.cssText = field.style.cssText;
+    css.appearance = 'none';
+    css.background = 'none';
+    if (field.type !== RANGE) {
+        css.border = 'none';
+        css.padding = '0';
+    }
+    return svg;
+};
+
+const widgetRect = (
+    parent: SVGElement,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    rx: number,
+    color: Color | string
+) =>
+    parent.appendChild(
+        createSvgElement(parent.ownerDocument, 'rect', {
+            x,
+            y,
+            width,
+            height,
+            rx,
+            fill: typeof color === 'string' ? color : asString(color)
+        })
+    );
+
+// A serialized SVG can lose the native slider. Keep the thumb half
+// its width from either end, including on a resized or RTL track.
+const sliderBackground = (field: HTMLInputElement, context: Context): string | SVGElement => {
     const { accentColor, writingMode, direction } = field.style;
     const disabled = field.matches(':disabled');
+    const vertical = writingMode.startsWith('vertical');
+    const rtl = direction === 'rtl';
+    const fraction = rangeFraction(field);
+    if (FEATURES.WEBKIT_VECTOR_CONTROLS) {
+        const accent = accentColor && accentColor !== 'auto' ? parseColor(context, accentColor) : null;
+        const dark = darkControlScheme(field.style, context.config.window);
+        const { fill } = controlColors(accent, dark, disabled);
+        const length = parseFloat(vertical ? field.style.height : field.style.width);
+        if (!(length > 0 && Number.isFinite(length))) return 'none';
+        const cross = parseFloat(vertical ? field.style.width : field.style.height);
+        if (!Number.isFinite(cross)) return 'none';
+        const svg = widgetSvg(field);
+        const transform =
+            (vertical ? `translate(${cross / 2} 0) rotate(90)` : `translate(0 ${cross / 2})`) +
+            (rtl ? ` translate(${length}) scale(-1 1)` : '');
+        const track = svg.appendChild(createSvgElement(field.ownerDocument, 'g', { transform }));
+        vectorSlider(length, fraction, fill, dark, (x, width, r, color) => {
+            widgetRect(track, x, -r, width, 2 * r, r, color);
+        });
+        return svg;
+    }
     const fill = disabled
         ? '#c7c7ce'
         : !accentColor || accentColor === 'auto'
           ? asString(FEATURES.GECKO_DEFAULT_ACCENT)
           : accentColor;
-    const vertical = writingMode.startsWith('vertical');
-    const rtl = direction === 'rtl';
-    const fraction = rangeFraction(field);
     const f = rtl ? 1 - fraction : fraction;
     const center = `calc(${f * 100}% + ${10 - f * 20}px)`;
     const position = vertical ? `center ${center}` : `${center} center`;
@@ -109,7 +208,8 @@ const sliderBackground = (field: HTMLInputElement): string => {
 
 // SVG images can lose the native mark in WebKit or the entire control
 // in Gecko. Indeterminate has no serializable HTML attribute in any engine.
-const toggleBackground = (field: HTMLInputElement, context: Context): string | undefined => {
+let toggleGradientId = 0;
+const toggleImage = (field: HTMLInputElement, context: Context): SVGElement | undefined => {
     const style = field.style;
     if ((style.appearance || style.webkitAppearance) === 'none') return;
     const radio = field.type === RADIO;
@@ -118,9 +218,10 @@ const toggleBackground = (field: HTMLInputElement, context: Context): string | u
     const gecko = isGecko();
     const adwaita = FEATURES.ADWAITA_CONTROLS;
     const webkit = isWebKit() && !adwaita;
-    if (!gecko && !mixed && !(webkit && checked)) return;
+    const vector = webkit && FEATURES.WEBKIT_VECTOR_CONTROLS;
+    if (!gecko && !mixed && !(webkit && checked) && !vector) return;
     const disabled = field.matches(':disabled');
-    if (webkit && disabled && !mixed) return;
+    if (webkit && disabled && !mixed && !vector) return;
 
     const view = context.config.window;
     const desktop = webkit && !!view.matchMedia?.('(pointer:fine)').matches;
@@ -131,64 +232,89 @@ const toggleBackground = (field: HTMLInputElement, context: Context): string | u
         checked && style.accentColor && style.accentColor !== 'auto' ? parseColor(context, style.accentColor) : null;
     const colors = controlColors(accent, darkControlScheme(style, view), disabled);
     const { face, fill, border, ink } = colors;
-    // Embed only numeric coordinates and parsed colours in the data URL.
-    const box = (x: number, y: number, w: number, h: number, r: number, color: Color | 'url(#face)') =>
-        `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" fill="${typeof color === 'number' ? asString(color) : color}"/>`;
+    const doc = field.ownerDocument;
+    const svg = widgetSvg(field);
+    const group = svg.appendChild(createSvgElement(doc, 'g', { transform: `translate(${left} ${top})` }));
+    if (disabled && adwaita) group.setAttribute('opacity', '.5');
     const mid = size / 2;
     const dot = radio && !desktop && !adwaita;
-    const radius = radio ? mid : adwaita ? size * 0.3 : 3;
-    const frame = disabled && !adwaita ? disabledToggleFrame(colors, checked, radio) : undefined;
+    const radius = radio ? mid : adwaita ? size * 0.3 : vector ? (size * 5.5) / 16 : 3;
+    const frame = disabled && !adwaita && !vector ? disabledToggleFrame(colors, checked, radio) : undefined;
     const edge = checked ? fill : border;
-    let shape = '';
     if (frame?.base && size > 2 * frame.base.inset) {
         const { inset, color } = frame.base;
-        shape = box(inset, inset, size - 2 * inset, size - 2 * inset, radius - inset, color);
+        widgetRect(group, inset, inset, size - 2 * inset, size - 2 * inset, radius - inset, color);
     }
     if (frame && !frame.fill && size > 2) {
-        shape += `<rect x=".5" y=".5" width="${size - 1}" height="${size - 1}" rx="${radius - 0.5}" fill="none" stroke="${asString(edge)}"/>`;
+        const rim = widgetRect(group, 0.5, 0.5, size - 1, size - 1, radius - 0.5, 'none');
+        rim.setAttribute('stroke', asString(edge));
     } else {
-        if (frame?.end)
-            shape += `<linearGradient id="face" x2="0" y2="1"><stop stop-color="${asString(frame.fill)}"/><stop offset="1" stop-color="${asString(frame.end)}"/></linearGradient>`;
-        shape += box(0, 0, size, size, radius, frame?.end ? 'url(#face)' : edge);
-        if ((!checked || dot) && size > 2) shape += box(1, 1, size - 2, size - 2, radius - 1, checked ? ink : face);
+        let faceColor: Color | string = edge;
+        if (frame?.end) {
+            const id = 'html2canvas-face-' + ++toggleGradientId;
+            const ramp = group.appendChild(createSvgElement(doc, 'linearGradient', { id, x2: 0, y2: 1 }));
+            ramp.appendChild(createSvgElement(doc, 'stop', { 'stop-color': asString(frame.fill) }));
+            ramp.appendChild(createSvgElement(doc, 'stop', { offset: 1, 'stop-color': asString(frame.end) }));
+            faceColor = `url(#${id})`;
+        }
+        widgetRect(group, 0, 0, size, size, radius, faceColor);
+        const d = vector ? 1.5 : 1;
+        if ((!checked || dot) && size > 2 * d)
+            widgetRect(group, d, d, size - 2 * d, size - 2 * d, Math.max(0, radius - d), checked ? ink : face);
     }
     if (checked) {
         if (radio) {
-            const r = gecko ? Math.max(0, mid - 4) : size * 0.17;
-            shape += box(mid - r, mid - r, 2 * r, 2 * r, r, dot ? fill : ink);
-        } else if (mixed) {
+            const r = gecko ? Math.max(0, mid - 4) : size * (vector ? 0.15 : 0.17);
+            widgetRect(group, mid - r, mid - r, 2 * r, 2 * r, r, dot ? fill : ink);
+        } else if (mixed && !vector) {
             const w = size * (gecko ? 0.83 : adwaita ? 10 / 14 : 0.64);
             const h = size * (gecko ? 1 / 14 : adwaita ? 0.287 : 0.16);
-            shape += box(mid - w / 2, mid - h / 2, w, h, adwaita ? h / 2 : 0, ink);
+            widgetRect(group, mid - w / 2, mid - h / 2, w, h, adwaita ? h / 2 : 0, ink);
         } else {
-            shape += `<path d="M${size * 0.22} ${mid} L${size * 0.4} ${size * 0.7} L${size * 0.75} ${size * 0.28}" fill="none" stroke="${asString(ink)}" stroke-width="${size / 7}" stroke-linejoin="round" stroke-linecap="round"/>`;
+            const { points, width } = mixed ? VECTOR_DASH : VECTOR_CHECK;
+            const d = vector
+                ? `M${points.join(' ')}`
+                : `M${size * 0.22} ${mid} L${size * 0.4} ${size * 0.7} L${size * 0.75} ${size * 0.28}`;
+            const path = group.appendChild(
+                createSvgElement(doc, 'path', {
+                    d,
+                    fill: 'none',
+                    stroke: asString(ink),
+                    'stroke-width': vector ? width : size / 7,
+                    'stroke-linejoin': 'round',
+                    'stroke-linecap': 'round'
+                })
+            );
+            if (vector) path.setAttribute('transform', `scale(${size / 16})`);
         }
     }
-    const fade = disabled && adwaita ? ' opacity=".5"' : '';
-    const image = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}"${fade}>${shape}</svg>`;
-    return `url("data:image/svg+xml,${encodeURIComponent(image)}") ${left}px ${top}px/${size}px ${size}px no-repeat`;
+    return svg;
 };
 
-// Use the inlined computed box on an empty button for engines whose
-// foreignObject image does not reproduce this native control.
-export const snapshotWidget = (field: HTMLInputElement, context: Context): HTMLInputElement | undefined => {
+// Preserve the computed CSS box. Native colour wells and Gecko sliders
+// need only an empty button with a CSS background.
+export const snapshotWidget = (field: HTMLInputElement, context: Context): Element | undefined => {
     const color = field.type === 'color';
     const style = field.style;
+    if (field.type === CHECKBOX || field.type === RADIO) return toggleImage(field, context);
     let background: string | undefined;
-    if (field.type === CHECKBOX || field.type === RADIO) {
-        background = toggleBackground(field, context);
-        if (!background) return;
-    } else if ((!color && style.appearance === 'none') || paintModel() !== (color ? 'webkit' : 'gecko')) return;
+    if (color) {
+        if (!isWebKit()) return;
+    } else {
+        if (field.type !== RANGE || style.appearance === 'none' || (!isGecko() && !FEATURES.WEBKIT_VECTOR_CONTROLS))
+            return;
+        const slider = sliderBackground(field, context);
+        if (typeof slider !== 'string') return slider;
+        background = slider;
+    }
     const copy = field.cloneNode(false) as HTMLInputElement;
     copy.type = 'button';
     copy.defaultValue = copy.value = '';
     const css = copy.style;
     css.appearance = 'none';
-    if (background) {
-        css.border = 'none';
-        css.padding = '0';
+    if (background !== undefined) {
         css.background = background;
-    } else if (color) {
+    } else {
         css.backgroundColor = field.value;
         css.backgroundClip = 'content-box';
         css.padding = '4px';
@@ -197,8 +323,6 @@ export const snapshotWidget = (field: HTMLInputElement, context: Context): HTMLI
             css.borderRadius = '4px';
             css.paddingBottom = '5px';
         }
-    } else {
-        css.background = sliderBackground(field);
     }
     return copy;
 };
@@ -230,13 +354,7 @@ const paintToggle = (ctx: CanvasRenderingContext2D, field: InputElementContainer
     const radio = field.type === RADIO;
     const radius = radio ? 7 : 4.2;
     if (!mark)
-        return paintControlFrame(
-            ctx,
-            { left: 0, top: 0, width: 14, height: 14 },
-            { ...toggle, radius },
-            undefined,
-            1.4
-        );
+        return paintControlFrame(ctx, { left: 0, top: 0, width: 14, height: 14 }, { ...toggle, radius, inset: 1.4 });
     ctx.beginPath();
     appendControlRect(ctx, 0, 0, 14, 14, radius);
     // A solid face also covers the antialiased pixels under the mark.
@@ -306,6 +424,14 @@ const paintSlider = (
     const gecko = model === 'gecko';
     const webkit = model === 'webkit';
     const adwaita = FEATURES.ADWAITA_CONTROLS;
+    if (webkit && FEATURES.WEBKIT_VECTOR_CONTROLS) {
+        return vectorSlider(length, fraction, fill, dark, (x, width, r, color) => {
+            ctx.beginPath();
+            appendControlRect(ctx, x, -r, width, 2 * r, r);
+            ctx.fillStyle = color;
+            ctx.fill();
+        });
+    }
     const radius = Math.min(length / 2, gecko || adwaita ? 10 : webkit ? 8 : 7.5);
     const center = radius + (length - 2 * radius) * fraction;
     const track = (end: number, thickness: number, style: string | CanvasGradient, start = inset) => {

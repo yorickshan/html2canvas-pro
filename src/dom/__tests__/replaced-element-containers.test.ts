@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
-import { INPUT_COLOR, InputElementContainer } from '../replaced-elements/input-element-container';
+import { controlColors, INPUT_COLOR, InputElementContainer } from '../replaced-elements/input-element-container';
 import { displayedImage, releaseResponsiveImages, resolveAutoSizes, trackResponsiveImage } from '../responsive-images';
 import { DocumentCloner } from '../document-cloner';
 import { ImageElementContainer } from '../replaced-elements/image-element-container';
@@ -128,6 +128,48 @@ describe('InputElementContainer', () => {
                 model.mockRestore();
                 vi.unstubAllGlobals();
             };
+        });
+
+        it.each([
+            [null, false, true, 0x7fbcffff, 0xffffff80],
+            [null, true, true, 0x0e4c8eff, 0xffffff80],
+            [0xed1740ff, false, true, 0xf58a9fff, 0xffffff80],
+            [0xed1740ff, true, false, 0xff2967ff, 0xffffffff],
+            [0xddddddff, false, false, 0xbcbcbcff, 0xffffffff],
+            [0xddddddff, true, false, 0xddddddff, 0x000000ff],
+            [0xff000055, false, false, 0xf9a6a6ff, 0xffffffff],
+            [0xff000055, true, false, 0xff5858ff, 0xffffffff],
+            [0x000000ff, true, false, 0xbcbcbcff, 0xffffffff]
+        ] as const)('resolves vector accents %s (dark %s, disabled %s)', (accent, dark, disabled, fill, ink) => {
+            const vector = vi.spyOn(FEATURES, 'WEBKIT_VECTOR_CONTROLS', 'get').mockReturnValue(true);
+            try {
+                expect(controlColors(accent, dark, disabled)).toMatchObject({ fill, ink });
+            } finally {
+                vector.mockRestore();
+            }
+        });
+
+        it('centres vector toggles vertically before snapping the four edges', () => {
+            const vector = vi.spyOn(FEATURES, 'WEBKIT_VECTOR_CONTROLS', 'get').mockReturnValue(true);
+            try {
+                vi.stubGlobal('devicePixelRatio', 7);
+                const input = document.createElement('input');
+                input.type = 'checkbox';
+                input.checked = true;
+                vi.spyOn(input, 'getBoundingClientRect').mockReturnValue(new DOMRect(344.25, 24, 14.5, 30));
+                const field = new InputElementContainer(context, input);
+                expect(field.controlBounds).toMatchObject({
+                    left: 2410 / 7,
+                    top: 222 / 7,
+                    width: 101 / 7,
+                    height: 102 / 7
+                });
+                expect(field.bounds.height).toBe(30);
+                expect(field.controlFrame?.toggle).toBeUndefined();
+                expect(field.controlFrame?.fill).toBe(0x007affff);
+            } finally {
+                vector.mockRestore();
+            }
         });
 
         it.each([

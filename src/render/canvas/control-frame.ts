@@ -191,13 +191,12 @@ export const paintControlFrame = (
     ctx: CanvasRenderingContext2D,
     box: Box,
     frame: ControlFrame,
-    budget?: SurfaceBudget,
-    inset = 1
+    budget?: SurfaceBudget
 ): void => {
     const { left, top, width, height } = box;
     if (width <= 0 || height <= 0) return;
     if (frame.search) return paintSearch(ctx, box, frame, budget);
-    const { fill, border, base, end, radius = 5 } = frame;
+    const { fill, border, base, end, radius = 5, inset = 1 } = frame;
     if (frame.toggle && end !== undefined) return paintToggle(ctx, box, frame.toggle, radius, fill, end);
     if (base && width > 2 * base.inset && height > 2 * base.inset) {
         const d = base.inset;

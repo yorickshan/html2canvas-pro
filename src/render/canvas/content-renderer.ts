@@ -169,7 +169,8 @@ export function renderFormElements(
         ctx.save();
         try {
             ctx.fillStyle = asString(mark.color);
-            if (container.controlFrame?.toggle) return paintWebKitMark(ctx, bounds, container.type === RADIO, mark);
+            if (container.controlFrame?.toggle || FEATURES.WEBKIT_VECTOR_CONTROLS)
+                return paintWebKitMark(ctx, bounds, container.type === RADIO, mark);
             if (container.type === RADIO) {
                 const radius = gecko ? Math.max(0, size / 2 - 4) : size * (isWebKit() ? 0.17 : 0.3);
                 ctx.beginPath();

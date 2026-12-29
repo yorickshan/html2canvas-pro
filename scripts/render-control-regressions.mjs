@@ -223,9 +223,28 @@ async function checkToggleStates(page, scale, { adwaita, desktop }) {
         controls[1].indeterminate = true;
     });
     const images = await captureControls(page, scale, 100, 40);
+    if (scale === 1) {
+        // An outer SVG can finish before a nested control image paints
+        // on the first call. Compare the cold and warm captures exactly.
+        const second = await page.evaluate(async () => {
+            const result = await html2canvas(document.body.firstElementChild, {
+                foreignObjectRendering: true,
+                logging: false,
+                scale: 1
+            });
+            return result.toDataURL().split(',')[1];
+        });
+        const repeat = PNG.sync.read(Buffer.from(second, 'base64'));
+        assert.ok(images.foreignObject.data.equals(repeat.data), 'first and repeated SVG widgets differ');
+    }
     if (adwaita) await checkAdwaitaImage(page, scale, images.native, images.foreignObject);
     if (desktop) await checkDesktopToggles(page, scale, images.native, images.canvas);
 
+    // Desktop WebKit's vector theme retains a faded accent and uses a
+    // shorter dash. Identify it from the native image, independently of
+    // the renderer's layout probe, then compare both paths to that image.
+    const tint = (image, x) => image.data.readUInt32BE(pixelOffset(image.width, x, 5, scale));
+    const vector = desktop && tint(images.native, 48) === 0xf58a9fff;
     let nativeCenters;
     for (const [name, { data, width }] of Object.entries(images)) {
         const states = Array.from({ length: 4 }, (_, i) => {
@@ -243,7 +262,14 @@ async function checkToggleStates(page, scale, { adwaita, desktop }) {
         const [checked, mixed, disabled, radio] = states;
         const message = `${name} control states at ${scale}x: ${JSON.stringify(states)}`;
         assert.ok(checked.accent > 96 && mixed.accent > 96 && radio.accent > 48, message);
-        if (adwaita) {
+        if (vector) {
+            assert.equal(tint(images[name], 8), 0xed1740ff, message);
+            assert.equal(tint(images[name], 48), tint(images.native, 48), message);
+            assert.ok(disabled.accent > 96 && disabled.accent < checked.accent, message);
+            if (name === 'native') nativeCenters = states.map(({ center }) => center);
+            assert.equal(mixed.center, nativeCenters[1], message);
+            assert.ok(mixed.center > checked.center && mixed.center >= 6, message);
+        } else if (adwaita) {
             const centers = states.map(({ center }) => center);
             if (name === 'native') nativeCenters = centers;
             else if (name === 'foreignObject') assert.equal(mixed.center, nativeCenters[1], message);
@@ -262,7 +288,7 @@ async function checkToggleStates(page, scale, { adwaita, desktop }) {
                 message
             );
         } else assert.equal(disabled.accent, 0, message);
-        assert.ok(mixed.center > checked.center && mixed.center >= 8, message);
+        if (!vector) assert.ok(mixed.center > checked.center && mixed.center >= 8, message);
     }
 }
 

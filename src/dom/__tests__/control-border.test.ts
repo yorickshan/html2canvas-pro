@@ -39,6 +39,23 @@ function control(
 describe('control theme painting', () => {
     afterEach(() => vi.restoreAllMocks());
 
+    it.each([
+        ['search', '#fff', false, 0xffffffff, 0x0000000c],
+        ['input', '#fff', true, 0xffffff80, 0x0000000c],
+        ['search', '#1e1e1e', true, 0x1e1e1e80, 0xffffff0c],
+        ['textarea', '#1e1e1e', false, 0x1e1e1eff, 0xffffff0c]
+    ] as const)('preserves the CSS insets for a vector %s (%s, disabled %s)', (type, bg, disabled, fill, border) => {
+        vi.spyOn(FEATURES, 'CSS_PAINT_MODEL', 'get').mockReturnValue('webkit');
+        vi.spyOn(FEATURES, 'WEBKIT_VECTOR_CONTROLS', 'get').mockReturnValue(true);
+        const { parse, field } = control(type, '#808080', bg, disabled);
+        const { controlFrame, styles } = parse();
+        expect(controlFrame).toMatchObject({ fill, border });
+        expect(styles.borderTopWidth).toBe(2);
+        expect(styles.backgroundColor).toBe(0);
+        field.style.borderColor = '#808080';
+        expect(parse().controlFrame).toBeUndefined();
+    });
+
     it.each(['applied', 'blocked'])('resolves ambiguous cell colours in one batch when the sheet is %s', (mode) => {
         vi.spyOn(FEATURES, 'CSS_PAINT_MODEL', 'get').mockReturnValue('blink');
         vi.spyOn(FEATURES, 'GRAY_TABLE_BORDER', 'get').mockReturnValue(true);

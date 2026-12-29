@@ -637,6 +637,32 @@ export const FEATURES = /* @__PURE__ */ lazyFeatures({
             CSS.supports?.('color', '-webkit-control-background') === false
         );
     },
+    WEBKIT_VECTOR_CONTROLS(): boolean {
+        // The desktop cell theme caps a native search field at its
+        // intrinsic height. Vector controls accept the CSS height.
+        if (
+            FEATURES.CSS_PAINT_MODEL !== 'webkit' ||
+            FEATURES.ADWAITA_CONTROLS ||
+            typeof document === 'undefined' ||
+            !document.body ||
+            !document.defaultView?.matchMedia?.('(pointer:fine)').matches
+        )
+            return false;
+        const host = probeBox();
+        try {
+            host.style.cssText = 'all:initial;position:fixed;contain:strict;visibility:hidden';
+            const field = document.createElement('input');
+            field.type = 'search';
+            field.style.height = '32px';
+            host.attachShadow({ mode: 'closed' }).appendChild(field);
+            document.body.appendChild(host);
+            return field.offsetHeight === 32;
+        } catch {
+            return false;
+        } finally {
+            host.remove();
+        }
+    },
     WEBKIT_IMAGE_SIZING: testWebKitImageSizing,
     SAMPLES_ACROSS_TILES: testTileEdges,
     SRGB_GRADIENT_DEFAULT(): boolean {

@@ -17,7 +17,7 @@ import { rgb2rgbLinear } from '../../css/types/color-spaces/srgb';
 import { contentBox, snapBox } from '../../render/box-sizing';
 import { IDENTITY_MATRIX } from '../../render/matrix';
 import type { Matrix } from '../../css/property-descriptors/transform';
-import { cellExtent, WEBKIT_ACCENT, webKitCell, webKitToggleFrame } from './webkit-toggle';
+import { cellExtent, vectorControlColors, WEBKIT_ACCENT, webKitCell, webKitToggleFrame } from './webkit-toggle';
 
 const CHECKBOX_BORDER_RADIUS: LengthPercentageTuple = [
     {
@@ -69,6 +69,7 @@ export const controlBounds = (
     if (!desktopWebKit || size <= 0) {
         return new Bounds(left + (width - size) / 2, top + (height - size) / 2, size, size);
     }
+    if (FEATURES.WEBKIT_VECTOR_CONTROLS) return new Bounds(left, top + (height - size) / 2, size, size);
     // Approximate the four desktop WebKit theme sizes. The leading
     // inset and the vertical centring are in unzoomed control units.
     const side =
@@ -108,9 +109,14 @@ const DARK = 0x3b3b3bff;
 
 // Native themes flatten translucent accents before choosing a contrasting
 // glyph. CSSOM exposes the specified colour, not the two used colours.
-export const controlColors = (accent: number | null, dark: boolean, disabled: boolean) => {
+export const controlColors = (
+    accent: number | null,
+    dark: boolean,
+    disabled: boolean
+): { face: number; border: number; fill: number; ink: number; end?: number } => {
     const model = paintModel();
     const adwaita = FEATURES.ADWAITA_CONTROLS;
+    if (model === 'webkit' && FEATURES.WEBKIT_VECTOR_CONTROLS) return vectorControlColors(accent, dark, disabled);
     if (disabled && !adwaita) {
         if (model === 'gecko') {
             // The radio's inner ring uses the same translucent white as
@@ -274,7 +280,12 @@ export class InputElementContainer extends TextControlContainer {
             const disabled = input.matches(':disabled');
             const dark = darkControlScheme(computed, context.config.window);
             const { fill, ink } = controlColors(this.styles.accentColor, dark, disabled);
-            this.slider = { fraction: rangeFraction(input), fill, dark: adwaita ? dark : ink === DARK, disabled };
+            this.slider = {
+                fraction: rangeFraction(input),
+                fill,
+                dark: adwaita || FEATURES.WEBKIT_VECTOR_CONTROLS ? dark : ink === DARK,
+                disabled
+            };
             // The UA background color is a theme input, not a solid box.
             this.styles.backgroundColor = TRANSPARENT_COLOR;
             // The Adwaita track replaces the CSS frame. The thumb still
@@ -298,9 +309,16 @@ export class InputElementContainer extends TextControlContainer {
             this.styles.backgroundImage = [];
             const zoom = effectiveZoom(input, this.styles.zoom);
             const density = context.config.window.devicePixelRatio || 1;
-            this.bounds = controlBox(this.bounds, zoom, desktopWebKit || adwaita, density, context.blinkGrid);
-            const cell = desktopWebKit ? webKitCell(this.bounds) : this.bounds;
-            this.controlBounds = controlBounds(cell, desktopWebKit, zoom, radio);
+            const vector = desktopWebKit && FEATURES.WEBKIT_VECTOR_CONTROLS;
+            if (vector) {
+                // Centre in the CSS box before snapping. At fractional
+                // origins the four snapped edges can differ by one pixel.
+                this.controlBounds = controlBox(controlBounds(this.bounds, true, zoom, radio), zoom, true, density);
+            } else {
+                this.bounds = controlBox(this.bounds, zoom, desktopWebKit || adwaita, density, context.blinkGrid);
+                const cell = desktopWebKit ? webKitCell(this.bounds) : this.bounds;
+                this.controlBounds = controlBounds(cell, desktopWebKit, zoom, radio);
+            }
             // The theme changes the painted border, never the CSS reference
             // box. Keep only the geometry if a clip actually references it.
             const s = this.styles;
@@ -331,7 +349,7 @@ export class InputElementContainer extends TextControlContainer {
                 this.styles.borderBottomWidth =
                 this.styles.borderLeftWidth =
                     adwaita ? 0 : 1;
-            if (desktopWebKit && selected && !disabled) {
+            if (desktopWebKit && !vector && selected && !disabled) {
                 this.mark = { mixed, color: dark && !radio ? 0xffffffd9 : WHITE };
                 const frame = webKitToggleFrame(
                     s.accentColor ?? WEBKIT_ACCENT,
@@ -349,6 +367,13 @@ export class InputElementContainer extends TextControlContainer {
             const { face, border, fill, ink } = colors;
             const dot = radio && !desktopWebKit && !adwaita;
             if (selected) this.mark = { mixed, color: dot ? fill : ink };
+            if (vector) {
+                const radius = this.controlBounds.width * (radio ? 0.5 : 5.5 / 16);
+                applyControlTheme(this, {
+                    frame: { fill: selected ? fill : face, border: selected ? fill : border, radius, inset: 1.5 }
+                });
+                return;
+            }
             if (adwaita) {
                 this.toggle = { fill: selected ? fill : face, border, disabled };
                 this.styles.backgroundColor = TRANSPARENT_COLOR;

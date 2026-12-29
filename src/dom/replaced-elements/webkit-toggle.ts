@@ -1,16 +1,48 @@
 import { Bounds } from '../../css/layout/bounds';
 import type { Color } from '../../css/types/color';
-import { hsl2rgb, pack, rgbToHslTurns, unpackSrgb } from '../../css/types/color-utilities';
+import { hsl2rgb, pack, packSrgbLinear, rgbToHslTurns, unpackSrgb } from '../../css/types/color-utilities';
+import { rgb2rgbLinear } from '../../css/types/color-spaces/srgb';
 import type { ControlFrame } from '../control-border';
 
 export const WEBKIT_ACCENT = 0x007affff;
+
+const CHANNELS = [0, 1, 2] as const;
+
+// The vector theme resolves the accent against the control's own face.
+// It limits the contrast adjustment in linear light, before clipping
+// out-of-gamut channels. The system accent bypasses this adjustment.
+export const vectorControlColors = (accent: Color | null, dark: boolean, disabled: boolean) => {
+    const background = dark ? 30 : 255;
+    let fill = WEBKIT_ACCENT;
+    let black = false;
+    if (accent !== null) {
+        const rgb = unpackSrgb(accent);
+        const alpha = (accent & 255) / 255;
+        if (alpha < 1) for (const i of CHANNELS) rgb[i] = rgb[i] * alpha + (background / 255) * (1 - alpha);
+        const [r, g, b] = rgb2rgbLinear(rgb);
+        const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        black = dark && luminance > 0.5;
+        const adjust = dark ? luminance < 0.5 : luminance > 0.5;
+        const scale = adjust && luminance ? 0.5 / luminance : 1;
+        fill = adjust && !luminance ? 0xbcbcbcff : packSrgbLinear([r * scale, g * scale, b * scale, 1]);
+    }
+    if (disabled) {
+        const fade = (shift: number) => (((fill >>> shift) & 255) * 128 + background * 127) / 255;
+        fill = pack(fade(24), fade(16), fade(8), 1);
+    }
+    return {
+        face: dark ? 0x1e1e1eff : 0xffffffff,
+        border: dark ? (disabled ? 0x5c5c5cff : 0x9a9a9aff) : disabled ? 0xbfbfbfff : 0x808080ff,
+        fill,
+        ink: black ? (disabled ? 0x00000080 : 0x000000ff) : disabled ? 0xffffff80 : 0xffffffff
+    };
+};
 
 // WebKit snaps lengths relative to the fractional layout origin. Its
 // theme then takes the size of a single-precision rectangle. Those two
 // round trips affect different things: the chosen cell size and its
 // vertical alignment. Preserve the CSS box for transforms and clipping.
 const f = Math.fround;
-const CHANNELS = [0, 1, 2] as const;
 const cellLength = (origin: number, size: number): number => {
     const phase = origin % 1;
     return f(f(phase + size) - f(phase));

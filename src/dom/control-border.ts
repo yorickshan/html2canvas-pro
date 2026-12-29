@@ -28,6 +28,7 @@ export interface ControlFrame {
     border: Color;
     fill: Color;
     radius?: number;
+    inset?: number;
     search?: true;
     /** Bottom edge of a vertical gradient across a solid frame. */
     end?: Color;
@@ -106,6 +107,10 @@ const controlTheme = (field: HTMLElement, styles: CSSParsedDeclaration, button: 
             }
             if (edge !== 0x808080ff) return;
             if (isSelectElement(field) && isListBox(field)) return { border: 0x999999ff };
+            if (FEATURES.WEBKIT_VECTOR_CONTROLS && (isInputElement(field) || isTextareaElement(field))) {
+                const fill = disabled ? ((face & 0xffffff00) | 128) >>> 0 : face;
+                return { frame: { fill, border: dark ? 0xffffff0c : 0x0000000c, radius: 6 } };
+            }
             return dark
                 ? { border: 0x1e1e1eff, fill: disabled ? 0x232323ff : 0x292929ff }
                 : { border: disabled ? 0xecececff : 0xd5d5d5ff };

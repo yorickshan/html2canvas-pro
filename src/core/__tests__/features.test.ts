@@ -137,6 +137,7 @@ const FEATURE_KEYS = [
     'GECKO_FILTER_ROUNDING',
     'SRGB_GRADIENT_DEFAULT',
     'ADWAITA_CONTROLS',
+    'WEBKIT_VECTOR_CONTROLS',
     'WEBKIT_RASTER',
     'WEBKIT_SKIA',
     'WEBKIT_SINGLE_HIGHLIGHT',
@@ -522,6 +523,33 @@ describe('FEATURES detection paths', () => {
         if (skia && apple !== undefined)
             expect(supports).toHaveBeenCalledExactlyOnceWith('color', '-webkit-control-background');
         else expect(supports).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['vector', 32, true],
+        ['cell', 19, false],
+        ['touch', 32, false],
+        ['gtk', 32, false],
+        ['other', 32, false],
+        ['blocked', 0, false]
+    ] as const)('detects desktop WebKit vector controls (%s) once in an isolated host', (mode, height, expected) => {
+        restoreFeature('WEBKIT_VECTOR_CONTROLS');
+        restoreFeature('CSS_PAINT_MODEL');
+        restoreFeature('ADWAITA_CONTROLS');
+        vi.spyOn(FEATURES, 'CSS_PAINT_MODEL', 'get').mockReturnValue(mode === 'other' ? 'blink' : 'webkit');
+        vi.spyOn(FEATURES, 'ADWAITA_CONTROLS', 'get').mockReturnValue(mode === 'gtk');
+        vi.stubGlobal('matchMedia', () => ({ matches: mode !== 'touch' }));
+        const length = document.body.childElementCount;
+        const probe = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (
+            this: HTMLInputElement
+        ) {
+            if (mode === 'blocked') throw new Error('Blocked layout');
+            return this.isConnected && this.getRootNode() instanceof ShadowRoot && this.type === 'search' ? height : 0;
+        });
+        expect(FEATURES.WEBKIT_VECTOR_CONTROLS).toBe(expected);
+        expect(FEATURES.WEBKIT_VECTOR_CONTROLS).toBe(expected);
+        expect(probe).toHaveBeenCalledTimes(['other', 'gtk', 'touch'].includes(mode) ? 0 : 1);
+        expect(document.body.childElementCount).toBe(length);
     });
 
     it.each(['round', 'same', 'noise', 'alpha', 'blocked', 'missing', 'other'])(
