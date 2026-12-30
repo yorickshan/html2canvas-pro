@@ -676,6 +676,13 @@ export const FEATURES = /* @__PURE__ */ lazyFeatures({
     },
     REC2020_GAMMA_24: testRec2020Gamma,
     SUPPORT_LCD_TEXT: testLCDText,
+    // Blink's CoreGraphics font path gives antialiased CSS text and
+    // geometricPrecision the same hinting. Other platforms differ.
+    MAC_FONT_SMOOTHING(): boolean {
+        return (
+            typeof navigator !== 'undefined' && /^Mac/.test(navigator.platform) && FEATURES.CSS_PAINT_MODEL === 'blink'
+        );
+    },
     // CSSOM does not expose used colours for relief borders or automatic
     // decoration metrics. Only check style support when painting needs it.
     CSS_PAINT_MODEL(): 'gecko' | 'webkit' | 'blink' {

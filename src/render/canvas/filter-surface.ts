@@ -1,10 +1,17 @@
 import { releaseSurface } from './surface-budget';
 import { LRUMap } from '../../core/lru-map';
-import { throwIfAborted } from '../../core/abort-helper';
+import { abortError, throwIfAborted } from '../../core/abort-helper';
 import { FilterReference, FilterReferences, parseFilterReference } from '../../dom/filter-reference';
 
 // Only errors in the optional surface path are eligible for legacy fallback.
 export class FilterSurfaceError extends Error {}
+
+export const unavailableSurface = () => new FilterSurfaceError('Filter surface canvas is unavailable');
+
+const drawError = (error?: unknown, signal?: AbortSignal): FilterSurfaceError => {
+    throwIfAborted(signal);
+    return error instanceof FilterSurfaceError ? error : new FilterSurfaceError('Filter surface image cannot be drawn');
+};
 
 export { releaseSurface };
 
@@ -275,7 +282,7 @@ const drawDecodedSurface = (
                 reject(error);
             }
         };
-        const abort = () => finish(new DOMException('The operation was aborted.', 'AbortError'));
+        const abort = () => finish(abortError());
         const timer = setTimeout(() => finish(new FilterSurfaceError('Filter surface image decode timed out')), 10000);
         signal?.addEventListener('abort', abort, { once: true });
         if (signal?.aborted) return abort();
@@ -286,7 +293,7 @@ const drawDecodedSurface = (
                 if (!output) output = drawWithOpacity(source, opacity, signal, image);
                 else {
                     const context = output.getContext('2d');
-                    if (!context) return finish(new FilterSurfaceError('Filter surface canvas is unavailable'));
+                    if (!context) return finish(unavailableSurface());
                     context.clearRect(0, 0, output.width, output.height);
                     context.drawImage(image, 0, 0);
                 }
@@ -304,7 +311,7 @@ const drawDecodedSurface = (
                     drawTimer = setTimeout(() => draw(attempt + 1), BITMAP_RETRY_DELAYS[attempt]);
                 } else finish();
             } catch {
-                finish(new FilterSurfaceError('Filter surface image cannot be drawn'));
+                finish(drawError());
             }
         };
         const decoded = () => {
@@ -556,17 +563,14 @@ function drawWithOpacity(
     try {
         output = canvasLike(source);
         const context = output.getContext('2d');
-        if (!context) throw new FilterSurfaceError('Filter surface canvas is unavailable');
+        if (!context) throw unavailableSurface();
         context.globalAlpha = opacity;
         context.drawImage(image, 0, 0);
         throwIfAborted(signal);
         return output;
     } catch (error) {
         if (output) releaseSurface(output);
-        throwIfAborted(signal);
-        throw error instanceof FilterSurfaceError
-            ? error
-            : new FilterSurfaceError('Filter surface image cannot be drawn');
+        throw drawError(error, signal);
     }
 }
 
@@ -609,10 +613,7 @@ async function drawSvgSurface(
         image.src = `data:image/svg+xml,${encodeURIComponent(new XMLSerializer().serializeToString(svg))}`;
         return await drawDecodedSurface(image, source, opacity, signal, standard);
     } catch (error) {
-        throwIfAborted(signal);
-        throw error instanceof FilterSurfaceError
-            ? error
-            : new FilterSurfaceError('Filter surface image cannot be drawn');
+        throw drawError(error, signal);
     } finally {
         image.removeAttribute('src');
     }

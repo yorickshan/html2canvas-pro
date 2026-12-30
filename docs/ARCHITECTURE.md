@@ -43,8 +43,16 @@ path applies group opacity once, including on a caller-provided canvas.
 ### Phase 1: DOM Cloning (`src/dom/`)
 
 `DocumentCloner` copies the source tree and the current CSS rules, including
-changes made through the CSSOM. `iframe-mount.ts` adopts the result into a
-hidden document so the browser can resolve styles and measure layout.
+changes made through the CSSOM. Disabled inline, linked and adopted style
+sheets stay inactive. `iframe-mount.ts` adopts the result into a hidden
+document so the browser can resolve styles and measure layout.
+
+For a same-size viewport the mount reads the source root font size before
+inserting the iframe. If the clone resolves a different size, it restores
+the original `rem` basis before waiting for fonts and running `onclone`.
+Changing `windowWidth` or `windowHeight` lets the clone resolve its own
+responsive rules. The hook can still change the cloned root explicitly.
+
 The mount cancels the CSS zoom of its composed parent, including an
 assigned slot. The cloned page applies its own zoom once. For a capture
 inside a zoomed frame, WebKit needs document-local zoom for client
@@ -596,6 +604,11 @@ Multilingual phrases need a single rectangle. WebKit snaps partial ranges to who
 stroked, centered or end-aligned phrase can also use the checked advance.
 Letter spacing, vertical writing, truncation and direction overrides have
 separate positioning requirements.
+
+In Blink on macOS, the font hinting for `-webkit-font-smoothing: antialiased`
+matches Canvas `textRendering = "geometricPrecision"`. The measurement and
+painting contexts use that mode for the affected text and reset it for
+normal siblings. Other platforms retain their native Canvas settings.
 
 Only collapsed ASCII spaces can disappear at line edges. Non-breaking
 and typographic spaces retain their advances. If the width accounts for

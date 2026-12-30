@@ -363,10 +363,20 @@ const readBorderImageOutset = reader(borderImageOutset);
 const readWebkitBoxReflect = reader(webkitBoxReflect);
 
 type ComputedStyle = CSSStyleDeclaration & {
+    webkitFontSmoothing?: string;
     webkitTextSecurity?: string;
     webkitBoxReflect?: string;
     'will-change'?: string;
 };
+
+// A detached canvas does not inherit -webkit-font-smoothing from the
+// source. Explicitly reset the next run when it uses normal smoothing.
+export const canvasTextRendering = (source: ComputedStyle | null): CanvasTextRendering | undefined =>
+    FEATURES.MAC_FONT_SMOOTHING && source
+        ? source.webkitFontSmoothing === 'antialiased'
+            ? 'geometricPrecision'
+            : 'auto'
+        : undefined;
 
 // Native list rows paint only a fill and a label. Do not register images
 // or parse the full box, transform and compositing styles for each option.
@@ -376,6 +386,7 @@ export const parseSelectRow = (context: Context, source: ComputedStyle) => ({
     direction: readDirection(context, source.direction),
     fontFamily: readFontFamily(context, source.fontFamily),
     fontKerning: source.fontKerning || 'auto',
+    canvasTextRendering: canvasTextRendering(source),
     fontSize: readFontSize(context, source.fontSize),
     fontStyle: readFontStyle(context, source.fontStyle),
     fontVariant: readFontVariant(context, source.fontVariant),

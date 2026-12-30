@@ -3447,6 +3447,92 @@ async function checkScrollRestore(page) {
     assert.deepEqual(nested.cloned, nested.original, 'scroll inside a scaled frame');
 }
 
+// These switches live on the sheets themselves, not in the markup.
+async function checkDisabledSheets(page) {
+    await page.setContent(`<!doctype html>
+        <style>main{width:35rem;height:1em;color:blue}</style>
+        <style id="theme">html{font-size:17px}main{height:3em}</style>
+        <link rel="stylesheet" href="data:text/css,main%7Bwidth%3A12rem%7D">
+        <main></main>`);
+    await page.addScriptTag({ path: process.env.BUNDLE || 'dist/html2canvas-pro.min.js' });
+    const sizes = await page.evaluate(async () => {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync('main{color:red}');
+        document.adoptedStyleSheets = [sheet];
+        const main = document.querySelector('main');
+        const styles = (el) => {
+            const style = el.ownerDocument.defaultView.getComputedStyle(el);
+            return [style.width, style.height, style.color];
+        };
+        const active = styles(main);
+        document.querySelector('#theme').sheet.disabled = true;
+        document.querySelector('link').sheet.disabled = true;
+        sheet.disabled = true;
+        const source = styles(main);
+        let clone;
+        await html2canvas(main, {
+            logging: false,
+            onclone(doc, target) {
+                clone = styles(target);
+            }
+        });
+        return { active, source, clone, after: styles(main) };
+    });
+    assert.deepEqual(sizes.active, ['204px', '51px', 'rgb(255, 0, 0)']);
+    assert.deepEqual(sizes.source, ['560px', '16px', 'rgb(0, 0, 255)']);
+    assert.deepEqual(sizes.clone, sizes.source);
+    assert.deepEqual(sizes.after, sizes.source);
+}
+
+// A source-only selector can stop matching in the iframe (scripts are
+// deliberately omitted). One extra pixel on the root turns 35rem into
+// 595px instead of 560px and lets both words fit in the last grid cell.
+async function checkRootFont(page) {
+    await page.setContent(`<!doctype html><style>
+        html { font-size: 17px }
+        html:has(script#theme) { font-size: 16px }
+        @media (max-width: 400px), (max-height: 280px) { html { font-size: 12px } }
+        main { display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; width: 35rem;
+               padding: 0 30px; box-sizing: border-box; line-height: 1.5 }
+        section { grid-column: 3; padding: 0 17px }
+        i { display: inline-block; width: 65px; height: 10px }
+    </style><script type="application/json" id="theme">{}</script>
+    <main><section><i></i><wbr><i></i></section></main>`);
+    await page.addScriptTag({ path: process.env.BUNDLE || 'dist/html2canvas-pro.min.js' });
+    const sizes = await page.evaluate(async () => {
+        const main = document.querySelector('main');
+        const result = [[main.offsetWidth, main.offsetHeight]];
+        for (const options of [
+            {},
+            { windowWidth: 360 },
+            { windowHeight: 240 },
+            {
+                onclone(doc, target) {
+                    result.push([target.offsetWidth, target.offsetHeight]);
+                    doc.documentElement.style.fontSize = '20px';
+                }
+            }
+        ]) {
+            const canvas = await html2canvas(main, { scale: 2, logging: false, ...options });
+            result.push([canvas.width, canvas.height]);
+        }
+        const sheet = document.head.appendChild(document.createElement('style'));
+        sheet.textContent = 'html{font-size:17px!important}html:has(script#theme){font-size:16px!important}';
+        const canvas = await html2canvas(main, { scale: 2, logging: false });
+        result.push([canvas.width, canvas.height]);
+        return result;
+    });
+    assert.deepEqual(sizes, [
+        [560, 48],
+        [1120, 96],
+        [840, 72],
+        [840, 72],
+        [560, 48],
+        [1400, 60],
+        [1120, 96]
+    ]);
+}
+
 // A mount inherits its container's CSS zoom. The cloned document also
 // contains the original styles. Check layout before either painter runs.
 async function checkMountZoom(page) {
@@ -4921,6 +5007,10 @@ async function checkEngine(engine, displayScale = false) {
                 await checkEmbeddedImages(page, compare, bandsSrc);
                 phase = 'restored scroll positions';
                 await checkScrollRestore(page);
+                phase = 'disabled stylesheets';
+                await checkDisabledSheets(page);
+                phase = 'root font and rem layout';
+                await checkRootFont(page);
                 phase = 'mounted iframe zoom';
                 await checkMountZoom(page);
                 phase = 'document fill';

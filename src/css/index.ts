@@ -14,7 +14,7 @@ import { counterIncrement } from './property-descriptors/counter-increment';
 import { counterReset } from './property-descriptors/counter-reset';
 import { contains } from '../core/bitwise';
 import { Context } from '../core/context';
-import { parse, parseStandardProperties } from './parse';
+import { canvasTextRendering, parse, parseStandardProperties } from './parse';
 import { BorderStyles } from './grouped/border-styles';
 import { BackgroundStyles } from './grouped/background-styles';
 import { FontStyles } from './grouped/font-styles';
@@ -157,6 +157,7 @@ export class CSSParsedDeclaration {
     float!: ReturnType<typeof float.parse>;
     fontFamily!: ReturnType<typeof fontFamily.parse>;
     fontKerning: string;
+    declare canvasTextRendering?: CanvasTextRendering;
     /** Effective HTML language for shaping and generic font selection. */
     declare language?: string;
     declare bidiOverride?: boolean;
@@ -302,6 +303,7 @@ export class CSSParsedDeclaration {
                 this.contain = CONTAIN.PAINT_ISOLATION;
         }
         this.fontKerning = source?.fontKerning || 'auto';
+        this.canvasTextRendering = canvasTextRendering(source);
         this.wordSpacing = source?.wordSpacing || 'normal';
         if (source?.unicodeBidi?.endsWith('override')) this.bidiOverride = true;
         // Keep the cached percentage or calc() relative until we know the

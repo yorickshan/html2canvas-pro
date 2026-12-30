@@ -279,7 +279,7 @@ describe('TextRenderer', () => {
             const languages = mode === 'external' ? undefined : new CanvasLanguage(clone);
             const apply = () => {
                 try {
-                    setCanvasFont(ctx, '16px serif', 'normal', language, languages);
+                    setCanvasFont(ctx, '16px serif', { fontKerning: 'normal', language }, languages);
                 } finally {
                     languages?.release();
                 }

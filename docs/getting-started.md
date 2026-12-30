@@ -227,16 +227,16 @@ the scripts do not request them automatically.
   margin-top: 20px;
 }
 
-#result h4 {
+#result :deep(h4) {
   color: #667eea;
   margin-bottom: 15px;
 }
 
-#result canvas {
+#result :deep(canvas) {
+  display: block;
   max-width: 100%;
-  border-radius: 8px;
+  border-radius: 12px;
   box-shadow: 0 4px 15px rgba(0,0,0,0.1);
-  margin-top: 15px;
 }
 
 .code-example {
@@ -297,12 +297,23 @@ function initDemo() {
       resultDiv.innerHTML = ''
 
       const element = document.getElementById('capture')
+      await document.fonts.ready
+      const rootFontSize = getComputedStyle(document.documentElement).fontSize
       const canvas = await html2canvas(element, {
         backgroundColor: null,
-        scale: 2
+        scale: 2,
+        // Keep the demo's rem layout stable with the 2.8.0 CDN build.
+        onclone(doc) {
+          const root = doc.documentElement
+          if (doc.defaultView.getComputedStyle(root).fontSize !== rootFontSize) {
+            root.style.setProperty('font-size', rootFontSize, 'important')
+          }
+        }
       })
 
       currentCanvas = canvas
+      // Let max-width shrink the preview proportionally after a resize.
+      canvas.style.height = 'auto'
       resultDiv.innerHTML = '<h4>✅ Screenshot Result:</h4>'
       resultDiv.appendChild(canvas)
       

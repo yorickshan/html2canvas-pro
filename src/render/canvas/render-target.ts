@@ -1,7 +1,7 @@
 import { WEBKIT_CPU_PIXELS } from '../../core/constants';
 import { FEATURES } from '../../core/features';
 import type { RenderOptions } from './canvas-renderer';
-import { FilterSurfaceError, releaseSurface } from './filter-surface';
+import { releaseSurface, unavailableSurface } from './filter-surface';
 
 export const sizeCanvas = (
     canvas: HTMLCanvasElement,
@@ -41,7 +41,7 @@ export const createRenderTarget = (
         return { canvas, ctx };
     } catch (error) {
         if (!options.canvas) releaseSurface(canvas);
-        if (kind === 'surface') throw new FilterSurfaceError('Filter surface canvas is unavailable');
+        if (kind === 'surface') throw unavailableSurface();
         throw error;
     }
 };

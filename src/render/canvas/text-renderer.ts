@@ -803,7 +803,7 @@ export class TextRenderer {
     // Markers and the first line of an item share the same font metrics.
     applyFont(styles: CanvasFontStyle): CanvasFontMetrics {
         const [fontString] = this.createFontStyle(styles);
-        setCanvasFont(this.ctx, fontString ?? '', styles.fontKerning, styles.language, this.options.languages);
+        setCanvasFont(this.ctx, fontString ?? '', styles, this.options.languages);
         this.ctx.direction = styles.direction === DIRECTION.RTL ? 'rtl' : 'ltr';
         this.ctx.textAlign = 'left';
         this.ctx.textBaseline = 'alphabetic';

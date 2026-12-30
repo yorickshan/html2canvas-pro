@@ -98,10 +98,10 @@ export class FontStyles {
     }
 }
 
-export type CanvasFontStyle = Pick<
-    CSSParsedDeclaration,
-    'fontFamily' | 'fontKerning' | 'fontWeight' | 'fontSize' | 'fontStyle' | 'fontVariant' | 'direction' | 'language'
->;
+type FontSettings = Pick<CSSParsedDeclaration, 'fontKerning' | 'language' | 'canvasTextRendering'>;
+
+export type CanvasFontStyle = FontSettings &
+    Pick<CSSParsedDeclaration, 'fontFamily' | 'fontWeight' | 'fontSize' | 'fontStyle' | 'fontVariant' | 'direction'>;
 
 // The DOM baseline probe and the canvas must resolve the same typeface.
 export const fontComponents = (styles: CanvasFontStyle): [string, string, string] => {
@@ -163,8 +163,7 @@ export class CanvasLanguage {
 export const setCanvasFont = (
     ctx: CanvasRenderingContext2D,
     font: string,
-    kerning: string,
-    language = 'inherit',
+    { fontKerning: kerning, language = 'inherit', canvasTextRendering }: FontSettings,
     languages?: CanvasLanguage
 ): void => {
     // Set the language before resolving the font, including an explicit reset.
@@ -172,6 +171,8 @@ export const setCanvasFont = (
         if (ctx.lang !== language) ctx.lang = language;
     } else if (languages && (isBlink() || isWebKit()))
         languages.select((ctx as CanvasRenderingContext2D).canvas, language);
+    if (canvasTextRendering && ctx.textRendering && ctx.textRendering !== canvasTextRendering)
+        ctx.textRendering = canvasTextRendering;
     ctx.font = font;
     if (typeof ctx.fontKerning !== 'string') return;
     const mode = kerning === 'none' || kerning === 'normal' ? kerning : isBlink() ? 'normal' : 'auto';

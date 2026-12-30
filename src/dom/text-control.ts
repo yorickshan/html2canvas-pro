@@ -1,7 +1,7 @@
 import { Context } from '../core/context';
 import { isBlink } from '../core/paint-model';
 import type { CSSParsedDeclaration } from '../css';
-import { parse } from '../css/parse';
+import { canvasTextRendering, parse } from '../css/parse';
 import { color } from '../css/property-descriptors/color';
 import { fontFamily } from '../css/property-descriptors/font-family';
 import { fontSize } from '../css/property-descriptors/font-size';
@@ -47,6 +47,7 @@ const applyPlaceholder = (context: Context, field: Element, styles: CSSParsedDec
         styles.webkitTextFillColor = ((fill & 0xffffff00) | Math.round((fill & 255) * opacity)) >>> 0;
         styles.fontFamily = parse(context, fontFamily, hint.fontFamily);
         styles.fontKerning = hint.fontKerning || styles.fontKerning;
+        styles.canvasTextRendering = canvasTextRendering(hint);
         styles.wordSpacing = hint.wordSpacing || styles.wordSpacing;
         styles.fontSize = parse(context, fontSize, hint.fontSize);
         styles.fontStyle = parse(context, fontStyle, hint.fontStyle);

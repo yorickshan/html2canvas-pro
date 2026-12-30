@@ -2,6 +2,8 @@
  * AbortSignal helper utilities.
  */
 
+export const abortError = (): DOMException => new DOMException('The operation was aborted.', 'AbortError');
+
 /**
  * Throw a DOMException if the given AbortSignal is already aborted.
  * Used at checkpoints throughout the rendering pipeline to support
@@ -12,7 +14,7 @@
  */
 export const throwIfAborted = (signal?: AbortSignal): void => {
     if (signal?.aborted) {
-        throw new DOMException('The operation was aborted.', 'AbortError');
+        throw abortError();
     }
 };
 
@@ -71,7 +73,7 @@ export const waitForResult = <T>(work: T | Promise<T>, signal?: AbortSignal): Pr
         };
         const onAbort = () => {
             if (waiters.delete(resume)) signal.removeEventListener('abort', onAbort);
-            reject(new DOMException('The operation was aborted.', 'AbortError'));
+            reject(abortError());
         };
         if (signal.aborted) onAbort();
         else {

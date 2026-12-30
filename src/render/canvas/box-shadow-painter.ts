@@ -1,6 +1,7 @@
 import { Bounds } from '../../css/layout/bounds';
 import { BoxShadow } from '../../css/property-descriptors/box-shadow';
 import { asString, isTransparent } from '../../css/types/color-utilities';
+import { throwIfAborted } from '../../core/abort-helper';
 import { SHADOW_MASK_OFFSET } from '../../core/constants';
 import { FEATURES } from '../../core/features';
 import { ElementPaint } from '../stacking-context';
@@ -131,7 +132,7 @@ export const paintBoxShadow = async (
     budget: SurfaceBudget,
     composited = false
 ): Promise<void> => {
-    if (options.signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
+    throwIfAborted(options.signal);
     if (isTransparent(shadow.color)) return;
     const spread = shadow.spread.number;
     if (

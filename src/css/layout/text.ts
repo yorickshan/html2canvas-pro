@@ -125,26 +125,32 @@ const createProbe = (doc: Document) => {
 };
 
 const textProbe = (context: Context, measurement: TextMeasurement, styles: CSSParsedDeclaration) => {
-    const { language, fontKerning } = styles;
+    const { language, fontKerning, canvasTextRendering } = styles;
     const { languages } = measurement;
     const font = fontComponents(styles)[0];
     const doc = measurement.fontDocument ?? context.resourceDocument;
     if (!languages || language === undefined) {
         if (measurement.textContext === undefined) measurement.textContext = createProbe(doc);
         const ctx = measurement.textContext;
-        if (ctx) setCanvasFont(ctx, font, fontKerning, language);
+        if (ctx) setCanvasFont(ctx, font, styles);
         return ctx;
     }
     // Reconnecting for every word forces style resolution. Retain the last
     // four resolved faces on earlier Blink and WebKit and recycle their zero-area canvases.
     const probes = (measurement.probes ??= []);
     for (const p of probes) {
-        if (p.font === font && p.language === language && p.kerning === fontKerning) return p.ctx;
+        if (
+            p.font === font &&
+            p.language === language &&
+            p.kerning === fontKerning &&
+            (!canvasTextRendering || p.ctx.textRendering === canvasTextRendering)
+        )
+            return p.ctx;
     }
     const ctx = probes.length === 4 ? probes.shift()!.ctx : createProbe(doc);
     if (!ctx) return null;
     try {
-        setCanvasFont(ctx, font, fontKerning, language, languages);
+        setCanvasFont(ctx, font, styles, languages);
         probes.push({ ctx, font, language, kerning: fontKerning });
         return ctx;
     } finally {

@@ -15,7 +15,7 @@ import { isBlink, isWebKit } from '../core/paint-model';
 import { CLONE_READY_TIMEOUT_MS, IFRAME_LOAD_WATCHDOG_MS, IFRAME_READY_POLL_MS } from '../core/constants';
 import { cloneResourcesReady, updatedImagesReady } from './clone-resources';
 import type { ExpiredImages } from './responsive-images';
-import { throwIfAborted, waitForResult, waitWithAbort } from '../core/abort-helper';
+import { abortError, throwIfAborted, waitForResult, waitWithAbort } from '../core/abort-helper';
 import { replayFrameScroll, type FrameScroll } from './frame-scroll';
 import { IGNORE_ATTRIBUTE } from './slot-cloner';
 import { effectiveZoom } from './layout-zoom';
@@ -198,7 +198,7 @@ export const iframeLoader = (
 
         const onAbort = (): void => {
             cleanup();
-            reject(new DOMException('The operation was aborted.', 'AbortError'));
+            reject(abortError());
         };
 
         const ready = (): boolean =>
@@ -452,6 +452,13 @@ export const mountCloneInIFrame = async (
     if (!referenceElement) {
         throw new Error(`Error finding the ${mount.referenceElementName} in the cloned document`);
     }
+    // Read before inserting the frame, which can itself change :has() selectors.
+    // An explicitly different viewport must still resolve its own media queries.
+    const view = ownerDocument.defaultView;
+    const rootFontSize =
+        view && windowSize.width === view.innerWidth && windowSize.height === view.innerHeight
+            ? view.getComputedStyle(ownerDocument.documentElement).fontSize
+            : undefined;
     const iframe = createIFrameContainer(ownerDocument, windowSize, mount.container);
     // A failed write, watchdog or cancellation must stop the other waits
     // as well. The caller only owns the iframe after a successful mount.
@@ -472,10 +479,15 @@ export const mountCloneInIFrame = async (
             populateClone(context, ownerDocument, documentClone, mount, controller.signal)
         ]);
         throwIfAborted(signal);
+        // The iframe can have a different default or lose a source-only rule.
+        // Restore the rem basis before fonts, scroll offsets and the user's hook.
+        const root = documentClone.documentElement;
+        if (rootFontSize && cloneWindow.getComputedStyle(root).fontSize !== rootFontSize) {
+            root.style.setProperty('font-size', rootFontSize, 'important');
+        }
         await finishLayout(context, cloneWindow, mount, windowSize.left, windowSize.top, controller.signal);
         throwIfAborted(signal);
 
-        const view = ownerDocument.defaultView;
         if (view && isBlink()) {
             // Device emulation changes devicePixelRatio independently
             // of CSS snapping. A hairline occupies one layout pixel.

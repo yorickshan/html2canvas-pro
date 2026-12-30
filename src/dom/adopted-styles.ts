@@ -19,6 +19,7 @@ export const serializeStyleSheetRules = (sheets: readonly CSSStyleSheet[]): stri
     let css = '';
     for (const sheet of sheets) {
         try {
+            if (sheet.disabled) continue;
             const rules = sheet.cssRules;
             for (let i = 0; i < rules.length; i++) {
                 const rule = rules[i];

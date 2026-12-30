@@ -22,6 +22,19 @@ describe('serializeStyleSheetRules', () => {
         expect(css).toContain('.c');
     });
 
+    it('omits disabled sheets without modifying their rules or their order', () => {
+        const theme = new CSSStyleSheet();
+        theme.replaceSync('html { font-size: 17px; }');
+        const base = new CSSStyleSheet();
+        base.replaceSync('main { width: 35rem; }');
+        const sheets = [theme, base];
+        const active = serializeStyleSheetRules(sheets);
+        theme.disabled = true;
+        expect(serializeStyleSheetRules(sheets)).toBe(serializeStyleSheetRules([base]));
+        theme.disabled = false;
+        expect(serializeStyleSheetRules(sheets)).toBe(active);
+    });
+
     it('skips sheets whose cssRules cannot be read', () => {
         const readable = new CSSStyleSheet();
         readable.replaceSync('.ok { color: red; }');

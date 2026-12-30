@@ -113,6 +113,7 @@ function list(model: typeof FEATURES.CSS_PAINT_MODEL) {
         label,
         styles: {
             ...menu.styles,
+            canvasTextRendering: menu.styles.canvasTextRendering,
             color: 0xff,
             direction: DIRECTION.LTR,
             textAlign: TEXT_ALIGN.START,

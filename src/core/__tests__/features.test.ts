@@ -149,6 +149,7 @@ const FEATURE_KEYS = [
     'SAMPLES_ACROSS_TILES',
     'REC2020_GAMMA_24',
     'SUPPORT_LCD_TEXT',
+    'MAC_FONT_SMOOTHING',
     'SUPPORT_LAYER_ORDER',
     'SNAPS_SHADOW_OFFSETS',
     'SNAPS_LINE_BOXES'
@@ -491,6 +492,25 @@ describe('FEATURES detection paths', () => {
             expect(supports).toHaveBeenCalledTimes(calls);
         } finally {
             restoreFeature('CSS_PAINT_MODEL');
+        }
+    });
+
+    it.each([
+        ['blink', 'MacIntel', true],
+        ['webkit', 'MacIntel', false],
+        ['gecko', 'MacIntel', false],
+        ['blink', 'Win32', false],
+        ['blink', 'Linux x86_64', false],
+        ['blink', undefined, false]
+    ] as const)('uses CoreGraphics canvas hinting for %s on %s: %s', (model, platform, expected) => {
+        restoreFeature('CSS_PAINT_MODEL');
+        restoreFeature('MAC_FONT_SMOOTHING');
+        vi.spyOn(FEATURES, 'CSS_PAINT_MODEL', 'get').mockReturnValue(model);
+        vi.stubGlobal('navigator', platform ? { platform } : undefined);
+        try {
+            expect(FEATURES.MAC_FONT_SMOOTHING).toBe(expected);
+        } finally {
+            restoreFeature('MAC_FONT_SMOOTHING');
         }
     });
 

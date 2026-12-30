@@ -304,12 +304,15 @@ export class DocumentCloner {
             return this.createStyleClone(node);
         }
 
+        // Disabling a loaded sheet in CSSOM need not set the link's attribute.
+        const disabledSheet = node.tagName === 'LINK' && (node as HTMLLinkElement).sheet?.disabled;
         // Native cloneNode(false) can run a custom constructor and even
         // deep-clone a clonable shadow tree, bypassing child filters.
         if (isCustomElement(node)) return this.createCustomElementClone(node, node);
         if (node.shadowRoot && isHTMLElementNode(node)) return this.slotCloner.createHost(node, node.localName, node);
 
         const clone = node.cloneNode(false) as T;
+        if (disabledSheet) (clone as HTMLLinkElement).disabled = true;
         if (!this.structureOnly && (node.tagName === 'OBJECT' || node.tagName === 'EMBED'))
             trackRasterEmbed(node, clone);
         if (isWebKit()) copyInlineLengths(node, clone);
@@ -331,7 +334,9 @@ export class DocumentCloner {
         const style = node.cloneNode(false) as HTMLStyleElement;
         if (this.options.cspNonce) style.nonce = this.options.cspNonce;
         try {
-            const rules = node.sheet?.cssRules;
+            const sheet = node.sheet;
+            if (sheet?.disabled) return style;
+            const rules = sheet?.cssRules;
             if (rules) {
                 style.textContent = Array.from(rules, (rule) => rule.cssText).join('\n');
                 return style;

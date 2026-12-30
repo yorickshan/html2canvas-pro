@@ -1099,6 +1099,21 @@ export async function checkTextBaseline(page, scale) {
             PNG.sync.read(reference).data.equals(PNG.sync.read(painted).data),
             `fractional word origins at ${scale}x`
         );
+        // In Blink on macOS, a detached canvas uses heavier glyphs than
+        // the inherited antialiased style. Check both transitions as well.
+        const [native, mixed] = await captureTextSample(
+            page,
+            scale,
+            220,
+            96,
+            '<main style="width:220px;font:16px/32px Arial;color:black;background:white;-webkit-font-smoothing:antialiased">' +
+                '<div>High Accuracy</div><div style="-webkit-font-smoothing:auto">High Accuracy</div>' +
+                '<div>High Accuracy</div></main>'
+        );
+        assert.ok(
+            PNG.sync.read(native).data.equals(PNG.sync.read(mixed).data),
+            `inherited and reset font smoothing at ${scale}x`
+        );
     }
     await checkControlAlignment(page, scale);
     await checkTextStroke(page, scale);
