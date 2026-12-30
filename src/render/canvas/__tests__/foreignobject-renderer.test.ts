@@ -800,6 +800,7 @@ describe('ForeignObjectRenderer', () => {
             document.body.append(target);
             const doc = frame.contentDocument!;
             doc.documentElement.style.cssText = 'display:block;background-color:rgb(66,128,30);opacity:.5';
+            const serialize = vi.spyOn(features, 'serializedSvgUrl');
             let encoded = '';
             load.mockImplementation((node) => {
                 const svg = node as Element;
@@ -808,14 +809,11 @@ describe('ForeignObjectRenderer', () => {
             });
             try {
                 await renderer.render(target);
-                const output = new DOMParser().parseFromString(
-                    decodeURIComponent(encoded.split(',').slice(1).join(',')),
-                    'image/svg+xml'
-                );
-                expect(output.documentElement.getAttribute('width')).toBe(String(frame.contentWindow!.innerWidth * 2));
-                expect(output.documentElement.getAttribute('height')).toBe(
-                    String(frame.contentWindow!.innerHeight * 2)
-                );
+                expect(serialize).toHaveBeenCalledOnce();
+                expect(serialize).toHaveReturnedWith(encoded);
+                const output = serialize.mock.calls[0]![0] as SVGSVGElement;
+                expect(output.getAttribute('width')).toBe(String(frame.contentWindow!.innerWidth * 2));
+                expect(output.getAttribute('height')).toBe(String(frame.contentWindow!.innerHeight * 2));
                 const funcs = Array.from(output.getElementsByTagName('feComponentTransfer')[0]?.children ?? []);
                 expect(funcs).toHaveLength(3);
                 const foreground = [66, 128, 30];

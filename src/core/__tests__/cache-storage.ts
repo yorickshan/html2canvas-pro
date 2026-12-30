@@ -240,7 +240,7 @@ describe('cache-storage', () => {
                     }
                 }
                 Object.defineProperty(config.window, 'Image', { value: RestrictedImage });
-                const src = 'http://html2canvas.hertzen.com/test.jpg';
+                const src = new URL('test.jpg', 'http://html2canvas.hertzen.com').href;
                 await cache.addImage(src);
                 await expect(cache.match(src)).resolves.toBeUndefined();
                 expect(images).toHaveLength(1);
@@ -254,7 +254,7 @@ describe('cache-storage', () => {
             'sets anonymous mode in the configured window before loading (useCORS = %s)',
             async (useCORS) => {
                 const { cache, config } = createMockContext('http://example.com', { useCORS, proxy: undefined });
-                const src = 'http://cdn.example.com/icon.svg';
+                const src = new URL('icon.svg', 'http://cdn.example.com').href;
                 const sent = vi.fn();
                 class RealmImage extends ImageMock {
                     constructor() {
@@ -807,7 +807,7 @@ describe('cache-storage', () => {
                 imageTimeout: 0,
                 onError
             });
-            const src = 'http://elsewhere.example.org/test.png';
+            const src = new URL('test.png', 'http://elsewhere.example.org').href;
             await cache.addImage(src);
             expect(xhr[0]?.url).toBe(`${proxy}?url=${encodeURIComponent(src)}&responseType=blob`);
             await xhr[0]?.load(200, 'invalid blob');
@@ -849,8 +849,19 @@ describe('cache-storage', () => {
             }
         });
 
-        it('rejects a proxy request without a proxy option', () => {
-            expect(() => proxyImage('http://example.com/x.jpg', { imageTimeout: 0 })).toThrow('No proxy defined');
+        it('removes the entire proxy fragment while preserving encoded hashes and the image fragment', async () => {
+            const endpoint = '/proxy?token=a%23b';
+            const src = 'https://example.org/icon.svg#shape';
+            const result = proxyImage(src, { proxy: `${endpoint}#details\n${'#'.repeat(4096)}`, imageTimeout: 0 });
+            expect(xhr[0]?.url).toBe(`${endpoint}&url=${encodeURIComponent(src)}&responseType=blob`);
+            await xhr[0]!.load(200, new Blob(['image'], { type: 'image/png' }));
+            await expect(result).resolves.toMatch(/^data:image\/png;base64,/);
+        });
+
+        it.each([undefined, '', '#details'])('rejects a missing or empty proxy endpoint (%s)', (proxy) => {
+            expect(() => proxyImage('http://example.com/x.jpg', { proxy, imageTimeout: 0 })).toThrow(
+                'No proxy defined'
+            );
             expect(xhr).toHaveLength(0);
         });
 
@@ -939,7 +950,7 @@ describe('cache-storage', () => {
     describe('image cleanup', () => {
         it('aborts a stalled proxy request when the overall deadline expires', async () => {
             const { cache } = createMockContext('http://example.com', { imageTimeout: 5 });
-            const src = 'http://images.example.org/stuck.jpg';
+            const src = new URL('stuck.jpg', 'http://images.example.org').href;
             cache.addImage(src);
             await expect(cache.match(src)).rejects.toThrow('Timed out');
             expect(xhr[0]?.aborted).toBe(true);
@@ -1362,7 +1373,7 @@ describe('cache-storage', () => {
                 const second = createMockContext('http://example.com', { cache: first.cache, onError: onSecond });
                 const a = new AbortController();
                 const b = new AbortController();
-                const src = 'http://elsewhere.example.org/image.jpg';
+                const src = new URL('image.jpg', 'http://elsewhere.example.org').href;
                 for (const { cache } of [first, second]) {
                     cache.startDefer();
                     await cache.addImage(src);

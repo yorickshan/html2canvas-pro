@@ -140,7 +140,7 @@ export const proxyImage = (
     options: Pick<ResourceOptions, 'imageTimeout' | 'proxy'>,
     signal?: AbortSignal
 ): Promise<string> => {
-    const proxy = options.proxy?.replace(/#.*$/, '');
+    const proxy = options.proxy?.split('#', 1)[0];
     if (!proxy) throw new Error('No proxy defined');
     const key = src.substring(0, RESOURCE_KEY_LOG_LENGTH);
 

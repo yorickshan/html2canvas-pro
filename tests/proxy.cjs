@@ -1,5 +1,6 @@
 const express = require('express');
 const cors = require('cors');
+const { rateLimit } = require('express-rate-limit');
 const { readFile } = require('node:fs/promises');
 const path = require('node:path');
 
@@ -7,7 +8,8 @@ const path = require('node:path');
 // Never forward an arbitrary URL supplied by a page.
 module.exports = () => {
     const app = express.Router();
-    app.get('/', cors(), async (req, res) => {
+    const limiter = rateLimit({ windowMs: 60_000, limit: 120, standardHeaders: 'draft-8', legacyHeaders: false });
+    app.get('/', cors(), limiter, async (req, res) => {
         if (typeof req.query.url !== 'string' || !URL.canParse(req.query.url)) return res.sendStatus(400);
         const target = new URL(req.query.url);
         const image = /^\/(?:cors\/tests\/)?assets\/([\w-]+\.(?:jpg|png|svg))$/.exec(target.pathname);
