@@ -1,3 +1,10 @@
+## [2.8.1](https://github.com/yorickshan/html2canvas-pro/compare/v2.8.0...v2.8.1) (2026-12-30)
+
+### Bug Fixes
+
+* **render:** preserve rem layout and match macOS font smoothing ([b89756a](https://github.com/yorickshan/html2canvas-pro/commit/b89756aaa24ecc925ea69ebef6b34fd014350867))
+* **security:** bound proxy work and resolve CodeQL alerts ([2a67b6f](https://github.com/yorickshan/html2canvas-pro/commit/2a67b6f858cd7b09ce84e558f8d649bdb2ab6258))
+
 ## [2.8.0](https://github.com/yorickshan/html2canvas-pro/compare/v2.7.1...v2.8.0) (2026-12-29)
 
 ### ⚠ BREAKING CHANGES
