@@ -227,7 +227,8 @@ describe('TextRenderer Edge Cases', () => {
 
         const runEllipsisTest = async (
             containerWidth: number,
-            options?: Partial<TextRendererDependencies['options']>
+            options?: Partial<TextRendererDependencies['options']>,
+            overflowX: OVERFLOW = OVERFLOW.HIDDEN
         ): Promise<string[]> => {
             const fillCalls: Array<{ text: string }> = [];
             const ctx = {
@@ -266,7 +267,7 @@ describe('TextRenderer Edge Cases', () => {
                 textContainer,
                 createMockStyles({
                     textOverflow: TEXT_OVERFLOW.ELLIPSIS,
-                    overflowX: OVERFLOW.HIDDEN
+                    overflowX
                 }),
                 new Bounds(10, 50, containerWidth, 25)
             );
@@ -296,6 +297,19 @@ describe('TextRenderer Edge Cases', () => {
         it("keeps the ellipsis with textOverflow: 'auto'", async () => {
             const [rendered] = await runEllipsisTest(60, { textOverflow: 'auto' });
             ok(rendered?.endsWith('\u2026'), 'expected an ellipsis, got: ' + rendered);
+        });
+
+        it.each([
+            ['clip', OVERFLOW.CLIP],
+            ['auto', OVERFLOW.AUTO],
+            ['scroll', OVERFLOW.SCROLL]
+        ])('truncates overflowing text with overflow-x: %s', async (_name, overflowX) => {
+            const [rendered] = await runEllipsisTest(60, undefined, overflowX);
+            ok(rendered?.endsWith('\u2026'), 'expected an ellipsis, got: ' + rendered);
+        });
+
+        it('does not truncate overflowing text with overflow-x: visible', async () => {
+            deepStrictEqual(await runEllipsisTest(60, undefined, OVERFLOW.VISIBLE), ['html2canvas']);
         });
     });
 

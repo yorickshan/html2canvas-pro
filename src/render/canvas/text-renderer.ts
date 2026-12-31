@@ -923,7 +923,7 @@ export class TextRenderer {
             this.options.textOverflow !== 'clip' &&
             styles.textOverflow === TEXT_OVERFLOW.ELLIPSIS &&
             containerBounds &&
-            styles.overflowX === OVERFLOW.HIDDEN &&
+            styles.overflowX !== OVERFLOW.VISIBLE &&
             text.textBounds.length > 0;
         if (ellipsis && this.renderEllipsisText(text, styles, metrics, containerBounds)) return;
 
